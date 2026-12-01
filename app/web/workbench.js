@@ -81,7 +81,7 @@ const S = {
   bookId: "", books: [], bookDetail: null, catalogTicket: 0, booksTicket: 0,
   selection: 0, pageStatus: "", structTab: "text", entFilter: "", selectedLines: [],
   zoom: 100, qaOpen: true, returnOrigin: null, showBoxes: true, showTags: true,
-  kgScope: "cur", kgNodes: [], kgLinks: [], kgSelected: null, kgTransform: { x: 0, y: 0, k: 1 }
+  kgScope: "cur", kgNodes: [], kgLinks: [], kgSelected: null, kgFocus: null, kgTransform: { x: 0, y: 0, k: 1 }
 };
 const UPLOAD_HINT = "拖拽或点击上传（PNG / JPG / BMP / WebP / TIFF）";
 const rerunningPages = new Set();
@@ -129,7 +129,10 @@ function switchView(view, updateUrl = true) {
   $("btnToggleQA").hidden = view !== "recognize";
   closeLibrary();
   if (view === "graph") requestAnimationFrame(() => { if (S.view === "graph") loadGraph(); });
-  if (view === "smartqa") renderSmartQA();
+  if (view === "smartqa") {
+    renderSmartQA();
+    refreshSmartQaPages();
+  }
   if (view === "chat") refreshChat();
   if (updateUrl) syncAddress();
 }
@@ -189,9 +192,9 @@ function renderLibrary() {
     '<p class="local-note">' + (search ? "没有匹配的古籍页" : "古籍库暂无入库页面") + "</p>";
 
   $("scanFilmstrip").innerHTML = S.pages.map(p => {
-    const url = !p.is_demo && /\.(png|jpe?g|bmp|webp)$/i.test(String(p.image_path || "")) &&
-      /^\/api\/pages\//.test(p.image_url || "") ? p.image_url : "";
-    const thumbnail = url ? '<img alt="" loading="lazy" src="' + esc(url) + '">' : "";
+    const url = p.image_url || "";
+    const thumbnail = url && !p.is_demo && !/\.tiff?$/i.test(p.image_path || "")
+      ? '<img alt="" loading="lazy" src="' + esc(url) + '">' : "";
     return '<button type="button" class="thumb-card ' + (p.page_id === S.pageId ? "cur" : "") +
       '" data-page="' + esc(p.page_id) + '">' + thumbnail + '<span class="thumb-meta"><b>' +
       esc(pageLabel(p)) + "</b><span>" + esc(p.page_id) +
@@ -334,7 +337,7 @@ function normalizePage(id, result) {
     ...page, id, result,
     width: page.width > 0 ? page.width : 720,
     height: page.height > 0 ? page.height : 1000,
-    imageUrl: /\.(png|jpe?g|bmp|webp)$/i.test(String(page.image_path || "")) && /^\/api\/pages\//.test(result.image_url || "") ? result.image_url : "", is_demo: Boolean(result.is_demo),
+    imageUrl: result.image_url || result.image?.url || "", is_demo: Boolean(result.is_demo),
     blocks: (result.blocks || page.blocks || []).map((b, i) => ({
       ...b, line_id: String(b.line_id || ""), text: String(b.text || ""),
       text_norm: String(b.text_norm || ""), reading_order: b.reading_order ?? i + 1
@@ -432,6 +435,10 @@ function renderScan() {
   const stage = $("scanStage"), img = $("scanImg"), fallback = $("scanFallback");
   applyZoom();
   $("scanDownload").hidden = !p.imageUrl;
+  const cbtn = $("btnCollatePage");
+  cbtn.disabled = !p.id;
+  cbtn.title = p.id ? "对照原图校勘本页正文；确认后重新抽取"
+    : "先从古籍库选一页，再进入校勘";
   if (p.imageUrl) $("scanDownload").href = p.imageUrl;
   else $("scanDownload").removeAttribute("href");
   const unavailable = !p.imageUrl || /\.tiff?$/i.test(p.imageUrl);
@@ -478,6 +485,12 @@ for (const [button, key, css] of [
 $("btnZoomIn").onclick = () => { S.zoom = Math.min(220, S.zoom + 20); applyZoom(); };
 $("btnZoomOut").onclick = () => { S.zoom = Math.max(60, S.zoom - 20); applyZoom(); };
 $("btnZoomFit").onclick = () => { S.zoom = 100; applyZoom(); };
+
+$("btnCollatePage").onclick = () => {
+  const pid = S.pageId;
+  if (!pid) { toast("先从古籍库选一页，再进入校勘"); return; }
+  location.href = "/collate?" + new URLSearchParams({ page_id: pid });
+};
 
 function highlightLines(ids, { scan = true } = {}) {
   S.selectedLines = [...new Set(ids.filter(Boolean))];

@@ -93,29 +93,22 @@ def book_of(page_id: str) -> str:
 
 
 def corpus_signature() -> str:
-    """语料指纹：页数/块数/最新时间。变化即认为索引需要重建。"""
+    """纳入 OCR 重跑、人工校勘与页面身份，正文变动即可刷新索引。"""
     try:
-        pages = store.list_pages() or []
-        latest = max((str(p.get("created_at") or "") for p in pages), default="")
-        n_blocks = 0
-        try:
-            conn = store.connect()
-            try:
-                n_blocks = int(conn.execute("SELECT COUNT(*) FROM blocks").fetchone()[0])
-            finally:
-                conn.close()
-        except Exception:
-            n_blocks = 0
+        store.init_db()
         conn = store.connect()
         try:
+            conn.execute("BEGIN")
+            n_blocks = int(conn.execute("SELECT COUNT(*) FROM blocks").fetchone()[0])
             versions = [tuple(row) for row in conn.execute(
-                "SELECT page_id, identity_token, success_generation FROM pages ORDER BY page_id")]
+                "SELECT page_id, identity_token, success_generation, content_version, created_at "
+                "FROM pages ORDER BY page_id")]
         finally:
             conn.close()
         digest = hashlib.sha256(json.dumps(versions, ensure_ascii=False).encode("utf-8")).hexdigest()
-        return f"{len(pages)}p-{n_blocks}b-{latest}-{digest}"
+        return f"{len(versions)}p-{n_blocks}b-{digest}"
     except Exception:
-        return "0p-0b-"
+        return "0p-0b-0v-"
 
 
 _cache: Dict[str, object] = {"sig": None, "passages": None}

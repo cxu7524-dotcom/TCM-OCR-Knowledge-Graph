@@ -1,39 +1,71 @@
 @echo off
-rem ============================================================
-rem  赛题二 · 中医古籍 OCR 与知识图谱问答原型 · 一键启动
-rem  1. 双击本文件；2. 浏览器自动打开 http://127.0.0.1:8000
-rem  3. 保持窗口开启即为服务运行，关闭窗口即停止服务
-rem  环境要求：Python 3.10+，已执行 pip install -r requirements.txt
-rem ============================================================
 chcp 65001 >nul
+rem ============================================================
+rem  TCM ancient-book OCR + knowledge-graph prototype - launcher
+rem  1. Double-click this file
+rem  2. Browser opens http://127.0.0.1:8100
+rem  3. Keep this window open while the service runs
+rem  Requires Python 3.10+ and: pip install -r requirements.txt
+rem  Port: 8100 by default (matches README and demo URLs).
+rem        If busy, tries 8000 / 8101 / 8102 / 8103.
+rem        Override with:  set TCM_PORT=8123
+rem  Keep this file ASCII-only: cmd.exe decodes .bat with the system
+rem  ANSI codepage, so non-ASCII here corrupts parsing. The Chinese
+rem  banner is printed by app/main.py instead.
+rem ============================================================
 cd /d "%~dp0"
 set PYTHONIOENCODING=utf-8
 set PYTHONUTF8=1
 
-rem 识别模型：优先用本地 v5（16.6MB，繁简通用），没有则用包内简体模型
-if exist "模型权重\ch_PP-OCRv5_rec_mobile.onnx" set "TCM_OCR_REC_MODEL=模型权重\ch_PP-OCRv5_rec_mobile.onnx"
+rem ---- LLM: local Ollama (qwen2.5:7b) ----
+rem Without this the chat page shows 'AI assistant not ready'.
+rem Needs Ollama running on 127.0.0.1:11434:
+rem   ollama pull qwen2.5:7b      (already done on this machine)
+rem To disable and go back to rules-only:  set TCM_LLM_BACKEND=none
+if not defined TCM_LLM_BACKEND set "TCM_LLM_BACKEND=ollama"
+if not defined TCM_LLM_MODEL set "TCM_LLM_MODEL=qwen2.5:7b"
 
-rem 优先用项目内虚拟环境 .venv（由 python -m venv .venv 创建）
+rem Prefer the project virtualenv .venv, fall back to system python
 set "PY=%~dp0.venv\Scripts\python.exe"
 if exist "%PY%" goto have_py
 set "PY=python"
 where python >nul 2>&1 || goto no_python
 
 :have_py
+rem Pick a free port: TCM_PORT first, else first free of 8100/8000/8101/8102/8103
+set "PORT=%TCM_PORT%"
+if defined PORT goto have_port
+for %%P in (8100 8000 8101 8102 8103) do (
+  if not defined PORT (
+    netstat -ano | findstr /C:"LISTENING" | findstr /C:":%%P " >nul 2>&1
+    if errorlevel 1 set "PORT=%%P"
+  )
+)
+if not defined PORT goto no_port
+:have_port
+
+if not "%PORT%"=="8100" echo   [note] port 8100 is busy, using %PORT% instead.
+
 echo.
-echo   赛题二原型启动中 ...
-echo   页面地址： http://127.0.0.1:8000
-echo   演示模式： 本地 OCR 识别 / 内置示例
-echo   免责声明： 仅供参考、非诊疗建议
+echo   Starting the TCM prototype ...
+echo   URL:   http://127.0.0.1:%PORT%
+echo   Mode:  local OCR (rapidocr) / demo pages / AI assistant (Ollama)
+echo   Note:  for research reference only, not medical advice
 echo.
 
-if not "%TCM_NO_BROWSER%"=="1" start "" /b cmd /c "ping -n 4 127.0.0.1 >nul & start http://127.0.0.1:8000"
+if not "%TCM_NO_BROWSER%"=="1" start "" /b cmd /c "ping -n 4 127.0.0.1 >nul & start http://127.0.0.1:%PORT%"
 
-"%PY%" app\main.py --port 8000
+"%PY%" app\main.py --port %PORT%
 pause
 exit /b
 
+:no_port
+echo [ERROR] ports 8100 / 8000 / 8101 / 8102 / 8103 are all in use.
+echo         Close the other service, or run: set TCM_PORT=8123
+pause
+exit /b 1
+
 :no_python
-echo [错误] 未找到 Python。请安装 Python 3.10+ 并勾选 Add python.exe to PATH。
+echo [ERROR] Python not found. Install Python 3.10+ and tick "Add python.exe to PATH".
 pause
 exit /b 1
