@@ -692,7 +692,8 @@ async function askQuestion(question, smart) {
   const item = smart ? session : drawerQA;
   if (pendingQA.has(item)) return;
   const pageId = curPage().id;
-  const currentOnly = smart && $("sqScope").value === "current";
+  // 智能问答按「检索范围」；右侧可溯源问答抽屉保持原来的当前页语义。
+  const currentOnly = smart ? $("sqScope").value === "current" : Boolean(pageId);
   if (currentOnly && !pageId) return toast("请先选择古籍页。");
   const history = item.turns.filter(t => t.answer).slice(-3).flatMap(t => [
     { role: "user", content: t.question }, { role: "assistant", content: t.answer.text }
