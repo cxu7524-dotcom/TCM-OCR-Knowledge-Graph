@@ -24,6 +24,7 @@ qa/rag.py —— 检索增强生成（RAG）主流程
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 import re
 from typing import Dict, List, Optional, Tuple
 
@@ -129,7 +130,8 @@ def _expand_query(query: str) -> Tuple[str, List[str]]:
 def retrieve(query: str, top_k: Optional[int] = None,
              page_id: Optional[str] = None,
              scope: str = "library",
-             relative_keep: Optional[float] = None) -> Tuple[List[Tuple[object, float]], Dict[str, object]]:
+             relative_keep: Optional[float] = None, allowed_page_ids=None,
+             snapshot_blocks=None) -> Tuple[List[Tuple[object, float]], Dict[str, object]]:
     """语义检索 + 阈值过滤。返回（命中段落+分数, 检索元信息）。"""
     k = int(top_k or CONFIG.rag.top_k)
     meta: Dict[str, object] = {
@@ -155,10 +157,23 @@ def retrieve(query: str, top_k: Optional[int] = None,
         search_q, extras = _expand_query(query)
         if extras:
             meta["expanded_terms"] = extras
-        raw = idx.search(search_q, top_k=max(k * 3, 12))
+        if allowed_page_ids is None:
+            raw = idx.search(search_q, top_k=max(k * 3, 12))
+        else:
+            raw = idx.search(search_q, top_k=max(k * 3, 12), allowed_page_ids=allowed_page_ids)
     except Exception as exc:
         meta["note"] = f"检索异常：{type(exc).__name__}"
         return [], meta
+
+    if snapshot_blocks is not None:
+        def in_snapshot(ps):
+            blocks = snapshot_blocks.get(getattr(ps, "page_id", ""), [])
+            return bool(ps.blocks) and all(
+                b.page_id == ps.page_id and any(
+                    current.page_id == ps.page_id and current.block_ref == b.block_ref
+                    and current.to_dict() == b.to_dict() for current in blocks)
+                for b in ps.blocks)
+        raw = [(ps, score) for ps, score in raw if in_snapshot(ps)]
 
     if scope == "page" and page_id:
         raw = [(ps, s) for ps, s in raw if getattr(ps, "page_id", "") == page_id]
@@ -477,7 +492,8 @@ def _norm_refusal(query: str, is_demo: bool, reason: str, trace: List[str]) -> A
 
 def rag_answer(query: str, *, history: Optional[List[dict]] = None,
                page_id: Optional[str] = None, scope: str = "library",
-               is_demo: Optional[bool] = None, mode: str = "standard") -> Answer:
+               is_demo: Optional[bool] = None, mode: str = "standard",
+               allowed_page_ids=None, snapshot_blocks=None, page_labels=None) -> Answer:
     """RAG 问答主入口。mode 取 fast / standard / expert，任何异常都返回合规的降级 Answer，不抛。"""
     q = (query or "").strip()
     trace: List[str] = []
@@ -496,8 +512,11 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
 
     try:
         # ② 语义检索
+        kwargs = {}
+        if allowed_page_ids is not None:
+            kwargs.update(allowed_page_ids=allowed_page_ids, snapshot_blocks=snapshot_blocks)
         hits, meta = retrieve(q, top_k=cfg["top_k"], relative_keep=cfg.get("relative_keep"),
-                              page_id=page_id, scope=scope)
+                              page_id=page_id, scope=scope, **kwargs)
         trace.append(
             f"语义检索：知识库 {meta.get('index', {}).get('vectors', 0)} 段向量，"
             f"候选 {meta.get('candidates', 0)}，命中 {meta.get('hits', 0)}，"
@@ -507,11 +526,18 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
         if meta.get("note"):
             trace.append(str(meta["note"]))
 
+        if page_labels is not None:
+            hits = [(replace(ps, book=page_labels[ps.page_id][0],
+                             page_no=page_labels[ps.page_id][1]), score)
+                    for ps, score in hits if ps.page_id in page_labels]
         passages = [ps for ps, _ in hits]
         has_ev = bool(hits) and bool(meta.get("has_evidence"))
 
         # ③ 无证据：按配置给「常识作答」或拒答
         if not has_ev:
+            if allowed_page_ids is not None:
+                return _norm_refusal(q, is_demo, "原文未检索到相关内容", trace +
+                                     ["限定范围内无证据，转同范围兜底"])
             if not cfg["llm"]:                    # 快速模式不调模型，也不做常识补充
                 return _norm_refusal(q, is_demo, "快速模式只做原文检索，本次未检索到依据",
                                      trace + ["未调用模型，因此不作常识补充"])

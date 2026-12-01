@@ -17,6 +17,8 @@ qa/kb.py —— 知识库（语料）加载与段落切分
 from __future__ import annotations
 
 import re
+import hashlib
+import json
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
@@ -38,6 +40,7 @@ class Passage:
     text: str                     # 原文（繁体/异体原样）
     embed_text: str               # 归一后的简体文本，仅用于向量化
     blocks: List[Block] = field(default_factory=list)
+    page_no: Optional[int] = None
 
     @property
     def line_ids(self) -> List[str]:
@@ -51,6 +54,8 @@ class Passage:
         """人读的出处标签：书 / 页 / 行范围。"""
         lines = self.line_ids
         span = lines[0] if len(lines) <= 1 else f"{lines[0]}–{lines[-1]}"
+        if self.page_no is not None:
+            return f"《{self.book}》 · 第 {self.page_no} 页 · {span}"
         return f"{self.book} · {self.page_id} · {span}"
 
     def to_meta(self) -> dict:
@@ -101,7 +106,14 @@ def corpus_signature() -> str:
                 conn.close()
         except Exception:
             n_blocks = 0
-        return f"{len(pages)}p-{n_blocks}b-{latest}"
+        conn = store.connect()
+        try:
+            versions = [tuple(row) for row in conn.execute(
+                "SELECT page_id, identity_token, success_generation FROM pages ORDER BY page_id")]
+        finally:
+            conn.close()
+        digest = hashlib.sha256(json.dumps(versions, ensure_ascii=False).encode("utf-8")).hexdigest()
+        return f"{len(pages)}p-{n_blocks}b-{latest}-{digest}"
     except Exception:
         return "0p-0b-"
 

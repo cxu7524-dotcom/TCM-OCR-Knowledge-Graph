@@ -216,46 +216,88 @@ const KG_COLORS = {
 const GRAPH_LIMIT = 160;
 let graphRun = 0;
 let graphData = null;
+let bookGraph = null;
+let bookGraphData = null;
+let bookGraphGeneration = null;
+let graphSearchMapping = null;
+
+async function loadBookGraph(bookId, ticket) {
+  const host = $("bookGraphExplorer");
+  if (!bookId) {
+    bookGraph?.destroy();
+    bookGraph = bookGraphData = bookGraphGeneration = null;
+    $("btnKgJson").disabled = true;
+    host.textContent = "请先选择书籍。";
+    return;
+  }
+  const revision = knowledgeGeneration.get(bookId) || 0;
+  const generation = bookId + ":" + revision;
+  if (bookGraph && generation === bookGraphGeneration) {
+    $("btnKgJson").disabled = false;
+    return;
+  }
+  bookGraph?.destroy();
+  bookGraph = bookGraphData = bookGraphGeneration = null;
+  $("btnKgJson").disabled = true;
+  host.textContent = "正在读取全书图谱…";
+  const current = () => ticket === graphRun && S.view === "graph" && S.kgScope === "book" && S.bookId === bookId;
+  try {
+    graphSearchMapping ||= api("/api/knowledge/search-mapping").catch(error => {
+      graphSearchMapping = null;
+      throw error;
+    });
+    const [data, mapping] = await Promise.all([requestKnowledge(bookId, revision), graphSearchMapping]);
+    if (!current() || !data) return;
+    host.replaceChildren();
+    bookGraph = KnowledgeExplorer.mount(host, data, {
+      mapping,
+      readScan: async id => {
+        const page = await readPage(id);
+        const raw = page.result?.page || {};
+        return {image: page.imageUrl, width: raw.width, height: raw.height};
+      },
+      openFull: source => jumpToCitation({...source, book_id: bookId})
+    });
+    bookGraphData = data.graph;
+    bookGraphGeneration = generation;
+    $("btnKgJson").disabled = false;
+  } catch (error) {
+    if (current()) host.textContent = "全书图谱读取失败：" + error.message;
+  }
+}
 
 async function loadGraph() {
-  const ticket = ++graphRun;
-  const scope = S.kgScope;
-  const all = scope === "all";
-  const ids = all ? S.pages.map(p => p.page_id) : [S.pageId].filter(Boolean);
-  $("kgTitle").textContent = all ? "全库知识图谱" : "单页知识图谱";
-  $("kgStatsBox").textContent = ids.length ? "正在读取图谱…" : "请先上传或加载古籍页。";
-  $("kgRelBadges").replaceChildren();
-  $("kgNodeDetail").textContent = "";
-  $("btnKgJson").disabled = true;
-  $("btnKgPng").disabled = true;
-  graphData = null;
-  S.kgNodes = [];
-  S.kgLinks = [];
-  S.kgSelected = null;
-  drawKGCanvas();
-  const nodes = new Map();
-  const links = [];
-  const errors = [];
-  for (let i = 0; i < ids.length; i += 5) {
-    const results = await Promise.allSettled(ids.slice(i, i + 5).map(async id =>
-      [id, await api(query("/api/graph", { page_id: id }))]));
-    if (ticket !== graphRun || S.view !== "graph") return;
-    for (const result of results) {
-      if (result.status === "rejected") {
-        errors.push(result.reason.message);
-        continue;
-      }
-      const [id, data] = result.value;
-      for (const node of data.nodes || []) {
-        const weight = Number(node.value) || 1;
-        if (nodes.has(node.id)) nodes.get(node.id).weight += weight;
-        else nodes.set(node.id, { ...node, weight });
-      }
-      links.push(...(data.links || []).map(link => ({ ...link, page_id: id })));
-    }
+  const ticket = ++graphRun, scope = S.kgScope, bookId = S.bookId, pageId = S.pageId;
+  const bookScope = scope === "book";
+  $("viewGraph").classList.toggle("is-book-explorer", bookScope);
+  $("bookGraphExplorer").hidden = !bookScope;
+  $("kgTitle").textContent = ({cur: "当前页知识图谱", book: "当前书籍知识图谱", all: "全库知识图谱"})[scope];
+  if (bookScope) { await loadBookGraph(bookId, ticket); return; }
+  const params = scope === "all" ? { scope: "all" } : { page_id: pageId };
+  $("kgStatsBox").textContent = "正在读取图谱…";
+  $("kgRelBadges").replaceChildren(); $("kgNodeDetail").textContent = "";
+  $("btnKgJson").disabled = $("btnKgPng").disabled = true;
+  graphData = null; S.kgNodes = []; S.kgLinks = []; S.kgSelected = null; drawKGCanvas();
+  if (scope === "cur" && !pageId) {
+    $("kgStatsBox").textContent = "请先选择书页。"; return;
   }
-  graphData = { nodes: [...nodes.values()], links, page_ids: ids, errors };
-  renderGraph();
+  try {
+    const data = await api(query("/api/graph", params));
+    if (scope === "cur" && (data.links || []).some(link => !Array.isArray(link.evidences))) {
+      const page = await readPage(pageId);
+      const labels = new Map((data.nodes || []).map(n => [n.id, n.label]));
+      for (const link of data.links || []) {
+        if (Array.isArray(link.evidences)) continue;
+        const matches = page.triples.filter(t => t.head === labels.get(link.source) && t.tail === labels.get(link.target) && t.relation === link.relation && (!link.entry_id || t.entry_id === link.entry_id) && (link.qualifier || "") === (t.qualifier || ""));
+        link.evidences = matches.map(t => ({ ...t, page_id: pageId }));
+      }
+    }
+    if (ticket !== graphRun || S.view !== "graph" || scope !== S.kgScope || bookId !== S.bookId || (scope === "cur" && pageId !== S.pageId)) return;
+    graphData = { ...data, nodes: (data.nodes || []).map(n => ({...n, weight: Number(n.weight || n.value) || 1})),
+      links: (data.links || []).map(l => ({...l, page_id: l.page_id || (scope === "cur" ? pageId : "")})),
+      page_ids: data.page_ids || (pageId && scope === "cur" ? [pageId] : []), errors: [] };
+    renderGraph();
+  } catch (error) { if (ticket === graphRun && S.view === "graph") $("kgStatsBox").textContent = "图谱读取失败：" + error.message; }
 }
 
 function renderGraph() {
@@ -352,44 +394,25 @@ function layoutGraph(nodes, links) {
 function showKGNodeDetail(node) {
   const labels = new Map(graphData.nodes.map(n => [n.id, n.label]));
   const related = graphData.links.filter(link => link.source === node.id || link.target === node.id);
-  $("kgNodeDetail").innerHTML = "<b>" + esc(node.label) + '</b> <span class="badge">' + esc(node.type) +
-    "</span><p>关联关系 " + related.length + " 条</p>" +
-    related.slice(0, 40).map((link, i) => "<p>" + esc(labels.get(link.source)) + " · " +
-      esc(link.relation) + " · " + esc(labels.get(link.target)) +
-      (link.qualifier ? "（" + esc(link.qualifier) + "）" : "") +
-      ' <button type="button" class="loc-link" data-evidence="' + i + '">' +
-      esc(link.page_id) + "</button></p>").join("") +
-    (related.length > 40 ? '<p class="local-note">此处显示前 40 条，可导出完整图谱。</p>' : "");
-  $("kgNodeDetail").onclick = async e => {
-    const button = e.target.closest("[data-evidence]");
-    if (!button) return;
-    const link = related[+button.dataset.evidence];
-    try {
-      const page = await readPage(link.page_id);
-      const candidates = page.triples.filter(t => t.head === labels.get(link.source) &&
-        t.tail === labels.get(link.target) && t.relation === link.relation &&
-        (!link.entry_id || t.entry_id === link.entry_id) &&
-        (link.qualifier || "") === (t.qualifier || ""));
-      const triple = candidates.find(t => link.evidence_refs?.some(ref => t.evidence_refs?.includes(ref))) || candidates[0];
-      await jumpToCitation({ page_id: link.page_id, line_id: triple?.line_id, bbox: triple?.bbox });
-    } catch (error) {
-      toast("出处读取失败：" + error.message);
-    }
-  };
+  $("kgNodeDetail").innerHTML = "<b>" + esc(node.label) + '</b> <span class="badge">' + esc(node.type) + "</span>" +
+    '<p>别名：' + esc((node.aliases || []).join('、') || '—') + '；页码：' + esc((node.page_nos || []).join('、') || '—') + '</p>' + evidenceHTML(node.evidences) +
+    related.map(link => '<p>' + esc(labels.get(link.source)) + ' → ' + esc(link.relation) + ' → ' + esc(labels.get(link.target)) +
+      (link.qualifier ? '（限定：' + esc(link.qualifier) + '）' : '') + (link.processing ? '（炮制：' + esc(link.processing) + '）' : '') +
+      '；页码：' + esc((link.page_nos || []).join('、') || link.page_id || '—') + evidenceHTML(link.evidences?.length ? link.evidences : (link.page_id ? [{page_id: link.page_id}] : [])) + '</p>').join('');
 }
-
-for (const [id, scope] of [["btnKgScopeCur", "cur"], ["btnKgScopeAll", "all"]]) {
+for (const [id, scope] of [["btnKgScopeCur", "cur"], ["btnKgScopeBook", "book"], ["btnKgScopeAll", "all"]]) {
   $(id).onclick = () => {
     S.kgScope = scope;
-    $("btnKgScopeCur").classList.toggle("active", scope === "cur");
-    $("btnKgScopeAll").classList.toggle("active", scope === "all");
+    for (const [other, value] of [["btnKgScopeCur", "cur"], ["btnKgScopeBook", "book"], ["btnKgScopeAll", "all"]]) $(other).classList.toggle("active", value === scope);
     loadGraph();
   };
 }
+
 $("kgTypeFilter").onchange = renderGraph;
 $("btnKgReset").onclick = renderGraph;
 $("btnKgJson").onclick = () => {
-  if (graphData) downloadJSON("古籍知识图谱.json", graphData);
+  const graph = S.kgScope === "book" ? bookGraphData : graphData;
+  if (graph) downloadJSON("古籍知识图谱.json", graph);
 };
 $("btnKgPng").onclick = () => {
   const link = document.createElement("a");
@@ -458,7 +481,7 @@ function renderAnswer(answer) {
     '<div class="answer-text">' + text + "</div>" +
     (sources.length ? '<div class="src-list">' + sources.map((source, i) =>
       '<button type="button" class="src-card" data-source="' + i + '"' + (source.page_id ? "" : " disabled") +
-      "><b>[" + esc(source.index || i + 1) + "] " + esc([source.book, source.page_id,
+      "><b>[" + esc(source.index || i + 1) + "] " + esc([source.label || [source.book, source.page_id].filter(Boolean).join(" · "),
         source.line_span || source.line_id || source.line].filter(Boolean).join(" · ")) +
       '</b><span class="src-card-quote">' + esc(source.quote) + "</span></button>").join("") +
       "</div>" : "");
@@ -492,7 +515,9 @@ function renderSmartQA() {
   $("btnSqExport").disabled = !session.turns.some(t => t.answer);
   $("btnSqSend").disabled = pendingQA.has(session);
   $("sqScope").querySelector('[value="current"]').disabled = !curPage().id;
-  if (!curPage().id) $("sqScope").value = "library";
+  $("sqScope").querySelector('[value="book"]').disabled = !S.bookId;
+  if ((!curPage().id && $("sqScope").value === "current") ||
+      (!S.bookId && $("sqScope").value === "book")) $("sqScope").value = "library";
   renderConversation($("sqStream"), session);
 }
 
@@ -538,6 +563,7 @@ async function askQuestion(question, smart) {
   if (pendingQA.has(item)) return;
   const pageId = curPage().id;
   const currentOnly = smart && $("sqScope").value === "current";
+  const bookOnly = smart && $("sqScope").value === "book";
   if (currentOnly && !pageId) return toast("请先选择古籍页。");
   const history = item.turns.filter(t => t.answer).slice(-3).flatMap(t => [
     { role: "user", content: t.question }, { role: "assistant", content: t.answer.text }
@@ -558,7 +584,7 @@ async function askQuestion(question, smart) {
   try {
     turn.answer = await post("/api/qa", {
       question, history, mode: smart ? qaMode : "standard",
-      scope: currentOnly ? "page" : "library", ...(pageId ? { page_id: pageId } : {})
+      scope: currentOnly ? "page" : "library", ...(bookOnly ? { book_id: S.bookId } : (pageId ? { page_id: pageId } : {}))
     });
     if (smart) rememberSession(item);
   } catch (error) {
@@ -1000,3 +1026,120 @@ $("demoBar").onclick = e => {
 };
 
 boot();
+
+// Book snapshots are keyed and versioned independently so stale requests cannot repopulate them.
+const knowledgeCache = new Map(), knowledgeGeneration = new Map(), knowledgeRequests = new Map();
+
+function requestKnowledge(id, generation) {
+  if (knowledgeCache.has(id)) return Promise.resolve(knowledgeCache.get(id));
+  const existing = knowledgeRequests.get(id);
+  if (existing?.generation === generation) return existing.promise;
+  const request = {generation};
+  request.promise = api('/api/books/' + encodeURIComponent(id) + '/knowledge').then(data => {
+    if ((knowledgeGeneration.get(id) || 0) !== generation) return null;
+    knowledgeCache.set(id, data);
+    return data;
+  }).finally(() => {
+    if (knowledgeRequests.get(id) === request) knowledgeRequests.delete(id);
+  });
+  knowledgeRequests.set(id, request);
+  return request.promise;
+}
+function evidenceHTML(items) {
+  if (!Array.isArray(items) || !items.length) return '<span class="local-note"> 暂无出处</span>';
+  return items.map(source => {
+    const book = source.book_id ? S.books.find(item => item.book_id === source.book_id) : null;
+    const where = source.page_no === 0 ? '散页' + (source.page_id ? ' · ' + source.page_id : '') :
+      source.page_no != null ? (book ? book.title + ' · ' : '') + '第 ' + source.page_no + ' 页' : (source.page_id || '未知页');
+    const location = validBox(source.bbox) ? '可定位' : '仅可打开页（无坐标）';
+    const demo = source.is_demo === true || source.page_is_demo === true || source.record_is_demo === true;
+    return ' <button type="button" class="loc-link" data-citation="' + esc(JSON.stringify(source)) + '">' + esc(where + (demo ? ' · 示例' : '') + ' · ' + location + (source.scope === 'context' ? ' · 上下文' : '') + (source.quote ? ' · ' + source.quote : '')) + '</button>';
+  }).join('');
+}
+document.addEventListener('click', e => {
+  const button = e.target.closest('[data-citation]');
+  if (button) jumpToCitation(JSON.parse(button.dataset.citation));
+});
+function fieldHTML(label, field) {
+  field = field || {};
+  return '<div><b>' + esc(label) + '：</b>' + esc(field.value || '—') + (field.status ? '（' + esc(field.status) + '）' : '') + evidenceHTML(field.evidences) + '</div>';
+}
+function compositionHTML(rows) {
+  return (rows || []).map(row => '<div class="audit-card" data-composition-row>' +
+    fieldHTML('药材', row.herb) + fieldHTML('剂量', row.dose) + fieldHTML('炮制', row.processing) +
+    (row.qualifier ? '<div>限定：' + esc(row.qualifier) + evidenceHTML(row.qualifier_evidences) + '</div>' : '') + '</div>').join('') || '<p class="local-note">暂无配伍</p>';
+}
+function differenceHTML(diff) {
+  const sets = diff.compositions || (diff.rows ? [diff.rows] : []);
+  return '<details data-knowledge-difference><summary>' + esc((diff.formula_name || '') + ' 配伍差异 · ' + (diff.type || '')) + '</summary>' +
+    sets.map((rows, i) => '<div><b>记录 ' + (i + 1) + '</b>' + compositionHTML(rows) + '</div>').join('') + evidenceHTML(diff.evidences) + '</details>';
+}
+function renderKnowledge(data) {
+  const term = $('knowledgeFilter').value.trim().toLocaleLowerCase();
+  const match = text => !term || String(text || '').toLocaleLowerCase().includes(term);
+  const formulas = (data.formulas || []).filter(group => match([group.name, ...(group.aliases || []), ...(group.entries || []).flatMap(e => (e.composition || []).map(r => r.herb?.value))].join(' ')));
+  const entities = (data.entities || []).filter(item => match([item.name, ...(item.aliases || [])].join(' ')));
+  const unresolved = data.unresolved || {};
+  $('knowledgeStatus').textContent = (data.book?.title || '当前书籍') + ' · 方剂 ' + (data.formulas || []).length + ' 组 · 实体 ' + (data.entities || []).length + ' 项';
+  $('knowledgeContent').innerHTML = '<h3>方剂</h3>' + (formulas.map(group => '<details data-formula-group><summary>' + esc(group.name || '未命名方剂') + ' · 别名：' + esc((group.aliases || []).join('、') || '—') + ' · ' + (group.entries || []).length + ' 条' + (group.has_conflict ? ' · 存在差异' : '') + '</summary>' +
+    (group.entries || []).map(entry => '<details data-formula-entry><summary>' + esc((entry.name?.value || group.name || '未命名') + ' · 第 ' + (entry.page_no ?? '?') + ' 页 · ' + (entry.status || '')) + '</summary>' + fieldHTML('方名', entry.name) + evidenceHTML(entry.evidences) + compositionHTML(entry.composition) +
+      (entry.facts || []).map(f => '<div><b>' + esc(f.relation) + '：</b>' + esc(f.value) + (f.qualifier ? '（' + esc(f.qualifier) + '）' : '') + evidenceHTML(f.evidences) + evidenceHTML(f.subject_evidences) + evidenceHTML(f.condition_evidences) + '</div>').join('') + '</details>').join('') +
+    (group.differences || []).map(differenceHTML).join('') + '</details>').join('') || '<p>没有匹配的方剂。</p>') +
+    '<h3>实体</h3>' + (entities.map(item => '<details data-knowledge-entity><summary>' + esc(item.name + ' · ' + item.type + ' · 别名：' + (item.aliases || []).join('、')) + '</summary>' + evidenceHTML(item.evidences) + '</details>').join('') || '<p>没有匹配的实体。</p>') +
+    '<h3>待核查</h3>' + (unresolved.audits || []).map(item => '<div class="audit-card" data-knowledge-audit><b>' + esc([item.relation, item.tail, item.reason].filter(Boolean).join(' · ') || '待核查') + '</b><div>' + esc(item.quote || '') + '</div>' + evidenceHTML(item.evidences) + '</div>').join('') +
+    (unresolved.formula_differences || []).map(differenceHTML).join('') + (unresolved.graph_conflicts || []).map(item => '<div class="audit-card" data-graph-conflict>' + esc([item.head, item.relation, item.tails, item.qualifier].filter(Boolean).join(' · ')) + evidenceHTML(item.evidences) + compositionHTML(item.rows) + '</div>').join('') +
+    '<h3>疑似续方</h3>' + ((data.cross_page_hints || []).map(hint => '<div class="audit-card" data-cross-page-hint><b>疑似续方</b> ' + esc((hint.reasons || []).join('；')) + '<div>前页：' + evidenceHTML(hint.previous_evidences) + '</div><div>后页：' + evidenceHTML(hint.next_evidences) + '</div></div>').join('') || '<p>暂无疑似续方。</p>');
+}
+async function loadKnowledge(id = S.bookId) {
+  if (!id) { $('knowledgeStatus').textContent = '请选择书籍以查看全书知识。'; $('knowledgeContent').replaceChildren(); return; }
+  const generation = knowledgeGeneration.get(id) || 0;
+  if (knowledgeCache.has(id)) { if (S.bookId === id && !$("bookKnowledge").hidden) renderKnowledge(knowledgeCache.get(id)); return; }
+  if (S.bookId === id && !$('bookKnowledge').hidden) { $('knowledgeStatus').textContent = '正在读取全书知识…'; $('knowledgeContent').replaceChildren(); }
+  try {
+    const data = await requestKnowledge(id, generation);
+    if (data && S.bookId === id && !$('bookKnowledge').hidden) renderKnowledge(data);
+  } catch (error) {
+    if ((knowledgeGeneration.get(id) || 0) === generation && S.bookId === id && !$('bookKnowledge').hidden) $('knowledgeStatus').textContent = '全书知识读取失败：' + error.message;
+  }
+}
+function setKnowledgeMode(book) {
+  $('currentPageResults').style.display = book ? 'none' : 'contents';
+  $('bookKnowledge').hidden = !book;
+  $('modePage').classList.toggle('active', !book); $('modeBook').classList.toggle('active', book);
+  if (book) loadKnowledge();
+}
+$('modePage').onclick = () => setKnowledgeMode(false);
+$('modeBook').onclick = () => setKnowledgeMode(true);
+$('knowledgeFilter').oninput = () => { const data = knowledgeCache.get(S.bookId); if (data) renderKnowledge(data); };
+async function exportKnowledge(format) {
+  const id = S.bookId;
+  if (!id) { $('knowledgeStatus').textContent = '请先选择书籍再导出。'; return; }
+  try {
+    const response = await fetch('/api/books/' + encodeURIComponent(id) + '/export?format=' + format, { cache: 'no-store' });
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new Error(typeof data?.detail === 'string' ? data.detail : 'HTTP ' + response.status);
+    }
+    const blob = await response.blob();
+    const match = (response.headers.get('Content-Disposition') || '').match(/filename\*=UTF-8''([^;]+)/i);
+    let filename = '全书知识库.' + format;
+    if (match) { try { filename = decodeURIComponent(match[1]); } catch (_) {} }
+    const url = URL.createObjectURL(blob), link = document.createElement('a');
+    link.href = url; link.download = filename; document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    if (S.bookId === id) $('knowledgeStatus').textContent = '导出失败：' + error.message;
+  }
+}
+$('knowledgeExportJson').onclick = () => exportKnowledge('json');
+$('knowledgeExportCsv').onclick = () => exportKnowledge('csv');
+$('knowledgeGraph').onclick = () => { $('btnGraphReturnKnowledge').hidden = false; S.kgScope = 'book'; for (const [id, scope] of [['btnKgScopeCur', 'cur'], ['btnKgScopeBook', 'book'], ['btnKgScopeAll', 'all']]) $(id).classList.toggle('active', scope === 'book'); switchView('graph'); };
+$('btnGraphReturnKnowledge').onclick = () => { switchView('recognize'); setKnowledgeMode(true); };
+window.addEventListener('workbench:book-selected', () => { if (!$('bookKnowledge').hidden) loadKnowledge(); });
+window.addEventListener('workbench:book-changed', e => {
+  const id = e.detail?.bookId || '';
+  knowledgeGeneration.set(id, (knowledgeGeneration.get(id) || 0) + 1); knowledgeCache.delete(id);
+  if (id && !e.detail?.deleted) loadKnowledge(id);
+  else if (S.bookId === id && !$('bookKnowledge').hidden) { $('knowledgeStatus').textContent = '该书籍已删除。'; $('knowledgeContent').replaceChildren(); }
+  if (S.view === 'graph' && (S.kgScope === 'all' || S.bookId === id)) loadGraph();
+});

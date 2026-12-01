@@ -844,6 +844,10 @@
     background-color: var(--cinnabar-soft);
   }
   .inline-dropzone input { display: none; }
+  .recognition-queue { margin-top: 6px; padding: 8px; background: #fffdf8; border: 1px solid var(--line-soft); color: var(--ink); }
+  .recognition-queue ol { margin: 6px 0 0; padding-left: 22px; max-height: 180px; overflow: auto; }
+  .recognition-queue li { margin: 5px 0; overflow-wrap: anywhere; }
+  .recognition-queue input { width: 6em; color: var(--ink); background: white; }
   .inline-dropzone b {
     font-family: var(--serif);
     font-size: 13px;
@@ -1588,6 +1592,15 @@
   .session-button { display: block; width: 100%; margin-bottom: 5px; text-align: left; white-space: normal; }
   .src-card-quote { display: block; }
   .scan-filmstrip { overflow-x: auto; }
+  .scan-filmstrip { max-height: 240px; overflow-y: auto; }
+  .book-controls { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:8px 0; }
+  .book-controls select { min-width: 140px; max-width:100%; padding:5px; color:var(--ink); background:#fffdf5; border:1px solid var(--line-soft); }
+  .book-order { max-height:220px; overflow:auto; padding:0; list-style:none; }
+  .book-order li { display:flex; align-items:center; gap:6px; padding:4px; border-bottom:1px solid var(--line-soft); }
+  .book-order li span { flex:1; overflow-wrap:anywhere; }
+  .book-dialog { max-width:min(520px, 94vw); max-height:85vh; overflow:auto; background:#fffdf5; color:var(--ink); border:1px solid var(--ink); padding:18px; }
+  .book-dialog label { display:block; margin:8px 0; }
+  .book-dialog input, .book-dialog textarea { display:block; width:100%; padding:6px; }
   .thumb-card { flex-shrink: 0; }
   #crInvites:not(:empty) { padding: 9px 0; }
   .lib-pop { max-width: calc(100vw - 24px); }
@@ -1638,6 +1651,7 @@
     .subbar-left { align-items: flex-start; }
   }
 </style>
+<link rel="stylesheet" href="/static/knowledge-explorer.css">
 </head>
 <body>
 <div class="app-shell">
@@ -1669,6 +1683,7 @@
             <span class="lib-Pop-title">已入库古籍页</span>
             <span id="libraryCount"></span>
           </div>
+          <div class="book-controls"><label for="topBookSelect">书籍</label><select id="topBookSelect"></select><button type="button" class="btn xs" id="topNewBook">新建书籍</button></div>
           <input class="search-inp" id="librarySearch" type="search" aria-label="搜索古籍库" placeholder="搜索页号或文件名">
           <div id="libList"></div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;padding-top:8px;border-top:1px solid var(--line-soft)">
@@ -1755,6 +1770,7 @@
 
             <div class="scan-bottom-grid">
               <div class="shelf-box">
+                <div class="book-controls"><label for="scanBookSelect">书籍</label><select id="scanBookSelect"></select><button type="button" class="btn xs" id="scanNewBook">新建书籍</button><button type="button" class="btn xs" id="editBook">管理书籍</button></div>
                 <div class="shelf-hd">
                   <b>最近入库古籍页</b>
                   <span id="pageStatLine"></span>
@@ -1768,9 +1784,14 @@
                 <div class="uprog" id="uprog" style="width:100%;margin-top:3px">
                   <div class="uprog-bar"><i></i></div>
                 </div>
-                <input type="file" id="fileInput" accept=".png,.jpg,.jpeg,.bmp,.webp,.tif,.tiff">
+                <input type="file" id="fileInput" multiple accept=".png,.jpg,.jpeg,.bmp,.webp,.tif,.tiff">
               </div>
             </div>
+            <section class="recognition-queue" id="recognitionQueue" aria-label="执行识别" aria-live="polite">
+              <b>执行识别</b> <button type="button" class="btn xs" id="btnRerunPage" disabled>重跑识别</button>
+              <span id="recognitionQueueStatus">队列为空</span>
+              <ol id="recognitionQueueList"></ol>
+            </section>
           </div>
         </div>
       </div>
@@ -1778,6 +1799,8 @@
       <!-- 中/右栏：四标签结构化结果 -->
       <div class="col-struct">
         <div class="frame-card">
+          <div class="pane-toolbar" id="knowledgeModeTabs"><button type="button" class="btn xs active" id="modePage">当前页结果</button><button type="button" class="btn xs" id="modeBook">全书知识库</button></div>
+          <div id="currentPageResults" style="display:contents">
           <div class="struct-tabs" role="tablist">
             <button type="button" class="stab active" data-tab="text">文字 <span class="cnt" id="cntText">0</span></button>
             <button type="button" class="stab" data-tab="table">方剂表 <span class="cnt" id="cntTable">0</span></button>
@@ -1842,6 +1865,11 @@
               <div id="auditList"></div>
             </div>
           </div>
+          </div>
+          <section id="bookKnowledge" hidden style="flex:1;min-height:0;overflow:auto;padding:12px">
+            <div class="pane-toolbar"><input class="search-inp" id="knowledgeFilter" placeholder="筛选方名、别名或药材" aria-label="筛选方名、别名或药材"><button type="button" class="btn xs" id="knowledgeExportJson">导出 JSON</button><button type="button" class="btn xs" id="knowledgeExportCsv">导出 CSV</button><button type="button" class="btn xs qing" id="knowledgeGraph">查看当前书籍图谱 →</button></div>
+            <div id="knowledgeStatus" role="status"></div><div id="knowledgeContent"></div>
+          </section>
         </div>
       </div>
 
@@ -1896,8 +1924,10 @@
           <div class="card-hd">
             <h2 class="card-title" id="kgTitle">知识图谱可视化</h2>
             <div class="hd-tools">
+              <button type="button" class="btn xs" id="btnGraphReturnKnowledge" hidden>返回全书知识库</button>
               <button type="button" class="btn xs active" id="btnKgScopeCur">当前古籍页</button>
-              <button type="button" class="btn xs" id="btnKgScopeAll">全库图谱</button>
+              <button type="button" class="btn xs" id="btnKgScopeBook">当前书籍</button>
+              <button type="button" class="btn xs" id="btnKgScopeAll">全库</button>
               <select class="vlang-sel" id="kgTypeFilter" aria-label="图谱节点类型" style="padding:4px 8px">
                 <option value="">全部节点类型</option>
                 <option value="方剂">仅看：方剂</option>
@@ -1914,6 +1944,7 @@
             <canvas id="kgCanvas"></canvas>
             <div class="kg-legend" id="kgLegend"></div>
           </div>
+          <div id="bookGraphExplorer" hidden></div>
         </div>
       </div>
 
@@ -1956,6 +1987,7 @@
             <select class="vlang-sel" id="sqScope" aria-label="检索范围" style="width:100%;padding:6px 8px;margin-bottom:12px">
               <option value="library">全库检索</option>
               <option value="current">仅限当前古籍页</option>
+              <option value="book">当前书籍</option>
             </select>
 
             <div class="sub-hd"><span>最近会话记录</span><span class="badge" id="sqHistCnt">0</span></div>
@@ -2126,6 +2158,19 @@
 
 <div class="toast" id="toast" role="status"></div>
 
+<dialog class="book-dialog" id="bookDialog" aria-labelledby="bookDialogTitle">
+  <h2 id="bookDialogTitle">书籍管理</h2>
+  <form id="bookForm">
+    <label>书名（必填）<input id="bookTitle" required></label>
+    <label>作者<input id="bookAuthor"></label>
+    <label>朝代<input id="bookDynasty"></label>
+    <label>简介<textarea id="bookDescription" rows="2"></textarea></label>
+    <div id="bookOrderArea"><b>书页顺序</b><p class="local-note">使用上下按钮调整，保存时提交全部书页。</p><ol class="book-order" id="bookOrder"></ol></div>
+    <p id="bookFormError" role="alert"></p>
+    <div class="book-controls"><button class="btn primary" type="submit">保存</button><button class="btn" type="button" id="bookDeleteKeep">删书保留散页</button><button class="btn" type="button" id="bookDeleteAll">删书及全部页</button><button class="btn" type="button" id="bookCancel">取消</button></div>
+  </form>
+</dialog>
+<script src="/static/knowledge-explorer.js" defer></script>
 <script src="/static/workbench.js" defer></script>
 <script src="/static/workbench-views.js" defer></script>
 </body>

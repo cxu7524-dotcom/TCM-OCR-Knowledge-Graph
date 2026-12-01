@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import os
 import re
 import io
@@ -46,10 +47,11 @@ import shutil
 import sys
 import threading
 import time
+import uuid
 from functools import wraps
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Literal
 from urllib.parse import quote
 
 # 允许 `python app/main.py` 直接启动（此时 sys.path[0] 是 app/）
@@ -57,7 +59,8 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile  # noqa: E402
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile  # noqa: E402
+from pydantic import BaseModel, StrictInt, StrictStr
 from fastapi import Response                                                # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse                  # noqa: E402
 from fastapi.staticfiles import StaticFiles                              # noqa: E402
@@ -68,7 +71,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException     # n
 from app.config import CONFIG                                            # noqa: E402
 from app.demo import demo_flags, load_demo_ocr, load_demo_questions        # noqa: E402
 from app.schemas import Answer, Block, Entity, GraphData, OCRResult, Triple  # noqa: E402
-from app import store                                                     # noqa: E402
+from app import store, book_knowledge, book_export                        # noqa: E402
 from extract.rules import (candidate_triples,                           # noqa: E402
                            extract_all_audited,
                            extract_entities as candidate_entities)
@@ -80,6 +83,7 @@ from extract.llm_validate import validate_candidates
 from extract.llm_review import review_candidates, REVIEW_PROMPT_VERSION, REVIEW_PROTOCOL_VERSION
 from extract.llm_review_merge import merge_review_result
 from extract.schema import dictionary_stats, warn_if_degraded              # noqa: E402
+from graph.book_aggregate import aggregate_formulas, aggregate_graph
 from graph.build import build_graph, build_triples                         # noqa: E402
 from graph.export import (                                                 # noqa: E402
     empty_payload, export_graph_json, load_graph_json, to_vis_payload,
@@ -90,10 +94,11 @@ from ocr import table as table_mod                                         # noq
 from ocr.recognize import get_adapter, rec_model_name, resolve_rec_model   # noqa: E402
 from qa.disclaimer import DISCLAIMER, page_banner                          # noqa: E402
 from qa.disclaimer import out_of_scope_note, wrap                          # noqa: E402
-from qa.generate import answer as qa_answer                                # noqa: E402
+from qa.generate import generate_answer, answer as qa_answer                                # noqa: E402
 from qa.graph_qa import detect_intent, graph_answer as graph_qa_answer     # noqa: E402
 from qa.index import build_index                                           # noqa: E402
 from qa.index import kick_rebuild, rebuild_now                             # noqa: E402
+from qa.retrieve import retrieve_with_trace
 from qa.rag import rag_answer, rag_status                                  # noqa: E402
 from qa.refuse import is_out_of_scope                                      # noqa: E402
 
@@ -160,7 +165,7 @@ def _flags_for(ocr: Optional[OCRResult]) -> Dict[str, Any]:
 # ------------------------------------------------------------------
 
 @_serialized_ingest
-def _ingest(ocr: OCRResult) -> Dict[str, Any]:
+def _ingest(ocr: OCRResult, *, book_id=None, page_no=None, upload_request=None, rerun_token=None, legacy_upload=False) -> Dict[str, Any]:
     """把 OCRResult 走完 ②③④ 的构建并幂等入库，更新演示状态。
 
     is_demo 从页面**透传**给抽取层：示例页 True、真实页 False，
@@ -256,8 +261,45 @@ def _ingest(ocr: OCRResult) -> Dict[str, Any]:
                                                           'reason': type(exc).__name__}
     # 保存原书表结构以便 JSON 快照不可读时从 SQLite 恢复。
     formula_extraction['_printed_tables'] = [t.to_dict() for t in ocr.tables]
+    response = {
+        "page_id": ocr.page_id,
+        "blocks": len(ocr.blocks),
+        "entities": len(entities),
+        "triples": len(triples),
+        "unresolved": len(unresolved),
+        "graph_nodes": len(graph.nodes),
+        "graph_edges": len(graph.edges),
+        "extraction": extraction,
+        **_tables_payload(ocr.to_dict(), [b.to_dict() for b in ocr.blocks], formula_extraction),
+        "formula_continuation_hints": formula_extraction['continuation_hints'],
+        "formula_extraction_status": "stored",
+        "engine": ocr.engine,
+        "rec_model": rec_model_name(),
+        "model_loaded": ocr.model_loaded,
+        "notes": ocr.notes,
+        **_flags_for(ocr),
+        "disclaimer": DISCLAIMER,
+    }
+    if upload_request is not None:
+        formula_groups = aggregate_formulas({"pages": [{"page": ocr.to_dict(), "blocks": ocr.blocks,
+                                                        "formula_extraction": formula_extraction}]})
+        response["page_summary"] = {
+            "block_count": len(ocr.blocks), "entity_count": len(entities),
+            "triple_count": len(triples), "unresolved_count": len(unresolved),
+            "formula_count": sum(len(group["entries"]) for group in formula_groups),
+        }
+        upload_request = {**upload_request, "response": response}
+    destination = ({"book_id": book_id, "page_no": page_no, "upload_request": upload_request}
+                   if upload_request is not None else {})
     stat = store.save_page(ocr, entities, triples, unresolved=unresolved,
-                           formula_extraction=formula_extraction, extraction_meta=extraction)
+                           formula_extraction=formula_extraction, extraction_meta=extraction,
+                           rerun_token=rerun_token, legacy_upload=legacy_upload,
+                           **destination)
+    if "upload_replay" in stat:
+        return {**stat["upload_replay"], "_upload_replay": True}
+    response["ingest"] = stat
+    if rerun_token is not None:
+        _refresh_books(stat.get("book_id"))
     try:
         export_graph_json(graph)
     except OSError:
@@ -281,26 +323,7 @@ def _ingest(ocr: OCRResult) -> Dict[str, Any]:
         "vector_index": build_index([b for b in ocr.blocks if b.kind != 'small_column_evidence']),
         "last_ingest": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     })
-    return {
-        "page_id": ocr.page_id,
-        "blocks": len(ocr.blocks),
-        "entities": len(entities),
-        "triples": len(triples),
-        "unresolved": len(unresolved),
-        "graph_nodes": len(graph.nodes),
-        "graph_edges": len(graph.edges),
-        "ingest": stat,
-        "extraction": extraction,
-        **_tables_payload(ocr.to_dict(), [b.to_dict() for b in ocr.blocks], formula_extraction),
-        "formula_continuation_hints": formula_extraction['continuation_hints'],
-        "formula_extraction_status": "stored",
-        "engine": ocr.engine,
-        "rec_model": rec_model_name(),
-        "model_loaded": ocr.model_loaded,
-        "notes": ocr.notes,
-        **_flags_for(ocr),
-        "disclaimer": DISCLAIMER,
-    }
+    return response
 
 
 def _blocks_for(page_id: Optional[str]) -> List[Block]:
@@ -315,7 +338,10 @@ def _blocks_for(page_id: Optional[str]) -> List[Block]:
 def _current_graph() -> Optional[GraphData]:
     if _STATE["graph"] is not None:
         return _STATE["graph"]
-    return load_graph_json()
+    graph = load_graph_json()
+    if graph is not None and graph.to_dict() == _STATE.get("_deleted_graph"):
+        return None
+    return graph
 
 
 def _objects_for(page_id: Optional[str], blocks: List[Block],
@@ -687,26 +713,7 @@ def _check_image_bytes(raw: bytes) -> None:
                    "请上传 png / jpg / bmp / webp / tif 格式的古籍扫描页。")
 
 
-@app.post("/api/pages")
-async def upload_page(
-    file: Optional[UploadFile] = File(default=None),
-    demo: str = Form(default="0"),
-    page_id: Optional[str] = Form(default=None),
-):
-    """上传古籍页图像。
-
-    - 传 demo=1（或不传文件）→ 加载 data/demo/ 示例数据，保证零样本可演示；
-    - 传文件 → 保存到 data/uploads/ 后走真实 OCR 流水线。
-
-    失败一律**不降级成示例页**（阶段九 P0-4）：按原因返回 400 / 413 / 503 / 500，
-    界面据此显示可读错误，而不是假装成功。
-    """
-    use_demo = demo.strip().lower() in {"1", "true", "yes", "on"} or file is None
-    if use_demo:
-        # 示例路径允许 demo_fallback：它就是示例数据本身
-        ocr = await run_in_threadpool(run_demo, page_id or "DEMO-001")
-        return JSONResponse(await run_in_threadpool(_ingest, ocr))
-
+async def _validated_upload(file):
     suffix = Path(file.filename or "page.png").suffix.lower() or ".png"
     if suffix not in ALLOWED_SUFFIXES:
         raise HTTPException(
@@ -729,7 +736,10 @@ async def upload_page(
 
     _check_image_bytes(raw)
 
-    # OCR 依赖 / 模型可用性：不可用直接 503，不返回示例数据冒充识别结果
+    return raw, suffix
+
+
+def _check_ocr_adapter():
     adapter, notes = get_adapter()
     if adapter.name == "stub":
         raise HTTPException(
@@ -737,6 +747,40 @@ async def upload_page(
             detail="OCR 依赖不可用：未检测到 rapidocr-onnxruntime。"
                    "请先 pip install -r requirements.txt，再重启服务。"
                    f"（诊断：{'；'.join(notes)}）")
+
+
+
+@app.post("/api/pages")
+async def upload_page(
+    file: Optional[UploadFile] = File(default=None),
+    demo: str = Form(default="0"),
+    page_id: Optional[str] = Form(default=None),
+    book_id: Optional[str] = Form(default=None),
+    page_no: Optional[str] = Form(default=None),
+    request_id: Optional[str] = Form(default=None),
+    request: Request = None,
+):
+    """上传古籍页图像。
+
+    - 传 demo=1（或不传文件）→ 加载 data/demo/ 示例数据，保证零样本可演示；
+    - 传文件 → 保存到 data/uploads/ 后走真实 OCR 流水线。
+
+    失败一律**不降级成示例页**（阶段九 P0-4）：按原因返回 400 / 413 / 503 / 500，
+    界面据此显示可读错误，而不是假装成功。
+    """
+    form = await request.form() if request is not None else {}
+    if any(key in form for key in ("book_id", "page_no", "request_id")):
+        page_no = form.get("page_no") if "page_no" in form else None
+        request_id = form.get("request_id") if "request_id" in form else None
+        return await _upload_to_book(book_id, page_no, request_id, file, demo)
+    use_demo = demo.strip().lower() in {"1", "true", "yes", "on"} or file is None
+    if use_demo:
+        # 示例路径允许 demo_fallback：它就是示例数据本身
+        ocr = await run_in_threadpool(run_demo, page_id or "DEMO-001")
+        return JSONResponse(await run_in_threadpool(_ingest, ocr, legacy_upload=True))
+
+    raw, suffix = await _validated_upload(file)
+    _check_ocr_adapter()
 
     pid = page_id or new_page_id()
     dest = None
@@ -773,29 +817,317 @@ async def upload_page(
     ocr.notes.append(f"已接收上传图像：{file.filename}（{len(raw) / 1024:.0f} KB）；"
                      f"识别模型 {rec_model_name()}，耗时见日志")
     try:
-        return JSONResponse(await run_in_threadpool(_ingest, ocr))
-    except HTTPException:
+        return JSONResponse(await run_in_threadpool(_ingest, ocr, legacy_upload=True))
+    except (HTTPException, store.BookValidationError):
         dest.unlink(missing_ok=True)
         raise
 
 
+@app.post("/api/books/{book_id}/pages")
+async def upload_book_page(
+    book_id: str,
+    request: Request,
+    file: Optional[UploadFile] = File(default=None),
+    demo: str = Form(default="0"),
+    page_no: Optional[str] = Form(default=None),
+    request_id: Optional[str] = Form(default=None),
+):
+    form = await request.form()
+    page_no = form.get("page_no") if "page_no" in form else None
+    request_id = form.get("request_id") if "request_id" in form else None
+    return await _upload_to_book(book_id, page_no, request_id, file, demo)
+
+
+def _upload_response(response):
+    page_id = response["page_id"]
+    page = store.get_page_metadata(page_id)
+    if page is None:
+        raise store.BookValidationError("upload_deleted", "该请求对应的页面已删除，不能再次上传")
+    book_id = page["book_id"] or ""
+    summary = None
+    if book_id:
+        _refresh_books(book_id)
+        payload = book_knowledge.get_book_knowledge(book_id)
+        if payload is not None:
+            summary = _book_summary(payload)
+    result = {key: value for key, value in response.items() if key != "_upload_replay"}
+    counts = response.get("page_summary")
+    if counts is None:
+        snap = store.get_page(page_id)
+        if snap is None:
+            raise store.BookValidationError("upload_deleted", "该请求对应的页面已删除，不能再次上传")
+        counts = {"block_count": len(snap.get("page", {}).get("blocks", [])),
+                  "entity_count": len(snap.get("entities", [])),
+                  "triple_count": len(snap.get("triples", [])),
+                  "unresolved_count": len(snap.get("unresolved", [])),
+                  "formula_count": len((snap.get("formula_extraction") or {}).get("formulas", []))}
+    result.update(book_id=book_id, page_id=page_id, page_no=page["page_no"],
+                  page_summary={**page, **counts}, book_summary=summary)
+    return JSONResponse(result)
+
+
+async def _upload_to_book(book_id, page_no, request_id, file, demo):
+    book_id = book_id or ""
+    number = None
+    if page_no is not None:
+        if (not isinstance(page_no, str) or not re.fullmatch(r"[0-9]+", page_no)
+                or len(page_no.lstrip("0")) > 19):
+            raise store.BookValidationError("invalid_page_no", "页号必须是 SQLite 范围内的正整数")
+        number = int(page_no.lstrip("0") or "0")
+        if number > 9223372036854775807 or (book_id and number < 1) or (not book_id and number != 0):
+            raise store.BookValidationError("invalid_page_no", "书页页号必须为正整数，散页页号必须为零")
+    if not book_id:
+        number = 0
+    if request_id is not None and (not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 512):
+        raise store.BookValidationError("invalid_request_id", "请求 ID 不能为空或超过 512 个字符")
+    request_id = request_id if request_id is not None else uuid.uuid4().hex
+    use_demo = demo.strip().lower() in {"1", "true", "yes", "on"}
+    if not use_demo and file is None:
+        raise HTTPException(status_code=400, detail="请上传图片，或显式选择示例")
+    raw, suffix = (b"", "") if use_demo else await _validated_upload(file)
+    signature = hashlib.sha256(json.dumps(
+        [book_id, number, "demo" if use_demo else "image", hashlib.sha256(raw).hexdigest()],
+        ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+    receipt = await run_in_threadpool(store.get_upload_receipt, request_id, signature)
+    if receipt is not None:
+        return await run_in_threadpool(_upload_response, receipt)
+    if book_id and store.get_book(book_id) is None:
+        _book_not_found()
+    if not use_demo:
+        _check_ocr_adapter()
+    pid = "upload-" + uuid.uuid4().hex
+    dest = None
+    try:
+        if use_demo:
+            ocr = await run_in_threadpool(run_demo, pid)
+        else:
+            while True:
+                candidate = CONFIG.paths.uploads_dir / f"{new_page_id()}{suffix}"
+                try:
+                    with candidate.open("xb") as fh:
+                        dest = candidate
+                        fh.write(raw)
+                    break
+                except FileExistsError:
+                    continue
+            ocr = await run_in_threadpool(run_ocr, str(dest), pid)
+            if ocr.is_demo or not ocr.model_loaded:
+                logger.error("真实上传未产生真实识别结果：页面 ID=%s", pid)
+                raise HTTPException(status_code=503,
+                                    detail="OCR 未能产生真实识别结果，模型加载失败或配置缺失；本次上传不会使用示例数据。"
+                                           f"详细信息：{'；'.join(ocr.notes[-2:])}")
+            ocr.notes.append(f"已接收上传图片 {file.filename}（{len(raw) / 1024:.0f} KB），识别模型 {rec_model_name()}。")
+        response = await run_in_threadpool(_ingest, ocr, book_id=book_id, page_no=number,
+                                           upload_request={"request_id": request_id, "signature": signature})
+        if response.get("_upload_replay") and dest is not None:
+            dest.unlink(missing_ok=True)
+            dest = None
+        return await run_in_threadpool(_upload_response, response)
+    except (HTTPException, store.BookValidationError):
+        raise
+    except Exception as exc:
+        logger.exception("书内上传处理失败：%s", type(exc).__name__)
+        raise HTTPException(status_code=500, detail=f"服务器处理异常（{type(exc).__name__}），请检查服务器日志。")
+    finally:
+        if dest is not None and not store.image_is_referenced(str(dest)):
+            dest.unlink(missing_ok=True)
+
+
+class _BookCreate(BaseModel):
+    title: StrictStr
+    description: StrictStr = ""
+    author: StrictStr = ""
+    dynasty: StrictStr = ""
+
+    class Config:
+        extra = "forbid"
+
+
+class _BookEdit(BaseModel):
+    title: Optional[StrictStr] = None
+    description: Optional[StrictStr] = None
+    author: Optional[StrictStr] = None
+    dynasty: Optional[StrictStr] = None
+    page_order: Optional[List[StrictStr]] = None
+
+    class Config:
+        extra = "forbid"
+
+
+class _PageMove(BaseModel):
+    book_id: StrictStr
+    page_no: Optional[StrictInt] = None
+
+    class Config:
+        extra = "forbid"
+
+
+def _provided(model):
+    # 兼容 Pydantic 1/2；显式 null 不是省略字段。
+    fields = getattr(model, "model_fields_set", None)
+    if fields is None:
+        fields = getattr(model, "__fields_set__", set())
+    values = {name: getattr(model, name) for name in fields}
+    if any(value is None for value in values.values()):
+        raise HTTPException(status_code=422, detail="请求字段不能为 null")
+    return values
+
+
+@app.exception_handler(store.BookValidationError)
+async def _book_validation_error_handler(request, exc):
+    status = {"book_not_found": 404, "page_no_conflict": 409, "request_id_conflict": 409, "upload_deleted": 409, "page_id_conflict": 409, "book_page_requires_rerun": 409, "rerun_stale": 409, "page_not_found": 404}.get(exc.code, 400)
+    return JSONResponse(status_code=status, content={"code": exc.code, "detail": str(exc)})
+
+
+def _book_not_found():
+    raise store.BookValidationError("book_not_found", "书籍不存在")
+
+
+def _knowledge(book_id):
+    # 检查数据库中的 ID，避免将未知 ID 作为缓存路径使用。
+    if store.get_book(book_id) is None:
+        _book_not_found()
+    payload = book_knowledge.get_book_knowledge(book_id)
+    if payload is None:
+        _book_not_found()
+    return payload
+
+
+def _book_summary(payload):
+    return {**payload["book"], **{key: payload["stats"][key] for key in
+            ("page_count", "formula_count", "node_count", "edge_count")}}
+
+
+def _refresh_books(*book_ids):
+    for book_id in set(book_ids) - {None, ""}:
+        book_knowledge.refresh_book_knowledge(book_id)
+
+
+def _clear_deleted_state(page_ids):
+    mirror = load_graph_json()
+    current = _STATE["graph"]
+    if mirror is not None:
+        mirror_ids = {item.page_id for item in [*mirror.nodes, *mirror.edges] if item.page_id}
+        same_current = (_STATE["page_id"] in page_ids and isinstance(current, GraphData)
+                        and mirror.to_dict() == current.to_dict())
+        if mirror_ids.intersection(page_ids) or same_current:
+            # 即使删除文件失败，本进程也不能重新展示已删除的镜像。
+            _STATE["_deleted_graph"] = mirror.to_dict()
+            try:
+                (CONFIG.paths.store_dir / "graph.json").unlink(missing_ok=True)
+            except OSError:
+                logger.warning("删除过期图谱镜像失败", exc_info=True)
+    if _STATE["page_id"] in page_ids:
+        _STATE.update({"page_id": None, "ocr": None, "blocks": [], "entities": [],
+                       "triples": [], "unresolved": [], "graph": None,
+                       "vector_index": None, "extraction": None, "last_ingest": None})
+
+
+@app.post("/api/books")
+def create_book(payload: _BookCreate):
+    book = store.create_book(payload.title, description=payload.description,
+                             author=payload.author, dynasty=payload.dynasty)
+    return {"book": _book_summary(_knowledge(book.book_id))}
+
+
+def _image_url(page_id: str, image_path: str) -> Optional[str]:
+    path = store.allowed_page_image(image_path or "")
+    return f"/api/pages/{quote(page_id, safe='/')}/image" if path and path.is_file() else None
+
+
+def _pages_with_image_urls(pages):
+    return [{**page, "image_url": _image_url(page["page_id"], page.get("image_path"))}
+            for page in pages]
+
+
+@app.get("/api/books")
+def list_books():
+    books = []
+    for book in store.list_books():
+        payload = book_knowledge.get_book_knowledge(book.book_id)
+        if payload is not None:
+            books.append(_book_summary(payload))
+    pages = _pages_with_image_urls(store.list_pages("__unassigned__"))
+    return {"books": books, "unassigned_pages": pages, "unassigned_count": len(pages)}
+
+
+@app.get("/api/knowledge/search-mapping")
+def get_knowledge_search_mapping():
+    from ocr.normalize import search_mapping
+    return search_mapping()
+
+
+@app.get("/api/books/{book_id}/knowledge")
+def get_book_knowledge(book_id: str):
+    return _knowledge(book_id)
+
+
+@app.get("/api/books/{book_id}/export")
+def export_book_knowledge(book_id: str, format: Literal["json", "csv"] = "json"):
+    payload = _knowledge(book_id)
+    title = payload.get("book", {}).get("title") or "全书知识库"
+    title = re.sub(r'[\\/\x00-\x1f\x7f<>:"|?*]', '_', title).strip(' .') or "全书知识库"
+    filename = f"{title}-知识库.{format}"
+    headers = {"Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
+               "Cache-Control": "no-store"}
+    if format == "csv":
+        return Response(book_export.knowledge_csv(payload), media_type="text/csv; charset=utf-8", headers=headers)
+    return Response(json.dumps(payload, ensure_ascii=False, allow_nan=False).encode('utf-8'),
+                    media_type="application/json", headers=headers)
+
+
+@app.get("/api/books/{book_id}")
+def get_book(book_id: str):
+    payload = _knowledge(book_id)
+    return {"book": _book_summary(payload), "pages": _pages_with_image_urls(store.list_pages(book_id)),
+            "next_page_no": store.next_page_no(book_id)}
+
+
+@app.patch("/api/books/{book_id}")
+def edit_book(book_id: str, payload: _BookEdit):
+    book = store.update_book(book_id, **_provided(payload))
+    if book is None:
+        _book_not_found()
+    _refresh_books(book_id)
+    return get_book(book_id)
+
+
+@app.delete("/api/books/{book_id}")
+def delete_book(book_id: str, delete_pages: Literal["true", "false"] = "false"):
+    with _INGEST_LOCK:
+        result = store.delete_book(book_id, delete_pages=delete_pages == "true")
+        if not result["deleted"]:
+            _book_not_found()
+        _clear_deleted_state({page["page_id"] for page in result["pages"]})
+    return {"ok": True, **result}
+
+
 @app.get("/api/pages")
-def list_pages():
+def list_pages(book_id: Optional[str] = None):
     flags = _flags_for(_STATE["ocr"]) if _STATE["ocr"] else demo_flags()
-    return {"pages": store.list_pages(), "current_page_id": _STATE["page_id"],
+    return {"pages": _pages_with_image_urls(store.list_pages(book_id)), "current_page_id": _STATE["page_id"],
             "is_demo": flags["is_demo"], "disclaimer": DISCLAIMER, "badge": flags["badge"]}
 
 
-@app.delete("/api/pages/{page_id}")
-def delete_page(page_id: str):
-    """删除一页及其 OCR / 实体 / 三元组 / 上传图片（前端必须二次确认）。"""
-    stat = store.delete_page(page_id)
-    if not stat.get("deleted"):
+@app.patch("/api/pages/{page_id:path}")
+def move_page(page_id: str, payload: _PageMove):
+    values = _provided(payload)
+    result = store.move_page(page_id, **values)
+    if result is None:
         raise HTTPException(status_code=404, detail="未找到该页面（可能已被删除）")
-    if _STATE["page_id"] == page_id:
-        _STATE.update({"page_id": None, "ocr": None, "blocks": [], "entities": [],
-                       "triples": [], "unresolved": [], "graph": None,
-                       "vector_index": None, "extraction": None})
+    _refresh_books(result["previous_book_id"], result["book_id"])
+    return {"ok": True, **result}
+
+
+@app.delete("/api/pages/{page_id:path}")
+def delete_page(page_id: str):
+    """删除一页及其派生数据。"""
+    with _INGEST_LOCK:
+        stat = store.delete_page(page_id)
+        if not stat.get("deleted"):
+            raise HTTPException(status_code=404, detail="未找到该页面（可能已被删除）")
+        _clear_deleted_state({page_id})
+        _refresh_books(stat["book_id"])
     return {"ok": True, **stat, "pages": store.list_pages()}
 
 
@@ -803,72 +1135,9 @@ def delete_page(page_id: str):
 # ② OCR 与结构化
 # ------------------------------------------------------------------
 
-_TABLE_NO_FIELD = ("历史记录缺少表格字段：该页入库时尚未保存表格结构"
-                   "（早于方剂表还原功能的旧记录），无法还原表格。请重新识别该页。")
-_TABLE_NONE = "本页未识别到方剂表（bbox 行列聚类要求至少 2 行且多数行 ≥2 格，竖排正文页不会误判）。"
-
-
-def _printed_tables_payload(page: Dict[str, Any],
-                            blocks: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """把页面快照里的表格整理成前端可直接渲染、且**逐格可定位**的结构。
-
-    复用 OCR 已产出的 TableStruct，不改动识别结果：
-      - rows 与 cell_refs 同形，行列位置与空白单元格原样保留；
-      - cell_refs 缺失（旧记录）时用 align_cell_refs 逐格核验补齐，
-        核不上就留空，前端标「无法定位」，不拿文本相似度硬凑；
-      - 快照里**没有 tables 字段**时返回 tables_status="no_table_field"，
-        与「本页确实无表」（tables_status="none"）区分开，不用空表冒充。
-    """
-    if "tables" not in page:
-        return {"tables": [], "tables_status": "no_table_field",
-                "tables_note": _TABLE_NO_FIELD}
-    raw_tables = page.get("tables") or []
-    if not isinstance(raw_tables, list):
-        return {"tables": [], "tables_status": "no_table_field",
-                "tables_note": _TABLE_NO_FIELD}
-    if not raw_tables:
-        return {"tables": [], "tables_status": "none", "tables_note": _TABLE_NONE}
-
-    block_objs = [Block.from_dict(b) if isinstance(b, dict) else b for b in blocks]
-    out: List[Dict[str, Any]] = []
-    for i, raw in enumerate(raw_tables):
-        t = raw if isinstance(raw, dict) else (
-            raw.to_dict() if hasattr(raw, "to_dict") else {})
-        rows = [list(r) if isinstance(r, (list, tuple)) else [r]
-                for r in (t.get("rows") or [])]
-        refs = t.get("cell_refs") or []
-        refs_source = "ocr"
-        if not refs:
-            refs = table_mod.align_cell_refs(rows, t.get("cells") or [], block_objs)
-            refs_source = "derived" if refs else "missing"
-        # 行列数按实际 rows 归一，缺列的行补空，保证前端网格不错位
-        width = max((len(r) for r in rows), default=0)
-        refs_norm = []
-        for r_i, row in enumerate(rows):
-            rows[r_i] = row + [""] * (width - len(row))
-            line = list(refs[r_i]) if r_i < len(refs) and isinstance(refs[r_i], list) else []
-            refs_norm.append((line + [""] * width)[:width])
-        total = sum(1 for row in rows for text in row if str(text or "").strip())
-        located = sum(1 for line in refs_norm for ref in line if str(ref or "").strip())
-        out.append({
-            "source_type": "原书表格",
-            "table_id": t.get("table_id") or f"{page.get('page_id', '')}-T{i + 1:02d}",
-            "page_id": t.get("page_id") or page.get("page_id", ""),
-            "rows": rows,
-            "cell_refs": refs_norm,
-            "cells": t.get("cells") or [],
-            "source_hash": t.get("source_hash", ""),
-            "is_demo": bool(t.get("is_demo", True)),
-            "refs_source": refs_source,
-            "stats": {"rows": len(rows), "cols": width,
-                      "filled_cells": total, "located_cells": located},
-        })
-    note = ""
-    if any(t["refs_source"] == "derived" for t in out):
-        note = "出处由 rows / cells 逐格核对补齐（旧记录无 cell_refs 字段），核对不上即标「无法定位」。"
-    elif all(t["refs_source"] == "missing" for t in out):
-        note = "该页表格缺少可核验的出处字段，单元格内容照原样展示，但无法定位到原图。"
-    return {"tables": out, "tables_status": "ok", "tables_note": note}
+def _printed_tables_payload(page: Dict[str, Any], blocks: List[Dict[str, Any]]) -> Dict[str, Any]:
+    from extract.formula_tables import printed_tables_payload
+    return printed_tables_payload(page, blocks)
 
 
 def _tables_payload(page: Dict[str, Any], blocks: List[Dict[str, Any]],
@@ -917,7 +1186,49 @@ def _unresolved_payload(page_id: str, snap: Dict[str, Any],
             "unresolved_source": source, "unresolved_note": note}
 
 
-@app.get("/api/pages/{page_id}/ocr")
+def _page_image_path(image_path: str) -> Path:
+    path = store.allowed_page_image(image_path)
+    if path is None:
+        raise HTTPException(status_code=422, detail="页面原图路径无效或不在允许的目录中")
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="页面原图文件不存在")
+    return path
+
+
+@app.get("/api/pages/{page_id:path}/image")
+def get_page_image(page_id: str):
+    record = store.page_image_record(page_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="页面不存在")
+    return FileResponse(_page_image_path(record["image_path"] or ""))
+
+
+@app.post("/api/pages/{page_id:path}/rerun")
+async def rerun_page(page_id: str):
+    token = await run_in_threadpool(store.issue_page_rerun, page_id)
+    if token is None:
+        raise HTTPException(status_code=404, detail="页面不存在")
+    try:
+        if token["is_demo"]:
+            ocr = await run_in_threadpool(run_demo, page_id)
+        else:
+            path = _page_image_path(token["image_path"])
+            _check_ocr_adapter()
+            ocr = await run_in_threadpool(run_ocr, str(path), page_id)
+            if ocr.is_demo or not ocr.model_loaded:
+                raise HTTPException(status_code=503, detail="OCR 未能产生真实识别结果，原页面保持不变")
+        ocr.page_id = page_id
+        ocr.image_path = token["image_path"]
+        result = await run_in_threadpool(_ingest, ocr, rerun_token=token)
+        return JSONResponse(result)
+    except (HTTPException, store.BookValidationError):
+        raise
+    except Exception as exc:
+        logger.exception("单页重跑失败：%s", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="单页重跑失败，原页面保持不变")
+
+
+@app.get("/api/pages/{page_id:path}/ocr")
 def get_ocr(page_id: str):
     snap = store.get_page(page_id)
     if snap is None:
@@ -930,8 +1241,10 @@ def get_ocr(page_id: str):
         blocks = sorted(page.get("blocks", []),
                         key=lambda b: (b.get("reading_order", 0), b.get("line_id", "")))
     ocr_obj = OCRResult.from_dict(page)
+    image_record = store.page_image_record(page_id)
     return {
         "page_id": page_id,
+        "image_url": _image_url(page_id, (image_record or {}).get("image_path")),
         "extraction": snap.get("extraction"),
         "page": page,
         "entities": snap.get("entities", []),
@@ -960,7 +1273,7 @@ def get_ocr(page_id: str):
     }
 
 
-@app.get("/api/pages/{page_id}/unresolved")
+@app.get("/api/pages/{page_id:path}/unresolved")
 def get_page_unresolved(page_id: str):
     """单页「未确认归属」审计记录：这些行没有产出关系，原因与坐标在此可查。"""
     snap = store.get_page(page_id)
@@ -979,8 +1292,21 @@ def get_page_unresolved(page_id: str):
 # ------------------------------------------------------------------
 
 @app.get("/api/graph")
-def get_graph(page_id: Optional[str] = None):
-    """图谱 JSON。传 page_id 时**按该页**重建，不传才用内存里最后一次 ingest 的图。"""
+def get_graph(page_id: Optional[str] = None, book_id: Optional[str] = None,
+              scope: Optional[str] = None):
+    """按页、书或全库返回图谱；无参沿用当前展示图。"""
+    selected = [value for value in (page_id, book_id, scope) if value is not None]
+    if len(selected) > 1 or any(not value.strip() for value in selected):
+        raise HTTPException(status_code=400, detail="图谱范围参数必须非空且互斥")
+    if scope is not None and scope != "all":
+        raise HTTPException(status_code=400, detail="未知图谱范围")
+    if book_id is not None:
+        knowledge = _knowledge(book_id)
+        return {**knowledge["graph"], "book": knowledge["book"],
+                "book_id": book_id, "knowledge_revision": knowledge["knowledge_revision"]}
+    if scope == "all":
+        graph = aggregate_graph(store.read_knowledge_snapshot())
+        return {**graph, "scope": "all"}
     if page_id and page_id != _STATE["page_id"]:
         entities, triples = _snapshot_objects(page_id)
         if not entities and not triples:
@@ -1007,6 +1333,72 @@ def get_graph(page_id: Optional[str] = None):
 # ④ 可溯源问答
 # ------------------------------------------------------------------
 
+def _book_qa(question, snapshot, page_id, mode, history):
+    """用同一书籍快照逐页核验图谱，并限制原文和向量候选。"""
+    pages = [entry for entry in snapshot["pages"]
+             if not page_id or entry["page"]["page_id"] == page_id]
+    ids = {entry["page"]["page_id"] for entry in pages}
+    blocks = [block for entry in pages for block in entry["blocks"]]
+    graph_results = []
+    for entry in pages:
+        page = entry["page"]
+        result = graph_qa_answer(question, entry["blocks"], entry["triples"],
+                                 entities=entry["entities"], page_id=page["page_id"],
+                                 is_demo=page["is_demo"], page_exists=True)
+        if result and result.objects and not result.refused:
+            graph_results.append(result)
+    graph_ans = None
+    if graph_results:
+        graph_ans = Answer(
+            text="\n\n".join(re.sub(r"(?m)^\[\d+\] ", "", result.text) for result in graph_results),
+            evidences=[ev for result in graph_results for ev in result.evidences],
+            objects=[obj for result in graph_results for obj in result.objects],
+            trace=[line for result in graph_results for line in result.trace],
+            backend="graph", is_demo=all(entry["page"]["is_demo"] for entry in pages))
+    answer = graph_ans
+    if CONFIG.rag.enabled and blocks:
+        rag = rag_answer(question, history=history if isinstance(history, list) else None,
+                         page_id=page_id, scope="page" if page_id else "book", mode=mode,
+                         is_demo=all(entry["page"]["is_demo"] for entry in pages),
+                         allowed_page_ids=ids,
+                         snapshot_blocks={entry["page"]["page_id"]: entry["blocks"] for entry in pages},
+                         page_labels={entry["page"]["page_id"]: (snapshot["book"].title, entry["page"]["page_no"])
+                                      for entry in pages})
+        if not rag.refused and (rag.sources or rag.evidences):
+            if graph_ans:
+                rag.objects = graph_ans.objects
+                rag.trace.append("已附带逐页核验的图谱关系")
+            answer = rag
+    if answer is None:
+        # 每页单独检索，避免历史数据中不同页复用 block_ref 时相互覆盖。
+        evidence, trace = [], []
+        for entry in pages:
+            found, page_trace = retrieve_with_trace(
+                question, entry["blocks"], is_demo=entry["page"]["is_demo"])
+            evidence.extend(found)
+            trace.extend(page_trace)
+        evidence.sort(key=lambda ev: -ev.score)
+        evidence = evidence[:max(0, CONFIG.qa.max_evidence)]
+        answer = generate_answer(question, evidence, blocks, trace_extra=trace,
+                                 is_demo=all(entry["page"]["is_demo"] for entry in pages) if pages else False)
+    return answer
+
+
+def _decorate_book_qa(result, snapshot, book_id):
+    book = snapshot["book"]
+    title = book.title
+    pages = {item["page"]["page_id"]: item["page"] for item in snapshot["pages"]}
+    def decorate(item):
+        page = pages.get(item.get("page_id"))
+        if page:
+            item.update(book_id=book_id, book=title, page_no=page["page_no"],
+                        label=f"《{title}》 · 第 {page['page_no']} 页")
+    for key in ("sources", "evidences", "objects"):
+        for item in result.get(key, []):
+            decorate(item)
+    return result
+
+
 @app.post("/api/qa")
 def ask(payload: Dict[str, Any] = Body(default={})):
     """可溯源问答（阶段十一：语义 RAG 为主链路）。
@@ -1025,8 +1417,26 @@ def ask(payload: Dict[str, Any] = Body(default={})):
     if mode not in ("fast", "standard", "expert"):
         mode = "standard"
     t_start = time.time()
-    page_id = payload.get("page_id") or _STATE["page_id"]
-    if page_id and page_id != _STATE["page_id"]:
+    book_id = payload.get("book_id")
+    snapshot = None
+    if "book_id" in payload:
+        if not isinstance(book_id, str) or not book_id.strip() or book_id == "__unassigned__":
+            raise HTTPException(status_code=400, detail="书籍 ID 无效")
+        snapshot = store.read_knowledge_snapshot(book_id)
+        if not snapshot or not snapshot.get("book"):
+            raise HTTPException(status_code=404, detail="书籍不存在")
+        page_id = payload.get("page_id")
+        if page_id is not None and (not isinstance(page_id, str) or not page_id.strip()):
+            raise HTTPException(status_code=400, detail="页面 ID 无效")
+        if page_id is not None and page_id not in {x["page"]["page_id"] for x in snapshot["pages"]}:
+            raise HTTPException(status_code=400, detail="指定页面不属于该书或不存在")
+    else:
+        page_id = payload.get("page_id") or _STATE["page_id"]
+    if snapshot is not None:
+        selected = [item["page"] for item in snapshot["pages"] if not page_id or item["page"]["page_id"] == page_id]
+        demo = bool(selected) and all(page["is_demo"] for page in selected)
+        flags = {"is_demo": demo, "badge": CONFIG.demo_badge if demo else real_badge()}
+    elif page_id and page_id != _STATE["page_id"]:
         snap = store.get_page(page_id) or {}
         flags = {"is_demo": bool(snap.get("is_demo", True)),
                  "badge": CONFIG.demo_badge if snap.get("is_demo", True) else real_badge()}
@@ -1048,6 +1458,8 @@ def ask(payload: Dict[str, Any] = Body(default={})):
             trace=["命中越界规则（个人诊疗 / 疗效 / 用药剂量）→ 拒答，未进入检索与生成"],
             backend="boundary", is_demo=flags["is_demo"],
         )
+    elif snapshot is not None:
+        ans = _book_qa(question, snapshot, page_id, mode, payload.get("history"))
     else:
         blocks = _blocks_for(page_id)
         entities, triples = _objects_for(page_id, blocks, is_demo=flags["is_demo"])
@@ -1087,9 +1499,13 @@ def ask(payload: Dict[str, Any] = Body(default={})):
         store.log_qa(question, ans)
     except Exception:
         pass
-    return {**ans.to_dict(), **page_banner(), "page_id": page_id,
-            "badge": flags["badge"], "is_demo": flags["is_demo"],
-            "qa_mode": mode, "elapsed": round(time.time() - t_start, 2)}
+    result = {**ans.to_dict(), **page_banner(), "page_id": page_id,
+              "badge": flags["badge"], "is_demo": flags["is_demo"],
+              "qa_mode": mode, "elapsed": round(time.time() - t_start, 2)}
+    if snapshot is not None:
+        result["book_id"] = book_id
+        _decorate_book_qa(result, snapshot, book_id)
+    return result
 
 
 # ------------------------------------------------------------------

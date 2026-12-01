@@ -99,7 +99,6 @@ class CloudIngestTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)
-        paths = SimpleNamespace(store_dir=root, db_path=root / "test.sqlite", ensure_dirs=lambda: None)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.requests = []
         self.server.outcome = (200, output())
@@ -109,6 +108,7 @@ class CloudIngestTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         uploads = root / "uploads"
         uploads.mkdir()
+        paths = SimpleNamespace(store_dir=root, db_path=root / "test.sqlite", uploads_dir=uploads, ensure_dirs=lambda: None)
         cfg = replace(main.CONFIG, paths=replace(main.CONFIG.paths, uploads_dir=uploads),
                       llm=replace(main.CONFIG.llm, backend="cloud", extract_backend="cloud", review_enabled=True,
                                   base_url="https://example.invalid/v1", model="mock-model", response_format="json_object"))

@@ -97,6 +97,18 @@ class _Record:
 
 
 @dataclass
+class Book(_Record):
+    book_id: str = ""
+    title: str = ""
+    description: str = ""
+    author: str = ""
+    dynasty: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+    page_count: int = 0
+
+
+@dataclass
 class Provenance(_Record):
     """溯源五元组。所有对外产出的文本型对象都继承它。"""
 
