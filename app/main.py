@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import math
 import os
 import re
 import io
@@ -67,7 +68,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException     # n
 
 from app.config import CONFIG                                            # noqa: E402
 from app.demo import demo_flags, load_demo_ocr, load_demo_questions        # noqa: E402
-from app.schemas import Answer, Block, Entity, GraphData, OCRResult, Triple  # noqa: E402
+from app.schemas import Answer, Block, Entity, GraphData, OCRResult, Triple, source_hash_of  # noqa: E402
+from app import collation as collate_mod                         # noqa: E402
 from app import store                                                     # noqa: E402
 from extract.rules import (candidate_triples,                           # noqa: E402
                            extract_all_audited,
@@ -159,16 +161,10 @@ def _flags_for(ocr: Optional[OCRResult]) -> Dict[str, Any]:
 # 内部：一次完整入库（OCR → 抽取 → 图谱 → 存储）
 # ------------------------------------------------------------------
 
-@_serialized_ingest
-def _ingest(ocr: OCRResult) -> Dict[str, Any]:
-    """把 OCRResult 走完 ②③④ 的构建并幂等入库，更新演示状态。
-
-    is_demo 从页面**透传**给抽取层：示例页 True、真实页 False，
-    不再像阶段八那样在 rules.py 里写死 True。
-    """
-    # 同一 OCRResult 重复入库时，从原始块重新生成本轮证据，防止证据重复进抽取流。
+def _derive_page_structure(ocr: OCRResult, selected: str) -> Dict[str, Any]:
+    """Run the selected extraction pipeline without publishing anything."""
+    # Crop evidence is regenerated from the image after extracting the main text.
     ocr.blocks = [b for b in ocr.blocks if b.kind != 'small_column_evidence']
-    selected = CONFIG.llm.extract_backend.lower()
     if selected not in {"auto", "rules", "cloud", "hybrid"}:
         raise HTTPException(status_code=503, detail="抽取配置无效，请检查 TCM_EXTRACT_BACKEND。")
     hybrid = selected == "hybrid" or (selected == "auto" and CONFIG.llm.review_enabled and CONFIG.llm.enabled)
@@ -236,7 +232,6 @@ def _ingest(ocr: OCRResult) -> Dict[str, Any]:
                           "status": status, "review_stats": stats}
             if status == "fallback":
                 extraction["llm_error"] = error if isinstance(error, str) and error in safe_errors else "review_failed"
-    graph = build_graph(triples, entities)
     # 未确认归属随页入库：这些行「找不到可确认主体」，不产出关系，
     # 但记录要能事后核查（page_id / line_id / 关系 / 客体 / 原因 / bbox）。
     segmented = extract_formula_candidates(ocr.blocks)
@@ -256,6 +251,17 @@ def _ingest(ocr: OCRResult) -> Dict[str, Any]:
                                                           'reason': type(exc).__name__}
     # 保存原书表结构以便 JSON 快照不可读时从 SQLite 恢复。
     formula_extraction['_printed_tables'] = [t.to_dict() for t in ocr.tables]
+    return {"entities": entities, "triples": triples, "unresolved": unresolved,
+            "formula_extraction": formula_extraction, "extraction": extraction}
+
+
+@_serialized_ingest
+def _ingest(ocr: OCRResult) -> Dict[str, Any]:
+    """把 OCRResult 走完抽取、图谱与入库，更新演示状态。"""
+    derived = _derive_page_structure(ocr, CONFIG.llm.extract_backend.lower())
+    entities, triples, unresolved = derived["entities"], derived["triples"], derived["unresolved"]
+    formula_extraction, extraction = derived["formula_extraction"], derived["extraction"]
+    graph = build_graph(triples, entities)
     stat = store.save_page(ocr, entities, triples, unresolved=unresolved,
                            formula_extraction=formula_extraction, extraction_meta=extraction)
     try:
@@ -364,6 +370,37 @@ def _cross_page_hits(page_id: str, question: str) -> int:
         return 0
 
 
+def _library_blocks() -> List[Block]:
+    """全库问答的字面检索兜底：汇总所有已入库页的 blocks，保留 page_id 供出处回跳。"""
+    blocks: List[Block] = []
+    for item in store.list_pages():
+        pid = item.get("page_id") if isinstance(item, dict) else getattr(item, "page_id", "")
+        if not pid:
+            continue
+        try:
+            blocks.extend(store.get_blocks(pid))
+        except Exception:
+            logger.warning("全库问答读取页面失败：%s", pid, exc_info=True)
+    return blocks
+
+
+def _library_objects():
+    """全库问答的图谱兜底：汇总所有页的实体 / 三元组，不跨页改写关系。"""
+    entities: List[Entity] = []
+    triples: List[Triple] = []
+    for item in store.list_pages():
+        pid = item.get("page_id") if isinstance(item, dict) else getattr(item, "page_id", "")
+        if not pid:
+            continue
+        try:
+            ents, tris = _snapshot_objects(pid)
+            entities.extend(ents)
+            triples.extend(tris)
+        except Exception:
+            logger.warning("全库问答读取图谱失败：%s", pid, exc_info=True)
+    return entities, triples
+
+
 def _snapshot_objects(page_id: str):
     """按页取实体 / 三元组（JSON 快照优先，SQLite 兜底），用于按页重建图谱。"""
     snap = store.get_page(page_id) or {}
@@ -397,6 +434,13 @@ def home_page():
 def lounge_page():
     """聊天室页面（新增）：游客之间跨设备互通，纯前端渲染 + 两条内存接口。"""
     return FileResponse(CONFIG.paths.web_dir / "lounge.html", media_type="text/html; charset=utf-8")
+
+
+@app.get("/collate", include_in_schema=False)
+def collate_page():
+    """人工校勘工作台：原图 / 文本 / 结构三栏；草稿与确认走 /api/pages/{id}/collation/*。"""
+    return FileResponse(CONFIG.paths.web_dir / "collate.html", media_type="text/html; charset=utf-8")
+
 
 
 CONFIG.paths.uploads_dir.mkdir(parents=True, exist_ok=True)
@@ -782,7 +826,8 @@ async def upload_page(
 @app.get("/api/pages")
 def list_pages():
     flags = _flags_for(_STATE["ocr"]) if _STATE["ocr"] else demo_flags()
-    return {"pages": store.list_pages(), "current_page_id": _STATE["page_id"],
+    pages = [{**page, "image_url": _page_image_url(page)} for page in store.list_pages()]
+    return {"pages": pages, "current_page_id": _STATE["page_id"],
             "is_demo": flags["is_demo"], "disclaimer": DISCLAIMER, "badge": flags["badge"]}
 
 
@@ -934,6 +979,7 @@ def get_ocr(page_id: str):
         "page_id": page_id,
         "extraction": snap.get("extraction"),
         "page": page,
+        "image": _page_image_payload(page),
         "entities": snap.get("entities", []),
         "triples": snap.get("triples", []),
         "blocks": blocks,
@@ -948,6 +994,8 @@ def get_ocr(page_id: str):
         "rec_model": rec_model_name(),
         "model_loaded": page.get("model_loaded", False),
         "notes": page.get("notes", []),
+        # 人校版本：1 = 原始识别结果；>1 表示该页文本经过确认校勘
+        "content_version": store.content_version(page_id),
         # 双轨小字（阶段七）：状态与证据并列返回，正文 / 表格 / 阅读顺序不受影响。
         # 三态（not_run / failed / skipped）证据必为 None；completed 无检出时为 []。
         "dual_track_status": ocr_obj.dual_track_status,
@@ -972,6 +1020,428 @@ def get_page_unresolved(page_id: str):
                         key=lambda b: (b.get("reading_order", 0), b.get("line_id", "")))
     return {"page_id": page_id, **_unresolved_payload(page_id, snap, blocks),
             "disclaimer": DISCLAIMER}
+
+
+# ⑤ 人工校勘（选择已入库页 → 对照原图纠错 → 草稿/确认 → 重抽取）
+#
+# 三条边界，写在路由上防止后来者误解：
+#   - 草稿只写 collation_drafts，**不进 blocks**，所以草稿永远不会被检索或图谱读到；
+#   - 确认才换 blocks，并在同一事务里 content_version+1、追加修订记录、清掉草稿；
+#   - 重抽取走与上传同一套确定性规则，不新增/不绕过抽取逻辑。
+# ------------------------------------------------------------------
+
+def _collation_labels(page_id: str) -> Dict[str, str]:
+    """从 page_id 推书名与页号（如 丹方彚编__p12 → 《丹方彚编》第 p12 页）。
+
+    只做展示用拆分；拆不出来就原样显示 page_id，不猜书名。
+    """
+    if "__" in page_id:
+        book, _, tail = page_id.partition("__")
+        label = tail or page_id
+        return {"book": book, "page_label": label,
+                "title": f"《{book}》· {label}"}
+    if page_id.upper().startswith("DEMO"):
+        return {"book": "示例页", "page_label": page_id, "title": f"示例页 · {page_id}"}
+    return {"book": "", "page_label": page_id, "title": page_id}
+
+
+def _page_image_url(page: Dict[str, Any]) -> str:
+    """Resolve a saved upload by filename in the current worktree."""
+    raw = str(page.get("image_path") or "")
+    name = raw.replace("\\", "/").rsplit("/", 1)[-1]
+    if Path(name).suffix.lower() not in ALLOWED_SUFFIXES:
+        return ""
+    try:
+        uploads = CONFIG.paths.uploads_dir.resolve()
+        target = uploads / name
+        # Old snapshots refer to other worktrees. Serve only an existing file
+        # with the same name inside the current uploads directory.
+        if target.resolve().parent == uploads and target.is_file():
+            return "/uploads/" + quote(name, safe="")
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return ""
+
+
+def _page_image_payload(page: Dict[str, Any]) -> Dict[str, Any]:
+    url = _page_image_url(page)
+    return {"url": url, "available": bool(url),
+            "width": int(page.get("width") or 0), "height": int(page.get("height") or 0),
+            "note": "" if url else "当前古籍库没有这页的扫描图，可继续核对转写文本。"}
+
+
+def _collation_blocks(blocks: List[Block]) -> List[Dict[str, Any]]:
+    """校勘工作台用的文本块列表：原文/当前文本并列，坐标与置信度只按实际值给。"""
+    out: List[Dict[str, Any]] = []
+    for b in blocks:
+        if b.kind == "small_column_evidence":
+            continue
+        bbox = list(b.bbox or [0, 0, 0, 0])
+        try:
+            bbox = [float(v) for v in bbox]
+        except (TypeError, ValueError):
+            bbox = [0.0, 0.0, 0.0, 0.0]
+        locatable = (len(bbox) == 4 and bbox[2] > bbox[0] and bbox[3] > bbox[1])
+        original = b.text_original or b.text or ""
+        out.append({
+            "block_ref": b.block_ref or b.line_id,
+            "line_id": b.line_id or "",
+            "col_id": int(b.col_id or 0),
+            "reading_order": int(b.reading_order or 0),
+            "kind": b.kind or "paragraph",
+            "conf": round(float(b.conf or 0.0), 4),
+            "text": b.text or "",
+            "text_original": original,
+            "edited": original != (b.text or ""),
+            "quote": b.quote or "",
+            "bbox": bbox,
+            "locatable": locatable,
+        })
+    return out
+
+
+def _collation_blocks_for(page_id: str, snap: Dict[str, Any]) -> List[Block]:
+    blocks = store.get_blocks(page_id)
+    if not blocks:
+        raw = sorted((snap.get("page") or {}).get("blocks", []) or [],
+                     key=lambda b: (b.get("reading_order", 0), b.get("line_id", "")))
+        blocks = [Block.from_dict(b) for b in raw]
+    return blocks
+
+
+_COLLATION_MODES = {
+    "rules": "确认后按原规则重新抽取。",
+    "hybrid": "确认后重新执行规则抽取与模型复核。",
+    "hybrid_fallback": "确认时会重新尝试模型复核；复核不可用时会保留规则抽取结果。",
+}
+
+
+def _collation_mode(snap: Dict[str, Any]) -> str:
+    extraction = snap.get("extraction") or {}
+    return str(extraction.get("mode") or "rules")
+
+
+def _derive_collation(ocr: OCRResult, mode: str) -> Dict[str, Any]:
+    if mode not in _COLLATION_MODES:
+        raise HTTPException(status_code=503, detail="此页的抽取模式暂不支持校勘确认，仍可保存草稿。")
+    derived = _derive_page_structure(ocr, "rules" if mode == "rules" else "hybrid")
+    derived["extraction"]["source"] = "collation_confirm"
+    return derived
+
+
+def _filtered_ocr_blocks(page_id: str, page: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """复用 OCR 已保存的过滤记录，按页面和原图匹配，不把它们当成正式正文。"""
+    image = page.get("image_path")
+    if not image:
+        return []
+    path = CONFIG.paths.reports_dir / "ocr_review_queue.jsonl"
+    width, height = page.get("width"), page.get("height")
+    results = {}
+    try:
+        with path.open(encoding="utf-8", errors="replace") as queue:
+            for line in queue:
+                try:
+                    row = json.loads(line)
+                    if (not isinstance(row, dict) or row.get("page_id") != page_id
+                            or not row.get("image") or Path(row["image"]).resolve() != Path(image).resolve()):
+                        continue
+                    score = float(row["conf"])
+                    x1, y1, x2, y2 = bbox = [float(v) for v in row["bbox"]]
+                    if not math.isfinite(score) or not 0 <= score <= 1:
+                        continue
+                    locatable = (all(math.isfinite(v) for v in bbox)
+                                 and 0 <= x1 < x2 <= (width or 0) and 0 <= y1 < y2 <= (height or 0))
+                    line_id = str(row.get("line_id") or "")
+                    quote_text = str(row.get("quote") or "")
+                    raw_box = bbox if locatable else []
+                    ref = "filtered:" + source_hash_of(image, line_id, *raw_box, quote_text)
+                    results[ref] = {"block_ref": ref, "line_id": line_id, "text": quote_text,
+                                    "conf": score, "bbox": raw_box, "locatable": locatable,
+                                    "reason": str(row.get("reason") or "")}
+                except (KeyError, TypeError, ValueError, OSError, RuntimeError):
+                    continue
+    except FileNotFoundError:
+        return []
+    except OSError:
+        logger.warning("无法读取 OCR 低置信复核队列", exc_info=True)
+        return []
+    return sorted(results.values(), key=lambda row: row["conf"])
+
+
+def _collation_state_payload(page_id: str) -> Dict[str, Any]:
+    snap = store.get_page(page_id)
+    if snap is None:
+        raise HTTPException(status_code=404, detail="未找到该页面，请先在演示台上传或加载示例")
+    page = snap.get("page") or {}
+    blocks = _collation_blocks_for(page_id, snap)
+    state = store.get_collation_state(page_id)
+    tables_payload = _tables_payload(page, [b.to_dict() for b in blocks],
+                                     snap.get("formula_extraction"))
+    entities = snap.get("entities") or []
+    triples = snap.get("triples") or []
+    unresolved = snap.get("unresolved") or []
+    try:
+        graph = build_graph([Triple.from_dict(t) for t in triples],
+                            [Entity.from_dict(e) for e in entities])
+        graph_counts = {"nodes": len(graph.nodes), "edges": len(graph.edges)}
+    except Exception:
+        graph_counts = {"nodes": 0, "edges": 0}
+    block_list = _collation_blocks(blocks)
+    conf_values = [b["conf"] for b in block_list if b["conf"] > 0]
+    mode = _collation_mode(snap)
+    return {
+        "page_id": page_id,
+        "labels": _collation_labels(page_id),
+        "image": _page_image_payload(page),
+        "page": {"engine": page.get("engine", ""), "is_demo": bool(snap.get("is_demo", True)),
+                 "created_at": page.get("created_at", ""),
+                 "model_loaded": bool(page.get("model_loaded", False))},
+        "content_version": state["content_version"],
+        "confirmed": state["confirmed"],
+        "draft": state["draft"],
+        "reviews": store.get_collation_reviews(page_id),
+        "filtered_blocks": _filtered_ocr_blocks(page_id, page),
+        "revisions": state["revisions"],
+        "blocks": block_list,
+        "counts": {"blocks": len(block_list),
+                   "edited": sum(1 for b in block_list if b["edited"]),
+                   "locatable": sum(1 for b in block_list if b["locatable"]),
+                   "low_conf": sum(1 for b in block_list if 0 < b["conf"] < 0.85)},
+        "confidence": {"available": bool(conf_values),
+                       "level": "block" if conf_values else "none",
+                       "note": ("块级置信度来自 OCR 识别器；本原型没有字级置信度，不做逐字标注"
+                                if conf_values else "该页没有置信度记录（示例数据或历史转写页），不显示置信度")},
+        "structure": {"entities": len(entities), "triples": len(triples),
+                      "unresolved": len(unresolved),
+                      "tables": len(tables_payload.get("tables") or []),
+                      "graph": graph_counts},
+        "extraction": {"mode": mode, "editable": mode in _COLLATION_MODES,
+                       "note": _COLLATION_MODES.get(mode, "此抽取模式暂只支持保存草稿。")},
+        "unresolved": unresolved,
+        "disclaimer": DISCLAIMER,
+    }
+
+
+@app.get("/api/pages/{page_id}/collation")
+def get_collation(page_id: str):
+    """校勘工作台首屏状态：原始块、当前版本、草稿、修订记录、结构规模。"""
+    return _collation_state_payload(page_id)
+
+
+@app.put("/api/pages/{page_id}/collation/review")
+def put_collation_review(page_id: str, payload: Dict[str, Any] = Body(default={})):
+    scope, key, status = payload.get("scope"), payload.get("key"), payload.get("status")
+    base, revision = payload.get("base_version"), payload.get("expected_revision")
+    if (scope not in ("block", "structure", "filtered") or status not in ("", "pending", "confirmed")
+            or not isinstance(key, str) or not 0 < len(key) <= 2048
+            or type(base) is not int or base < 1 or type(revision) is not int or revision < 0):
+        raise HTTPException(status_code=400, detail="核对记录参数无效")
+    if scope == "filtered":
+        snap = store.get_page(page_id)
+        if snap is None:
+            raise HTTPException(status_code=404, detail="未找到该页面")
+        if not any(row["block_ref"] == key for row in _filtered_ocr_blocks(page_id, snap.get("page") or {})):
+            raise HTTPException(status_code=400, detail="找不到该低置信记录")
+    try:
+        return store.save_collation_review(page_id, scope, key, status,
+                                           str(payload.get("note") or "").strip()[:120], base, revision)
+    except store.CollationConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except store.CollationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.put("/api/pages/{page_id}/collation/draft")
+def put_collation_draft(page_id: str, payload: Dict[str, Any] = Body(default={})):
+    """保存草稿。草稿不进 blocks，因此不参与检索、图谱与问答。"""
+    payload = payload or {}
+    snap = store.get_page(page_id)
+    if snap is None:
+        raise HTTPException(status_code=404, detail="未找到该页面")
+    blocks = _collation_blocks_for(page_id, snap)
+    try:
+        changes = collate_mod.parse_changes(payload.get("changes"), blocks)
+    except collate_mod.CollationInputError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    marks = payload.get("marks")
+    if not isinstance(marks, dict):
+        previous = store.get_collation_draft(page_id) or {}
+        marks = (previous.get("payload") or {}).get("marks") or {}
+    try:
+        saved = store.save_collation_draft(
+            page_id,
+            base_version=int(payload.get("base_version") or 0),
+            changes=changes,
+            note=str(payload.get("note") or "")[:200],
+            expected_draft_version=int(payload.get("expected_draft_version") or 0),
+            marks=marks,
+        )
+    except store.CollationConflict as exc:
+        return JSONResponse(status_code=409, content={
+            "detail": str(exc), "code": "version_conflict",
+            "current_version": exc.current, "expected_version": exc.expected})
+    except store.CollationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, **saved, "change_summary": collate_mod.summarize_changes(changes)}
+
+
+@app.delete("/api/pages/{page_id}/collation/draft")
+def delete_collation_draft(page_id: str, draft_version: Optional[int] = None):
+    """丢弃草稿（不影响已确认版本）。"""
+    try:
+        removed = store.delete_collation_draft(page_id, expected_draft_version=draft_version)
+    except store.CollationConflict as exc:
+        return JSONResponse(status_code=409, content={
+            "detail": str(exc), "code": "version_conflict",
+            "current_version": exc.current, "expected_version": exc.expected})
+    return {"ok": True, "discarded": bool(removed), "page_id": page_id,
+            "content_version": store.content_version(page_id)}
+
+
+@app.post("/api/pages/{page_id}/collation/preview")
+def preview_collation(page_id: str, payload: Dict[str, Any] = Body(default={})):
+    """不落库的影响预览：重抽取后会新增/消失哪些实体与关系。"""
+    payload = payload or {}
+    snap = store.get_page(page_id)
+    if snap is None:
+        raise HTTPException(status_code=404, detail="未找到该页面")
+    page = snap.get("page") or {}
+    blocks = _collation_blocks_for(page_id, snap)
+    try:
+        changes = collate_mod.parse_changes(payload.get("changes"), blocks)
+    except collate_mod.CollationInputError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    tables_payload = _tables_payload(page, [b.to_dict() for b in blocks],
+                                     snap.get("formula_extraction"))
+    ocr = OCRResult.from_dict(page)
+    ocr.blocks, applied = collate_mod.apply_changes(blocks, changes)
+    try:
+        derived = _derive_collation(ocr, _collation_mode(snap))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("校勘影响预览失败：%s", type(exc).__name__)
+        raise HTTPException(status_code=500, detail=f"影响预览失败（{type(exc).__name__}），未写入任何数据")
+    entities, triples, unresolved = (snap.get(key) or [] for key in ("entities", "triples", "unresolved"))
+    diff = collate_mod.diff_derived(entities, triples, derived["entities"], derived["triples"],
+                                    unresolved, derived["unresolved"])
+    affected = collate_mod.affected_structure(applied, entities, triples, unresolved,
+                                               tables_payload.get("tables") or [])
+    return {"page_id": page_id, "content_version": store.content_version(page_id),
+            "changes": applied, "summary": collate_mod.summarize_changes(applied),
+            "diff": diff, "affected": affected, "extraction_mode": derived["extraction"]["mode"]}
+
+
+@app.post("/api/pages/{page_id}/collation/confirm")
+@_serialized_ingest
+def confirm_collation(page_id: str, payload: Dict[str, Any] = Body(default={})):
+    """确认并更新知识库：换 blocks → 重抽取 → 重建图谱 → 索引后台重建。
+
+    一致性保证：
+      - 只有 store.save_page 一个事务写数据；事务内校验 base_version，
+        版本不符整单回滚（409），不会留下「文字换了版本没变」的混合状态；
+      - blocks 先删后插、实体/三元组按内容指纹去重，同一版重复确认不会堆叠；
+      - 草稿不参与：确认成功时草稿在同一事务里被清掉。
+    """
+    payload = payload or {}
+    snap = store.get_page(page_id)
+    if snap is None:
+        raise HTTPException(status_code=404, detail="未找到该页面")
+    mode = _collation_mode(snap)
+    page = snap.get("page") or {}
+    # 版本先行：即便本地改动已经和最新正文一致（无可提交改动），
+    # 落后版本也应当收到 409 —— 让用户知道别人先确认过，而不是误以为没有改动。
+    base_version = int(payload.get("base_version") or 0)
+    expected_draft = payload.get("expected_draft_version")
+    if expected_draft is not None and (type(expected_draft) is not int or expected_draft < 0):
+        raise HTTPException(status_code=400, detail="草稿版本无效")
+    current_version = store.content_version(page_id)
+    if base_version and base_version != current_version:
+        return JSONResponse(status_code=409, content={
+            "detail": f"版本冲突：期望第 {base_version} 版，当前已是第 {current_version} 版；"
+                      "请刷新后把改动重新应用到最新版本",
+            "code": "version_conflict",
+            "current_version": current_version, "expected_version": base_version})
+    base_version = base_version or current_version
+    blocks = _collation_blocks_for(page_id, snap)
+    try:
+        changes = collate_mod.parse_changes(payload.get("changes"), blocks)
+    except collate_mod.CollationInputError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not changes:
+        raise HTTPException(status_code=400, detail="没有需要确认的修改：先改动文本再确认")
+    ocr = OCRResult.from_dict(page)
+    ocr.blocks, applied = collate_mod.apply_changes(blocks, changes)
+    try:
+        derived = _derive_collation(ocr, mode)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("校勘重抽取失败：%s", type(exc).__name__)
+        raise HTTPException(status_code=500,
+                            detail=f"重抽取失败（{type(exc).__name__}），本页数据未改动，可重试")
+    if mode == "hybrid" and derived["extraction"]["mode"] == "hybrid_fallback":
+        raise HTTPException(status_code=503, detail="本页需要模型复核，但本次复核未完成。正文和草稿仍保留，请稍后重试。")
+    diff = collate_mod.diff_derived(snap.get("entities") or [], snap.get("triples") or [],
+                                    derived["entities"], derived["triples"],
+                                    snap.get("unresolved") or [], derived["unresolved"])
+    graph = build_graph(derived["triples"], derived["entities"])
+    vector_index = build_index([b for b in ocr.blocks if b.kind != "small_column_evidence"])
+    summary = collate_mod.summarize_changes(applied)
+    try:
+        stat = store.save_page(
+            ocr, derived["entities"], derived["triples"], unresolved=derived["unresolved"],
+            formula_extraction=derived["formula_extraction"],
+            extraction_meta=derived["extraction"],
+            collation={"base_version": base_version, "expected_draft_version": expected_draft, "changes": applied,
+                       "summary": summary, "note": str(payload.get("note") or "")[:200]})
+    except store.CollationConflict as exc:
+        return JSONResponse(status_code=409, content={
+            "detail": f"{exc}；请刷新页面后把改动重新应用到最新版本",
+            "code": "version_conflict",
+            "current_version": exc.current, "expected_version": exc.expected})
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("校勘确认写库失败：%s", type(exc).__name__)
+        raise HTTPException(status_code=500,
+                            detail=f"确认失败（{type(exc).__name__}），本页数据未改动，可重试")
+    meta = stat.get("collation") or {}
+    try:
+        export_graph_json(graph)
+    except OSError:
+        logger.warning("图谱镜像写入失败，数据库中的数据不受影响")
+    index_state = {"rebuilding": False, "note": ""}
+    try:
+        kick_rebuild(force=True)
+        index_state = {"rebuilding": True,
+                       "note": "语义索引已在后台用校勘后文本重建，完成后全库检索即用新文本"}
+    except Exception:
+        logger.warning("语义索引重建未启动，检索仍用旧索引，可调用 /api/rag/rebuild 手动重建")
+        index_state = {"rebuilding": False,
+                       "note": "语义索引重建未启动；可调用 POST /api/rag/rebuild 手动重建"}
+    if _STATE.get("page_id") == page_id:
+        _STATE.update({"ocr": ocr, "blocks": ocr.blocks,
+                       "entities": derived["entities"], "triples": derived["triples"],
+                       "unresolved": derived["unresolved"],
+                       "extraction": derived["extraction"],
+                       "graph": graph, "vector_index": vector_index})
+    return {"ok": True, "page_id": page_id,
+            "content_version": meta.get("content_version", base_version + 1),
+            "revision_no": meta.get("revision_no"),
+            "confirmed_at": meta.get("confirmed_at"),
+            "summary": summary, "changes": applied, "diff": diff,
+            "stats": {"blocks": stat.get("blocks"), "entities": stat.get("entities"),
+                      "triples": stat.get("triples"), "unresolved": stat.get("unresolved")},
+            "structure": {"entities": len(derived["entities"]),
+                          "triples": len(derived["triples"]),
+                          "unresolved": len(derived["unresolved"])},
+            "extraction_mode": derived["extraction"]["mode"],
+            "index": index_state,
+            "note": "已确认的文本已写入知识库；历史问答记录保持原样，旧引用会标注来源版本"}
+
+
+# ------------------------------------------------------------------
 
 
 # ------------------------------------------------------------------
@@ -1025,8 +1495,13 @@ def ask(payload: Dict[str, Any] = Body(default={})):
     if mode not in ("fast", "standard", "expert"):
         mode = "standard"
     t_start = time.time()
-    page_id = payload.get("page_id") or _STATE["page_id"]
-    if page_id and page_id != _STATE["page_id"]:
+    requested_scope = str(payload.get("scope") or "").strip().lower()
+    library_scope = requested_scope == "library"
+    # 全库请求不允许再套用服务端「上一次上传的页」：否则界面写全库，兜底仍只查当前页。
+    page_id = None if library_scope else (payload.get("page_id") or _STATE["page_id"])
+    if library_scope:
+        flags = {"is_demo": False, "badge": "全库检索"}
+    elif page_id and page_id != _STATE["page_id"]:
         snap = store.get_page(page_id) or {}
         flags = {"is_demo": bool(snap.get("is_demo", True)),
                  "badge": CONFIG.demo_badge if snap.get("is_demo", True) else real_badge()}
@@ -1049,8 +1524,12 @@ def ask(payload: Dict[str, Any] = Body(default={})):
             backend="boundary", is_demo=flags["is_demo"],
         )
     else:
-        blocks = _blocks_for(page_id)
-        entities, triples = _objects_for(page_id, blocks, is_demo=flags["is_demo"])
+        if library_scope:
+            blocks = _library_blocks()
+            entities, triples = _library_objects()
+        else:
+            blocks = _blocks_for(page_id)
+            entities, triples = _objects_for(page_id, blocks, is_demo=flags["is_demo"])
         graph_ans = graph_qa_answer(
             question, blocks, triples, entities=entities, page_id=page_id or "",
             is_demo=flags["is_demo"],
@@ -1063,7 +1542,7 @@ def ask(payload: Dict[str, Any] = Body(default={})):
         # 请求一个不存在 / 空白的页时不做全库作答，避免答非所问。
         if CONFIG.rag.enabled and (not page_id or bool(blocks)):
             # 演示台选定了页 → 页内检索（出处只来自该页）；首页聊天 → 全库检索
-            scope = str(payload.get("scope") or ("page" if page_id else "library")).strip().lower()
+            scope = requested_scope or ("page" if page_id else "library")
             history = payload.get("history")
             if not isinstance(history, list):
                 history = None
@@ -1087,7 +1566,14 @@ def ask(payload: Dict[str, Any] = Body(default={})):
         store.log_qa(question, ans)
     except Exception:
         pass
+    # 人校版本：问答只在页内/全库检索上体现，回答本身不被改写；
+    # 前端据此提示「该页文本已人工校勘，出处为第 N 版」，历史问答记录保持原样。
+    version = store.content_version(page_id) if page_id else 0
     return {**ans.to_dict(), **page_banner(), "page_id": page_id,
+            "scope": "library" if library_scope else "page",
+            "page_content_version": version,
+            "page_content_note": ("该页文本已经人工校勘（第 %d 版），出处为校勘后文本；"
+                                  "更早的问答记录仍指向当时的文本版本" % version) if version > 1 else "",
             "badge": flags["badge"], "is_demo": flags["is_demo"],
             "qa_mode": mode, "elapsed": round(time.time() - t_start, 2)}
 

@@ -113,7 +113,7 @@ const FB_FEATS = [
   { key: "upload", name: "上传古籍页", sub: "选图 / 拖拽 / 进度" },
   { key: "ocr", name: "识别与方剂表", sub: "文字框 / 方表 / 待核" },
   { key: "graph", name: "图谱可视化", sub: "节点 / 关系 / 定位" },
-  { key: "chat", name: "研习聊天室", sub: "主题房 / @古籍助手" },
+  { key: "chat", name: "研习聊天室", sub: "主题房 / @古籍问答助手" },
   { key: "other", name: "其他建议", sub: "布局、投影对比度等" }
 ];
 const FB_TAGS = [
@@ -232,6 +232,10 @@ async function loadGraph() {
   S.kgNodes = [];
   S.kgLinks = [];
   S.kgSelected = null;
+  S.kgFocus = null;
+  $("kgQuery").value = "";
+  $("kgSuggest").hidden = true;
+  $("kgSearchStatus").textContent = "输入方剂或药材名，定位画布节点；不在默认画布范围内也会被拉入。";
   drawKGCanvas();
   const nodes = new Map();
   const links = [];
@@ -270,9 +274,26 @@ function renderGraph() {
       visible.add(link.target);
     }
   });
+  const focusId = S.kgFocus;
+  const neighborIds = new Set();
+  if (focusId) {
+    links.forEach(link => {
+      if (link.source === focusId) neighborIds.add(link.target);
+      if (link.target === focusId) neighborIds.add(link.source);
+    });
+  }
+  const rank = node => node.id === focusId ? 0 : neighborIds.has(node.id) ? 1 : 2;
   const filtered = nodes.filter(n => visible.has(n.id))
-    .sort((a, b) => Number(focus.has(b.id)) - Number(focus.has(a.id)) || b.weight - a.weight);
+    .sort((a, b) => rank(a) - rank(b) ||
+      Number(focus.has(b.id)) - Number(focus.has(a.id)) || b.weight - a.weight);
   const canvasNodes = filtered.slice(0, GRAPH_LIMIT).map(node => ({ ...node }));
+  if (focusId && !canvasNodes.some(n => n.id === focusId)) {
+    const target = filtered.find(n => n.id === focusId);
+    if (target) {
+      canvasNodes.unshift({ ...target });
+      if (canvasNodes.length > GRAPH_LIMIT) canvasNodes.length = GRAPH_LIMIT;
+    }
+  }
   const canvasIds = new Set(canvasNodes.map(n => n.id));
   const layoutLinks = links.filter(link => canvasIds.has(link.source) && canvasIds.has(link.target) &&
     (!filter || focus.has(link.source) || focus.has(link.target)));
@@ -305,6 +326,7 @@ function renderGraph() {
   S.kgTransform = { x: 0, y: 0, k: 1 };
   layoutGraph(canvasNodes, canvasLinks);
   drawKGCanvas();
+  if ($("kgQuery").value.trim()) renderKGSuggestions();
 }
 
 function layoutGraph(nodes, links) {
@@ -378,6 +400,97 @@ function showKGNodeDetail(node) {
   };
 }
 
+function kgNorm(value) {
+  return String(value == null ? "" : value).toLowerCase()
+    .replace(/[\s·,，。；;：:（）()【】\[\]]/g, "");
+}
+
+function kgMatchedNodes(query) {
+  if (!graphData || !Array.isArray(graphData.nodes)) return [];
+  const q = kgNorm(query);
+  if (!q) return [];
+  const typeRank = node => node.type === "方剂" ? 0 : node.type === "药材" ? 1 : 2;
+  return graphData.nodes.filter(node => kgNorm(node.label).includes(q))
+    .sort((a, b) => Number(kgNorm(a.label) === q) - Number(kgNorm(b.label) === q) ||
+      typeRank(a) - typeRank(b) || String(a.label).localeCompare(String(b.label), "zh"));
+}
+
+function renderKGSuggestions() {
+  const box = $("kgSuggest"), status = $("kgSearchStatus");
+  if (!graphData || !Array.isArray(graphData.nodes)) {
+    box.hidden = true;
+    status.textContent = "图谱正在读取，请稍候再搜索。";
+    return;
+  }
+  const raw = $("kgQuery").value.trim();
+  const matches = kgMatchedNodes(raw);
+  if (!raw) {
+    box.hidden = true;
+    status.textContent = "输入方剂或药材名，定位画布节点；不在默认画布范围内也会被拉入。";
+    return;
+  }
+  if (!matches.length) {
+    box.hidden = true;
+    status.textContent = "没有找到「" + raw + "」；可换用药材名、方剂名或其中两个字。";
+    return;
+  }
+  box.hidden = false;
+  box.innerHTML = matches.slice(0, 8).map(node =>
+    '<button type="button" data-node="' + esc(node.id) + '">' +
+    '<span>' + esc(node.label) + '</span><span class="badge">' + esc(node.type) + "</span></button>"
+  ).join("");
+  status.textContent = "找到 " + matches.length + " 个节点，点击候选或按回车定位。";
+}
+
+function locateKGNode(id) {
+  if (!graphData || !Array.isArray(graphData.nodes) || !graphData.nodes.length) {
+    toast("图谱还在读取，请稍候再定位");
+    return;
+  }
+  const target = graphData.nodes.find(node => node.id === id);
+  if (!target) {
+    toast("未找到该图谱节点");
+    return;
+  }
+  const typeFilter = $("kgTypeFilter");
+  if (typeFilter.value && typeFilter.value !== target.type) typeFilter.value = "";
+  S.kgFocus = id;
+  renderGraph();
+  const node = S.kgNodes.find(item => item.id === id);
+  if (!node) {
+    toast("节点已匹配，但当前画布未显示；请点「重置视图」后重试");
+    return;
+  }
+  S.kgSelected = node;
+  const canvas = $("kgCanvas");
+  const k = Math.max(1.15, S.kgTransform.k || 1);
+  S.kgTransform = {
+    x: canvas.clientWidth / 2 - node.x * k,
+    y: canvas.clientHeight / 2 - node.y * k,
+    k
+  };
+  drawKGCanvas();
+  showKGNodeDetail(node);
+  $("kgSuggest").hidden = true;
+  $("kgSearchStatus").textContent = "已定位「" + node.label + "」，直接相连的边已用朱色突出。";
+}
+
+function locateKGByQuery() {
+  const raw = $("kgQuery").value.trim();
+  if (!raw) {
+    renderKGSuggestions();
+    return;
+  }
+  const matches = kgMatchedNodes(raw);
+  if (!matches.length) {
+    renderKGSuggestions();
+    toast("没有找到「" + raw + "」");
+    return;
+  }
+  const exact = matches.find(node => kgNorm(node.label) === kgNorm(raw));
+  locateKGNode((exact || matches[0]).id);
+}
+
 for (const [id, scope] of [["btnKgScopeCur", "cur"], ["btnKgScopeAll", "all"]]) {
   $(id).onclick = () => {
     S.kgScope = scope;
@@ -396,6 +509,23 @@ $("btnKgPng").onclick = () => {
   link.href = $("kgCanvas").toDataURL("image/png");
   link.download = "古籍知识图谱.png";
   link.click();
+};
+
+$("kgQuery").addEventListener("input", renderKGSuggestions);
+$("kgQuery").addEventListener("keydown", event => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    locateKGByQuery();
+  } else if (event.key === "Escape") {
+    $("kgQuery").value = "";
+    $("kgSuggest").hidden = true;
+    $("kgSearchStatus").textContent = "输入方剂或药材名，定位画布节点；不在默认画布范围内也会被拉入。";
+  }
+});
+$("kgLocate").onclick = locateKGByQuery;
+$("kgSuggest").onclick = event => {
+  const button = event.target.closest("[data-node]");
+  if (button) locateKGNode(button.dataset.node);
 };
 window.addEventListener("resize", () => { if (S.view === "graph") drawKGCanvas(); });
 
@@ -493,6 +623,15 @@ function renderSmartQA() {
   $("btnSqSend").disabled = pendingQA.has(session);
   $("sqScope").querySelector('[value="current"]').disabled = !curPage().id;
   if (!curPage().id) $("sqScope").value = "library";
+  const pick = $("sqPagePick"), currentId = curPage().id || "";
+  const pages = (S.pages || []).filter(page => page.page_id);
+  pick.innerHTML = '<option value="">不指定页 · 全库</option>' + pages.map(page =>
+    '<option value="' + esc(page.page_id) + '">' + esc(displayName(page)) + "</option>").join("");
+  if (currentId && !pages.some(page => page.page_id === currentId)) {
+    pick.innerHTML += '<option value="' + esc(currentId) + '">' + esc(currentId) + "</option>";
+  }
+  pick.value = currentId;
+  $("sqPageBadge").textContent = $("sqScope").value === "library" ? "全库" : (currentId ? "已指定" : "未指定");
   renderConversation($("sqStream"), session);
 }
 
@@ -519,6 +658,22 @@ $("sqHistList").onclick = e => {
 $("btnSqNew").onclick = () => {
   session = newSession();
   $("sqInput").value = "";
+  renderSmartQA();
+  $("sqInput").focus();
+};
+
+$("sqScope").onchange = () => renderSmartQA();
+
+$("sqPagePick").onchange = async () => {
+  const id = $("sqPagePick").value;
+  if (!id) {
+    await selectPage("");
+    $("sqScope").value = "library";
+    renderSmartQA();
+    return;
+  }
+  await selectPage(id);
+  $("sqScope").value = "current";
   renderSmartQA();
   $("sqInput").focus();
 };
@@ -558,7 +713,8 @@ async function askQuestion(question, smart) {
   try {
     turn.answer = await post("/api/qa", {
       question, history, mode: smart ? qaMode : "standard",
-      scope: currentOnly ? "page" : "library", ...(pageId ? { page_id: pageId } : {})
+      scope: currentOnly ? "page" : "library",
+      ...(currentOnly && pageId ? { page_id: pageId } : {})
     });
     if (smart) rememberSession(item);
   } catch (error) {
@@ -786,7 +942,7 @@ function renderChatMessages(scroll) {
     const clock = msg.at ? new Date(msg.at * 1000).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) : "";
     return '<article class="cr-msg ' + (msg.id === CR.id ? "me" : "") + '" data-seq="' + esc(msg.seq) + '">' +
       '<div class="avatar">' + (bot ? "醫" : "客") + '</div><div class="cr-body"><div class="cr-msg-hd"><b>' +
-      esc(bot ? "古籍助手" : msg.name) + "</b><span>" + esc(clock) +
+      esc(bot ? "古籍问答助手" : msg.name) + "</b><span>" + esc(clock) +
       '</span><button type="button" class="btn xs" data-reply>引用</button></div><div class="cr-bubble">' +
       (msg.reply ? '<p class="local-note">引用 ' + esc(msg.reply_name) + " · " + esc(msg.reply_text) + "</p>" : "") +
       (bot ? "<b>" + esc(msg.q) + "</b>" + renderAnswer(answer) : '<div class="answer-text">' + esc(msg.text) + "</div>") +
@@ -894,9 +1050,10 @@ setInterval(async () => {
 
 async function sendChat(text, ask = false) {
   text = text.trim();
-  if (text.startsWith("@古籍助手")) {
+  const botPrefix = ["@古籍问答助手", "@古籍助手"].find(prefix => text.startsWith(prefix));
+  if (botPrefix) {
     ask = true;
-    text = text.slice("@古籍助手".length).trim();
+    text = text.slice(botPrefix.length).trim();
   }
   if (!text || !CR.room || CR.pending) return;
   const room = CR.room;
@@ -923,7 +1080,7 @@ async function sendChat(text, ask = false) {
 bindSend("crInput", "btnCrSend", sendChat);
 $("btnCrAskBot").onclick = () => {
   if (!$("crInput").value.trim()) {
-    $("crInput").value = "@古籍助手 ";
+    $("crInput").value = "@古籍问答助手 ";
     return $("crInput").focus();
   }
   sendChat($("crInput").value, true);
@@ -994,7 +1151,7 @@ $("demoBar").onclick = e => {
   } else if (demo === "chat") {
     CR.room = CR.room || "o-peiwu";
     switchView("chat");
-    $("crInput").value = "@古籍助手 " + question;
+    $("crInput").value = "@古籍问答助手 " + question;
     $("crInput").focus();
   }
 };

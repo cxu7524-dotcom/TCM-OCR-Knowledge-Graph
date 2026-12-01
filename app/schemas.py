@@ -113,7 +113,8 @@ class Block(Provenance):
 
     col_id: int = 0                 # 竖排古籍的列序号（从右向左递增）
     reading_order: int = 0         # 版面分析给出的阅读顺序
-    text: str = ""                 # 原始识别文本
+    text: str = ""                 # 当前生效文本（未校勘时 = 原始 OCR 文本）
+    text_original: str = ""        # 原始 OCR 文本（人工校勘的不可变基线；空串表示与 text 相同）
     text_norm: str = ""            # 繁简 / 异体 / 通假归一化后文本
     kind: str = "paragraph"        # paragraph | table_cell | title | dose
     conf: float = 0.0              # OCR 置信度；桩数据固定 0.0 并标注示例
@@ -130,6 +131,10 @@ class Block(Provenance):
             self.quote = self.text
         if not self.text_norm:
             self.text_norm = self.text
+        # 原始文本基线：未校勘过的块 text_original 与 text 相同；校勘后 text 被改写，
+        # text_original 仍保留 OCR 原样，供「原文 / 修订」对照与追溯
+        if not self.text_original:
+            self.text_original = self.text
         if not self.block_ref and self.line_id:
             self.block_ref = f"{self.page_id}:{self.line_id}"
 

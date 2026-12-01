@@ -1183,7 +1183,7 @@ html[data-theme="dark"] .notice-card { background: #241f18; }
   <!-- 右侧：对话区 -->
   <section class="card chat-panel">
     <div class="chat-head">
-      <h2>中医师</h2>
+      <h2>古籍问答助手</h2>
       <span class="chip kb-chip" id="kbChip" title="语义向量知识库规模">知识库加载中…</span>
       <span class="chip" id="pageBadge" style="background:var(--paper-3);color:var(--ink-soft);border-color:var(--line)">尚未加载古籍页</span>
       <button class="new-chat" id="newChat" type="button" aria-label="开启新对话"
@@ -1196,7 +1196,7 @@ html[data-theme="dark"] .notice-card { background: #241f18; }
     <div class="chat-scroll" id="chatScroll">
       <div class="msg ai">
         <div class="avatar">醫</div>
-        <div class="bubble">您好，我是<strong>中医师</strong>，依托中医古籍知识库为您答疑。<br>
+        <div class="bubble">您好，我是<strong>古籍问答助手</strong>，依托中医古籍知识库为您答疑。<br>
 回答前我会先检索古籍原文，再据此作答，并在答案后附「书名 · 页码 · 行」级出处；库中若没有依据，我会如实说明，并以通用中医常识作补充。<br>
 您可以直接提问，也可以先上传或加载一页古籍，我会结合该页的方剂、药材与主治来回答。</div>
       </div>
@@ -1508,7 +1508,7 @@ function exportChatMarkdown() {
   if (!turns.length) { toast("这段对话还没有内容可导出"); return; }
   const d = new Date();
   const stamp = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-  const out = ["# 中医师问答摘录", "",
+  const out = ["# 古籍问答助手问答摘录", "",
     "- 导出时间：" + d.toLocaleString("zh-CN"),
     "- 关联页：" + ((c && c.pageId) || "未指定（知识库检索）"),
     "- 轮次：" + turns.length, ""];

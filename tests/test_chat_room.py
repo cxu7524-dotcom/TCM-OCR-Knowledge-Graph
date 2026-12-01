@@ -429,7 +429,7 @@ class AskTest(Base):
                                  cites=[{"book": "伤寒论", "line": "L3", "quote": "柴胡半斤"}],
                                  by=ME, backend="rag")
         self.assertEqual(msg["id"], "bot")
-        self.assertEqual(msg["name"], "AI 中医师")
+        self.assertEqual(msg["name"], "古籍问答助手")
         self.assertEqual(msg["kind"], "qa")
         self.assertEqual(msg["seq"], 1)
         self.assertEqual(msg["by"], ME)
@@ -534,7 +534,7 @@ class ReplyMentionTest(Base):
         rid = self.make_room()["id"]
         bot = chat_room.post_bot(rid, "甘草有何用", "甘草和中。", cites=[], by=ME)
         got = chat_room.post(rid, OTHER, "接着问", reply=bot["seq"])
-        self.assertEqual(got["reply_name"], "AI 中医师")
+        self.assertEqual(got["reply_name"], "古籍问答助手")
         self.assertEqual(got["reply_text"], "甘草有何用")
 
     def test_reply_to_unknown_seq_is_dropped(self):
@@ -809,7 +809,7 @@ class ExportTest(Base):
         self.assertIn("管理员", text)
         self.assertIn("## 聊天记录", text)
         self.assertIn("> 引用 游客%s：第一句，会被引用" % ME, text)
-        self.assertIn("**AI 中医师**", text)
+        self.assertIn("**古籍问答助手**", text)
         self.assertIn("## 文件（1）", text)
         self.assertIn("笔记.txt", text)
         self.assertEqual(got["messages"], 3)

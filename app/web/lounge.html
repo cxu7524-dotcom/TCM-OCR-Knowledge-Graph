@@ -621,7 +621,7 @@ try { if (localStorage.getItem("tcm.theme") === "dark") document.documentElement
   html[data-theme="dark"] .msg.qa .bub { background: #201b15; border-color: rgba(184,150,78,.35); }
   html[data-theme="dark"] .msg.qa .qa-src-meta { color: #d0ab63; }
 
-  /* ============ 房间工具条 / 公告 / AI 中医师 ============ */
+  /* ============ 房间工具条 / 公告 / 古籍问答助手 ============ */
   .seal.seal-logo { padding: 0; }
   .seal.seal-logo svg { display: block; }
 
@@ -1073,11 +1073,11 @@ html[data-theme="dark"] .notice-card { background: #241f18; }
     <button class="rail-tg" id="railTg" type="button" aria-expanded="true" aria-controls="railList" title="收起聊天室列表">‹</button>
     <div class="rail-hd">全部聊天室</div>
     <div class="rail-list" id="railList"></div>
-    <a class="rail-exit" href="/" title="退出聊天室，回到古籍工作台">退出聊天室</a>
+    <a class="rail-exit" href="/" title="返回主页面（古籍工作台）">返回主页面</a>
   </aside>
 
   <aside class="card side" aria-label="在室成员">
-    <a class="side-back" id="navBack" href="/lounge" title="返回全部聊天室">返回</a>
+    <a class="side-back" id="navBack" href="/lounge" title="返回全部聊天室">返回全部聊天室</a>
     <div class="side-hd"><span>在线人数 <b id="onlineNum">0</b></span>
       <span class="side-hd-r">
         <button class="side-inv" id="inviteBtn" type="button" title="邀请其他人进聊天室">＋ 邀请</button>
@@ -1108,10 +1108,10 @@ html[data-theme="dark"] .notice-card { background: #241f18; }
       <span class="nb-tx" id="noticeTx"></span>
       <button class="nb-x" id="noticeEdit" type="button" title="改公告">改</button>
     </div>
-    <section class="ai-card" id="aiCard" hidden aria-live="polite" aria-label="AI 中医师的答复">
+    <section class="ai-card" id="aiCard" hidden aria-live="polite" aria-label="古籍问答助手的答复">
       <div class="ai-hd">
         <span class="ai-av" aria-hidden="true">醫</span>
-        <div class="ai-who"><b>AI 中医师</b><span id="aiMeta">正在翻书…</span></div>
+        <div class="ai-who"><b>古籍问答助手</b><span id="aiMeta">正在翻书…</span></div>
         <button class="ai-x" id="aiX" type="button" aria-label="收起这次的答复">✕</button>
       </div>
       <p class="ai-q" id="aiQ" hidden></p>
@@ -1141,7 +1141,7 @@ html[data-theme="dark"] .notice-card { background: #241f18; }
         <span class="ti" aria-hidden="true">告</span>设置公告</button>
       <button class="tool tool-ai" id="tbAsk" type="button" aria-pressed="false"
               title="点一下切到提问：在下面的输入框写问题，答复显示在聊天记录上方">
-        <span class="ti" aria-hidden="true">醫</span>问AI中医师</button>
+        <span class="ti" aria-hidden="true">醫</span>问古籍问答助手</button>
       <input type="file" id="fileInput" multiple hidden>
     </div>
     <div class="reply-bar" id="replyBar" hidden>
@@ -1149,7 +1149,7 @@ html[data-theme="dark"] .notice-card { background: #241f18; }
       <span class="rb-tx" id="replyTx"></span>
       <button class="rb-x" id="replyX" type="button" aria-label="取消引用">✕</button>
     </div>
-    <p class="ask-hint" id="askHint" hidden>这一句会问 AI 中医师，答复显示在聊天记录上方；再点一次「问AI中医师」退出。</p>
+    <p class="ask-hint" id="askHint" hidden>这一句会问 古籍问答助手，答复显示在聊天记录上方；再点一次「问古籍问答助手」退出。</p>
     <div class="composer">
       <textarea id="input" rows="1" maxlength="600" aria-label="输入消息"></textarea>
       <span class="cnt" id="cnt"></span>
@@ -1157,7 +1157,7 @@ html[data-theme="dark"] .notice-card { background: #241f18; }
     </div>
     <p class="chat-disclaim" role="note">
       <b>仅供参考、非诊疗建议</b>
-      <span>群聊与 AI 中医师答复均不构成诊断、用药建议，请以古籍原文为据。</span>
+      <span>群聊与 古籍问答助手答复均不构成诊断、用药建议，请以古籍原文为据。</span>
     </p>
   </section>
 </main>
@@ -1478,7 +1478,7 @@ html[data-theme="dark"] .notice-card { background: #241f18; }
     var who = document.createElement("div");
     who.className = "who";
     var n = document.createElement("span");
-    n.textContent = "AI 中医师";
+    n.textContent = "古籍问答助手";
     who.appendChild(n);
     if (m.by_name) {
       var w = document.createElement("span");
@@ -1527,7 +1527,7 @@ html[data-theme="dark"] .notice-card { background: #241f18; }
     return wrap;
   }
 
-  /* —— 问 AI 中医师：答复落在聊天记录上方的卡片里，不再插进消息流 —— */
+  /* —— 问 古籍问答助手：答复落在聊天记录上方的卡片里，不再插进消息流 —— */
   function askNow(text) {
     var q = String(text || "").trim();
     if (!q) { toast("先写一句要问的"); return; }
@@ -1569,7 +1569,7 @@ html[data-theme="dark"] .notice-card { background: #241f18; }
   }
   function setReply(m) {
     if (!m || m.seq == null) return;
-    replyTo = { seq: m.seq, name: m.kind === "qa" ? "AI 中医师" : (m.name || ""), text: quoteText(m) };
+    replyTo = { seq: m.seq, name: m.kind === "qa" ? "古籍问答助手" : (m.name || ""), text: quoteText(m) };
     if ($("replyBar")) $("replyBar").hidden = false;
     if ($("replyTx")) $("replyTx").textContent = replyTo.name + "：" + replyTo.text;
     var t = $("input");
@@ -2485,14 +2485,14 @@ html[data-theme="dark"] .notice-card { background: #241f18; }
   function send() {
     var t = $("input"), text = t.value.trim();
     if (!text || sending) return;
-    if (aiAskMode) {                          // 提问模式：这句发给 AI 中医师，不进聊天流
+    if (aiAskMode) {                          // 提问模式：这句发给 古籍问答助手，不进聊天流
       t.value = "";
       autoGrow();
       setAskMode(false);
       askNow(text);
       return;
     }
-    if (text.charAt(0) === "/") {              // / 开头：这句直接问 AI 中医师，不进聊天流
+    if (text.charAt(0) === "/") {              // / 开头：这句直接问 古籍问答助手，不进聊天流
       t.value = "";
       autoGrow();
       askNow(text.slice(1).trim());
@@ -2929,7 +2929,7 @@ html[data-theme="dark"] .notice-card { background: #241f18; }
     }).catch(function (e) { toast(e.message || "撤回失败"); });
   }
 
-  /* —— AI 中医师：点按钮就切到提问，直接在聊天输入框里写 —— */
+  /* —— 古籍问答助手：点按钮就切到提问，直接在聊天输入框里写 —— */
   var aiBusy = false, aiAskMode = false;
   function setAskMode(on) {
     aiAskMode = !!on;
@@ -2941,7 +2941,7 @@ html[data-theme="dark"] .notice-card { background: #241f18; }
     if (t) {
       t.classList.toggle("ask", aiAskMode);
       if (aiAskMode) {
-        t.placeholder = "问 AI 中医师：哪味药、哪个方、哪一段原文…";
+        t.placeholder = "问 古籍问答助手：哪味药、哪个方、哪一段原文…";
         if (t.focus) t.focus();
       } else {
         t.removeAttribute("placeholder");

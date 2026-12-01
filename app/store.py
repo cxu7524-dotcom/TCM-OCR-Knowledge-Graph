@@ -42,6 +42,23 @@ PATHS = CONFIG.paths
 _PAGE_LOCK = threading.RLock()
 
 
+class CollationConflict(RuntimeError):
+    """人工校勘的乐观并发冲突：调用方带来的 base_version 已经不是最新版本。
+
+    单独成类而不用 ValueError：路由层要把它翻成 409（可重试），
+    而参数写错应该是 400（要改输入），两者的前端提示完全不同。
+    """
+
+    def __init__(self, expected: int, current: int, message: str = ""):
+        self.expected = int(expected or 0)
+        self.current = int(current or 0)
+        super().__init__(message or f"版本冲突：期望第 {self.expected} 版，当前已是第 {self.current} 版")
+
+
+class CollationError(ValueError):
+    """校勘请求参数/内容不合法（400）。"""
+
+
 def _page_locked(fn):
     @wraps(fn)
     def wrapped(*args, **kwargs):
@@ -186,6 +203,43 @@ CREATE TABLE IF NOT EXISTS qa_logs (
     is_demo       INTEGER DEFAULT 1,
     created_at    TEXT NOT NULL
 );
+
+-- 人工校勘：草稿与修订记录。
+-- 设计约束（三条都体现在表结构里）：
+--   1. 草稿独立存放、**不进 blocks 表**，所以草稿永远不会被检索/图谱读到；
+--   2. 修订记录只追加不覆盖，保留每版「改前 / 改后 / 理由 / 时间 / 版本」；
+--   3. 乐观并发：草稿带 draft_version、确认带 base_version，两个标签页同时改不会静默覆盖。
+CREATE TABLE IF NOT EXISTS collation_drafts (
+    page_id        TEXT PRIMARY KEY,
+    base_version   INTEGER NOT NULL DEFAULT 1,
+    draft_version  INTEGER NOT NULL DEFAULT 1,
+    payload        TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS collation_revisions (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    page_id         TEXT NOT NULL,
+    revision_no     INTEGER NOT NULL,
+    kind            TEXT NOT NULL,             -- confirm | draft_snapshot
+    base_version    INTEGER NOT NULL DEFAULT 1,
+    content_version INTEGER NOT NULL DEFAULT 1,
+    payload         TEXT NOT NULL,             -- 变更集：block_ref / before / after / reason
+    summary         TEXT DEFAULT '',
+    note            TEXT DEFAULT '',
+    created_at      TEXT NOT NULL,
+    UNIQUE(page_id, revision_no)
+);
+CREATE INDEX IF NOT EXISTS ix_collation_rev_page ON collation_revisions(page_id);
+CREATE TABLE IF NOT EXISTS collation_reviews (
+    page_id TEXT NOT NULL REFERENCES pages(page_id) ON DELETE CASCADE,
+    scope TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    status TEXT NOT NULL,
+    note TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    PRIMARY KEY(page_id, scope, item_key)
+);
 """
 
 
@@ -235,6 +289,10 @@ def init_db() -> str:
         _ensure_column(conn, "unresolved", "llm_metadata", "TEXT DEFAULT ''")
         _ensure_column(conn, "pages", "extraction_meta", "TEXT DEFAULT ''")
         _ensure_column(conn, "pages", "ocr_payload", "TEXT DEFAULT ''")
+        # 人工校勘：内容版本号。每次确认写入自增 1，供草稿/确认做乐观并发校验，
+        # 同时进入语料指纹，确保「改了字但块数没变」也能触发语义索引重建。
+        _ensure_column(conn, "pages", "content_version", "INTEGER DEFAULT 1")
+        _ensure_column(conn, "blocks", "text_original", "TEXT DEFAULT ''")
         # 阶段七：双轨状态与证据单独成列，便于不解析整份 payload 就能查「这页跑没跑、跑成什么」
         _ensure_column(conn, "pages", "dual_track_status", "TEXT DEFAULT 'not_run'")
         _ensure_column(conn, "pages", "dual_track_evidence", "TEXT DEFAULT ''")
@@ -319,6 +377,7 @@ def save_page(
     unresolved: Optional[List[Dict[str, Any]]] = None,
     formula_extraction: Optional[Dict[str, Any]] = None,
     extraction_meta: Optional[Dict[str, Any]] = None,
+    collation: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """一个事务内写入 page / blocks / entities / triples，并返回写入统计。
 
@@ -326,6 +385,10 @@ def save_page(
     unresolved 为「未确认归属」审计记录：传入即整页替换（先删后插），
     保证同一页重复处理不堆积、也不会留下上一版 OCR 的旧记录；
     传 None 表示本次不涉及（例如早期调用方），表内容原样保留。
+
+    collation 为人校确认时的附加信息：{"base_version", "changes", "summary", "note"}。
+    传入时在**同一个事务**里做三件事：校验版本 → content_version+1 → 追加修订记录并清掉草稿。
+    因此确认失败不会留下「文字已换、版本没变」的混合状态。
     """
     init_db()
     entities = entities or []
@@ -354,6 +417,23 @@ def save_page(
         stat["skipped"] += 1 if cur.rowcount == 0 else 0
 
         if extraction_meta is not None:
+            if collation is not None:
+                _persist_legacy_reviews(conn, ocr.page_id)
+            previous = {r["block_ref"]: (r["text"], r["bbox"]) for r in conn.execute(
+                "SELECT block_ref,text,bbox FROM blocks WHERE page_id=?", (ocr.page_id,))}
+            incoming = {b.block_ref or b.line_id: (b.text, _bbox_json(b.bbox)) for b in ocr.blocks}
+            changed_refs = [ref for ref, value in previous.items() if incoming.get(ref) != value]
+            # 保留未受影响文本的复核，改过的正文与重抽取后的结构需要重新核对。
+            conn.executemany(
+                "UPDATE collation_reviews SET status='pending',revision=revision+1"
+                " WHERE page_id=? AND scope='block' AND item_key=? AND status='confirmed'",
+                [(ocr.page_id, ref) for ref in changed_refs])
+            conn.execute(
+                "UPDATE collation_reviews SET status='pending',revision=revision+1"
+                " WHERE page_id=? AND scope='structure' AND status='confirmed'", (ocr.page_id,))
+            if collation is None:
+                conn.execute("DELETE FROM collation_reviews WHERE page_id=? AND scope='filtered'",
+                             (ocr.page_id,))
             conn.execute("UPDATE pages SET image_path=?,width=?,height=?,engine=?,model_loaded=?,is_demo=?,source_hash=?,run_id=?,extraction_meta=?,ocr_payload=?,dual_track_status=?,dual_track_evidence=?,dual_track_audit=?,dual_track_run=? WHERE page_id=?",
                          (ocr.image_path, ocr.width, ocr.height, ocr.engine, int(ocr.model_loaded), int(ocr.is_demo), sh, rid,
                           json.dumps(extraction_meta, ensure_ascii=False), json.dumps(ocr.to_dict(), ensure_ascii=False),
@@ -369,11 +449,12 @@ def save_page(
         for b in ocr.blocks:
             cur = conn.execute(
                 "INSERT OR IGNORE INTO blocks"
-                "(page_id,block_ref,bbox,line_id,col_id,reading_order,text,text_norm,kind,conf,quote,source_hash,run_id,evidence_role,evidence_status,parent_block_ref,evidence_engine)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "(page_id,block_ref,bbox,line_id,col_id,reading_order,text,text_norm,kind,conf,quote,source_hash,run_id,evidence_role,evidence_status,parent_block_ref,evidence_engine,text_original)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (ocr.page_id, b.block_ref or b.line_id, _bbox_json(b.bbox), b.line_id,
                  b.col_id, b.reading_order, b.text, b.text_norm, b.kind, b.conf,
-                 b.quote, b.source_hash, rid, b.evidence_role, b.evidence_status, b.parent_block_ref, b.evidence_engine))
+                 b.quote, b.source_hash, rid, b.evidence_role, b.evidence_status, b.parent_block_ref, b.evidence_engine,
+                 b.text_original or b.text))
             stat["blocks"] += cur.rowcount
 
         for e in entities:
@@ -429,6 +510,45 @@ def save_page(
         if formula_extraction is not None:
             conn.execute("INSERT OR REPLACE INTO formula_extractions(page_id,payload) VALUES(?,?)",
                          (ocr.page_id, json.dumps(formula_extraction, ensure_ascii=False)))
+
+        collation_meta = None
+        if collation is not None:
+            # 版本校验与写入在同一事务：要么整页换新并记一版，要么什么都没发生
+            row = conn.execute("SELECT content_version FROM pages WHERE page_id=?",
+                               (ocr.page_id,)).fetchone()
+            current = int((row[0] if row is not None else 1) or 1)
+            expected = int(collation.get("base_version") or 0)
+            if expected and expected != current:
+                raise CollationConflict(expected, current)
+            expected_draft = collation.get("expected_draft_version")
+            if expected_draft is not None:
+                draft = conn.execute("SELECT draft_version FROM collation_drafts WHERE page_id=?",
+                                     (ocr.page_id,)).fetchone()
+                current_draft = draft[0] if draft else 0
+                if expected_draft != current_draft:
+                    raise CollationConflict(expected_draft, current_draft, "草稿已被更新，请重新载入页面")
+            new_version = current + 1
+            changes = list(collation.get("changes") or [])
+            summary = str(collation.get("summary") or "")
+            note = str(collation.get("note") or "")
+            rev_row = conn.execute(
+                "SELECT COALESCE(MAX(revision_no), 0) FROM collation_revisions WHERE page_id=?",
+                (ocr.page_id,)).fetchone()
+            revision_no = int((rev_row[0] if rev_row else 0) or 0) + 1
+            conn.execute(
+                "INSERT INTO collation_revisions"
+                "(page_id,revision_no,kind,base_version,content_version,payload,summary,note,created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?)",
+                (ocr.page_id, revision_no, "confirm", expected or current, new_version,
+                 json.dumps(changes, ensure_ascii=False), summary, note, _now()))
+            conn.execute("UPDATE pages SET content_version=? WHERE page_id=?",
+                         (new_version, ocr.page_id))
+            # 确认即消费草稿：草稿与已确认版本不允许并存，否则刷新会看到过期草稿
+            conn.execute("DELETE FROM collation_drafts WHERE page_id=?", (ocr.page_id,))
+            collation_meta = {"content_version": new_version, "revision_no": revision_no,
+                              "summary": summary, "note": note,
+                              "confirmed_at": _now(), "change_count": len(changes),
+                              "changes": changes}
         conn.commit()
     finally:
         conn.close()
@@ -448,6 +568,10 @@ def save_page(
     }
     if extraction_meta is not None:
         snapshot["extraction"] = extraction_meta
+    if collation_meta is not None:
+        # 快照里只留摘要（逐条变更在 collation_revisions 表，可查全量）
+        snapshot["collation"] = {k: v for k, v in collation_meta.items() if k != "changes"}
+        stat["collation"] = collation_meta
     if formula_extraction is not None:
         snapshot["formula_extraction"] = formula_extraction
     else:
@@ -494,8 +618,16 @@ def list_pages() -> List[Dict[str, Any]]:
     conn = connect()
     try:
         rows = conn.execute(
-            "SELECT page_id,image_path,engine,model_loaded,is_demo,source_hash,run_id,created_at"
-            " FROM pages ORDER BY created_at DESC, page_id DESC").fetchall()
+            "SELECT p.page_id,p.image_path,p.engine,p.model_loaded,p.is_demo,p.source_hash,p.run_id,p.created_at,"
+            " COALESCE(p.content_version,1) AS content_version,"
+            " COALESCE(b.total,0) AS review_total, COALESCE(b.checked,0) AS review_checked,"
+            " COALESCE(b.pending,0) AS review_pending"
+            " FROM pages p LEFT JOIN ("
+            " SELECT b.page_id, COUNT(*) AS total, SUM(r.status='confirmed') AS checked,"
+            " SUM(r.status='pending') AS pending FROM blocks b LEFT JOIN collation_reviews r"
+            " ON r.page_id=b.page_id AND r.scope='block' AND r.item_key=b.block_ref"
+            " GROUP BY b.page_id) b ON b.page_id=p.page_id"
+            " ORDER BY p.created_at DESC, p.page_id DESC").fetchall()
         return [dict(r) for r in rows]
     finally:
         conn.close()
@@ -737,7 +869,8 @@ def delete_page(page_id: str) -> Dict[str, Any]:
         if row is None:
             return stat
         image_path = row[0] or ""
-        for table in ("blocks", "entities", "triples", "unresolved", "formula_extractions"):
+        for table in ("blocks", "entities", "triples", "unresolved", "formula_extractions",
+                      "collation_drafts", "collation_revisions"):
             cur = conn.execute(f"DELETE FROM {table} WHERE page_id=?", (page_id,))
             stat["db"][table] = cur.rowcount
         conn.execute("DELETE FROM pages WHERE page_id=?", (page_id,))
@@ -771,6 +904,246 @@ def _is_managed_upload(name: str) -> bool:
     """本系统命名的上传文件：P<14 位时间戳>-<6 位 hash>.<ext>。"""
     import re
     return bool(re.fullmatch(r"P\d{14}-[0-9a-f]{6}\.(png|jpg|jpeg|bmp|webp|tif|tiff)", name))
+
+
+# ------------------------------------------------------------------
+# 人工校勘：版本号 / 草稿 / 修订记录
+#
+# 三张表的分工：
+#   pages.content_version  —— 已确认内容的版本（1 = 原始识别结果）
+#   collation_drafts       —— 未确认草稿，**不进 blocks**，所以草稿不参与检索与图谱
+#   collation_revisions    —— 只追加的修订记录（确认版 + 草稿快照），可回看每次改了什么
+# ------------------------------------------------------------------
+
+def content_version(page_id: str) -> int:
+    """当前已确认的内容版本；页面不存在返回 0。"""
+    init_db()
+    conn = connect()
+    try:
+        row = conn.execute("SELECT content_version FROM pages WHERE page_id=?",
+                           (page_id,)).fetchone()
+        if row is None:
+            return 0
+        return int(row[0] or 1)
+    finally:
+        conn.close()
+
+
+def _draft_row(page_id: str) -> Optional[Dict[str, Any]]:
+    init_db()
+    conn = connect()
+    try:
+        row = conn.execute(
+            "SELECT base_version,draft_version,payload,updated_at FROM collation_drafts"
+            " WHERE page_id=?", (page_id,)).fetchone()
+        if row is None:
+            return None
+        try:
+            payload = json.loads(row["payload"])
+        except (TypeError, ValueError):
+            payload = {}
+        return {"base_version": int(row["base_version"] or 0),
+                "draft_version": int(row["draft_version"] or 0),
+                "updated_at": row["updated_at"],
+                "payload": payload if isinstance(payload, dict) else {}}
+    finally:
+        conn.close()
+
+
+def get_collation_draft(page_id: str) -> Optional[Dict[str, Any]]:
+    """读取未确认草稿；没有草稿返回 None（与「空草稿」区分）。"""
+    return _draft_row(page_id)
+
+
+def _legacy_reviews(payload: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    marks = payload.get("marks")
+    if not isinstance(marks, dict):
+        return {}
+    return {key: {"status": mark.get("status") or "", "note": str(mark.get("note") or "")[:120]}
+            for key, mark in marks.items()
+            if isinstance(mark, dict) and mark.get("status") in ("pending", "confirmed", "", None)}
+
+
+def _persist_legacy_reviews(conn: sqlite3.Connection, page_id: str) -> None:
+    row = conn.execute("SELECT payload FROM collation_drafts WHERE page_id=?", (page_id,)).fetchone()
+    if row is None:
+        return
+    try:
+        marks = _legacy_reviews(json.loads(row["payload"]))
+    except (AttributeError, TypeError, ValueError):
+        return
+    refs = {r[0] for r in conn.execute("SELECT block_ref FROM blocks WHERE page_id=?", (page_id,))}
+    conn.executemany(
+        "INSERT OR IGNORE INTO collation_reviews VALUES (?,?,?,?,?,1)",
+        [(page_id, "block" if key in refs else "structure", key, mark["status"], mark["note"])
+         for key, mark in marks.items()])
+
+
+def get_collation_reviews(page_id: str) -> Dict[str, Dict[str, Dict[str, Any]]]:
+    conn = connect()
+    try:
+        rows = conn.execute("SELECT scope,item_key,status,note,revision FROM collation_reviews"
+                            " WHERE page_id=?", (page_id,)).fetchall()
+    finally:
+        conn.close()
+    reviews: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for row in rows:
+        reviews.setdefault(row["scope"], {})[row["item_key"]] = {
+            "status": row["status"], "note": row["note"], "revision": row["revision"]}
+    return reviews
+
+
+def save_collation_review(page_id: str, scope: str, key: str, status: str, note: str,
+                          base_version: int, expected_revision: int) -> Dict[str, Any]:
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        page = conn.execute("SELECT content_version FROM pages WHERE page_id=?", (page_id,)).fetchone()
+        if page is None:
+            raise CollationError("页面不存在")
+        current = int(page[0] or 1)
+        if current != base_version:
+            raise CollationConflict(base_version, current)
+        if scope == "block" and not conn.execute(
+                "SELECT 1 FROM blocks WHERE page_id=? AND block_ref=?", (page_id, key)).fetchone():
+            raise CollationError("找不到该文本块")
+        row = conn.execute("SELECT revision FROM collation_reviews WHERE page_id=? AND scope=? AND item_key=?",
+                           (page_id, scope, key)).fetchone()
+        revision = row[0] if row else 0
+        if revision != expected_revision:
+            raise CollationConflict(expected_revision, revision, "该条核对记录已更新，请重新载入页面")
+        conn.execute(
+            "INSERT INTO collation_reviews VALUES (?,?,?,?,?,?)"
+            " ON CONFLICT(page_id,scope,item_key) DO UPDATE SET"
+            " status=excluded.status,note=excluded.note,revision=excluded.revision",
+            (page_id, scope, key, status, note, revision + 1))
+        conn.commit()
+        return {"status": status, "note": note, "revision": revision + 1}
+    finally:
+        conn.close()
+
+
+def _append_revision(conn: sqlite3.Connection, page_id: str, kind: str,
+                     base_version: int, content_version_value: int,
+                     changes: List[Dict[str, Any]], summary: str, note: str) -> int:
+    row = conn.execute("SELECT COALESCE(MAX(revision_no),0) FROM collation_revisions"
+                       " WHERE page_id=?", (page_id,)).fetchone()
+    revision_no = int((row[0] if row else 0) or 0) + 1
+    conn.execute(
+        "INSERT INTO collation_revisions"
+        "(page_id,revision_no,kind,base_version,content_version,payload,summary,note,created_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?)",
+        (page_id, revision_no, kind, int(base_version or 0), int(content_version_value or 0),
+         json.dumps(changes, ensure_ascii=False), summary, note, _now()))
+    return revision_no
+
+
+def save_collation_draft(page_id: str, base_version: int,
+                         changes: List[Dict[str, Any]], note: str = "",
+                         expected_draft_version: int = 0,
+                         marks: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """保存草稿（幂等覆盖）。草稿只写 collation_drafts，**不碰 blocks**。
+
+    两道并发校验：
+      base_version          —— 草稿所基于的已确认版本，页面被别处确认过就拒绝；
+      expected_draft_version —— 草稿自身的版本，两个标签页同时存草稿时后到的那个收到冲突，
+                                而不是静默覆盖别人的修改。
+    """
+    init_db()
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT content_version FROM pages WHERE page_id=?",
+                           (page_id,)).fetchone()
+        if row is None:
+            raise CollationError("页面不存在")
+        current = int(row[0] or 1)
+        if int(base_version or 0) and int(base_version) != current:
+            raise CollationConflict(base_version, current)
+        prev = conn.execute("SELECT draft_version FROM collation_drafts WHERE page_id=?",
+                            (page_id,)).fetchone()
+        prev_version = int(prev[0] or 0) if prev else 0
+        if int(expected_draft_version or 0) != prev_version:
+            raise CollationConflict(expected_draft_version, prev_version,
+                                    f"草稿已被其它标签页修改（期望第 {int(expected_draft_version or 0)} 版，"
+                                    f"当前第 {prev_version} 版），请刷新后再改")
+        new_version = prev_version + 1
+        payload = {"changes": changes, "marks": marks or {}, "note": note, "saved_at": _now()}
+        conn.execute(
+            "INSERT OR REPLACE INTO collation_drafts"
+            "(page_id,base_version,draft_version,payload,updated_at) VALUES(?,?,?,?,?)",
+            (page_id, current, new_version, json.dumps(payload, ensure_ascii=False), _now()))
+        summary = f"草稿快照 · {len(changes)} 处改动"
+        _append_revision(conn, page_id, "draft_snapshot", current, current, changes, summary, note)
+        # 草稿快照只留最近 20 条，避免反复保存把库撑大（确认版记录永不删）
+        conn.execute(
+            "DELETE FROM collation_revisions WHERE page_id=? AND kind='draft_snapshot' AND id NOT IN"
+            " (SELECT id FROM collation_revisions WHERE page_id=? AND kind='draft_snapshot'"
+            "  ORDER BY id DESC LIMIT 20)", (page_id, page_id))
+        conn.commit()
+        return {"page_id": page_id, "base_version": current, "draft_version": new_version,
+                "change_count": len(changes), "saved_at": payload["saved_at"],
+                "summary": summary}
+    finally:
+        conn.close()
+
+
+def delete_collation_draft(page_id: str, expected_draft_version: Optional[int] = None) -> bool:
+    """丢弃草稿。带版本号时可防止把别的标签页刚存的草稿删掉。"""
+    init_db()
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        prev = conn.execute("SELECT draft_version FROM collation_drafts WHERE page_id=?",
+                            (page_id,)).fetchone()
+        if prev is None:
+            return False
+        if expected_draft_version is not None and int(expected_draft_version) != int(prev[0] or 0):
+            raise CollationConflict(expected_draft_version, int(prev[0] or 0), "草稿版本冲突，未删除")
+        conn.execute("DELETE FROM collation_drafts WHERE page_id=?", (page_id,))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def list_collation_revisions(page_id: str, limit: int = 50,
+                             kind: Optional[str] = None) -> List[Dict[str, Any]]:
+    """修订记录（新→旧）。payload 里是逐条 before / after / reason。"""
+    init_db()
+    conn = connect()
+    try:
+        sql = ("SELECT revision_no,kind,base_version,content_version,payload,summary,note,created_at"
+               " FROM collation_revisions WHERE page_id=?")
+        args: List[Any] = [page_id]
+        if kind:
+            sql += " AND kind=?"
+            args.append(kind)
+        sql += " ORDER BY revision_no DESC LIMIT ?"
+        args.append(max(1, int(limit)))
+        out: List[Dict[str, Any]] = []
+        for row in conn.execute(sql, tuple(args)).fetchall():
+            data = dict(row)
+            try:
+                data["changes"] = json.loads(data.pop("payload") or "[]")
+            except (TypeError, ValueError):
+                data["changes"] = []
+            out.append(data)
+        return out
+    finally:
+        conn.close()
+
+
+def get_collation_state(page_id: str) -> Dict[str, Any]:
+    """校勘工作台首屏需要的全部状态：版本、草稿、修订记录。"""
+    version = content_version(page_id)
+    return {
+        "page_id": page_id,
+        "content_version": version,
+        "confirmed": version > 1,
+        "draft": get_collation_draft(page_id),
+        "revisions": list_collation_revisions(page_id, limit=30),
+    }
 
 
 def stats() -> Dict[str, Any]:

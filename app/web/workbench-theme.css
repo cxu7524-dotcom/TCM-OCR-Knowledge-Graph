@@ -1,0 +1,164 @@
+:root {
+  --paper: #f1e8d4;
+  --paper-2: #fcf8ee;
+  --paper-3: #e9dec3;
+  --ink: #221c17;
+  --ink-soft: #4e4237;
+  --muted: #6b5d4cb0;
+  --muted-solid: #6c5d4b;
+  --line: #d2bf97;
+  --line-soft: #e5d8bc;
+  --cinnabar: #a63620;
+  --cinnabar-dark: #7f2513;
+  --cinnabar-soft: #f8e4da;
+  --qing: #265954;
+  --qing-dark: #1a403c;
+  --qing-soft: #dfece7;
+  --gold: #b59044;
+  --gold-soft: #f5ebd2;
+  --serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif;
+  --kai: "KaiTi", "STKaiti", "Kaiti SC", "BiauKai", "Noto Serif SC", serif;
+  --sans: "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+  --shadow-sm: 0 1px 3px rgba(55, 38, 14, .09);
+  --shadow-md: 0 8px 26px rgba(55, 38, 14, .15);
+}
+
+header.topbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 18px;
+  height: 58px;
+  background: linear-gradient(180deg, #2d2721, #221d18);
+  border-bottom: 3px double var(--gold);
+  color: #f5ecda;
+  z-index: 30;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+.seal {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  border-radius: 4px;
+  background: var(--cinnabar);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  padding: 3px;
+  box-shadow: inset 0 0 0 1.5px var(--cinnabar), inset 0 0 0 3px #f6dccf;
+  transform: rotate(-2deg);
+}
+.seal span {
+  font-family: var(--serif);
+  color: #fbeee6;
+  font-size: 13px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+}
+.brand-txt b {
+  font-family: var(--serif);
+  font-size: 16.5px;
+  letter-spacing: 1.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.brand-txt .sub {
+  font-size: 11px;
+  color: #c7b692;
+  white-space: nowrap;
+}
+nav.main-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(255,255,255,.05);
+  padding: 4px;
+  border-radius: 5px;
+  border: 1px solid rgba(210,191,151,.2);
+}
+.nav-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: #d9ccb0;
+  padding: 6px 14px;
+  border-radius: 3px;
+  cursor: pointer;
+  font-family: var(--serif);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 1px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: .16s;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.nav-btn:hover {
+  color: #fff;
+  background: rgba(255,255,255,.07);
+}
+.nav-btn.active {
+  background: var(--cinnabar);
+  color: #fff8f3;
+  border-color: rgba(255,205,185,.45);
+  box-shadow: 0 2px 8px rgba(0,0,0,.28);
+}
+.hdr-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hdr-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 3px;
+  font-size: 12.5px;
+  cursor: pointer;
+  border: 1px solid rgba(232,220,192,.3);
+  background: rgba(243,233,210,.1);
+  color: #f3e9d2;
+  transition: .16s;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.hdr-btn:hover {
+  border-color: var(--gold);
+  background: rgba(243,233,210,.18);
+}
+
+@media (max-width: 1480px) {
+  header.topbar { padding: 0 12px; height: 52px; gap: 8px; }
+  .brand-txt .sub { display: none; }
+  .brand-txt b { font-size: 15px; letter-spacing: .5px; }
+}
+@media (max-width: 1320px) {
+  .nav-btn { padding: 5px 10px; font-size: 13px; }
+  .hdr-btn { padding: 5px 9px; font-size: 12px; }
+}
+@media (max-width: 1050px) {
+  header.topbar { height: auto; min-height: 54px; padding-block: 6px; flex-wrap: wrap; }
+  .main-nav { order: 3; width: 100%; overflow-x: auto; flex: 1 0 100%; }
+  .main-nav .nav-btn { flex: 0 0 auto; }
+}
+@media (max-width: 680px) {
+  header.topbar { padding-inline: 8px; }
+  .brand { width: 100%; }
+  .brand-txt b { white-space: normal; }
+  .hdr-actions { width: 100%; flex-wrap: wrap; }
+}

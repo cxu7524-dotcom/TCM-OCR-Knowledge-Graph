@@ -45,6 +45,7 @@ INVITE_TTL = 600.0          # 邀请多久内有效（秒）
 MAX_INVITES = 20            # 每人最多攒多少条未看邀请
 MAX_INVITES_PER_MIN = 5     # 同一个人一分钟内最多发几条邀请（防刷编号）
 MAX_ASK = 120               # 房间里一条提问最多多少字
+BOT_NAME = "古籍问答助手"
 MAX_BOT_TEXT = 1200         # 问答回复落进消息的字数上限（超出截断）
 ASK_GAP = 12.0              # 同一游客两次提问的最小间隔（跑一次 RAG 要十几秒）
 ASK_PER_5MIN = 3            # 五分钟内最多问几次
@@ -655,7 +656,7 @@ def post_bot(room: str, question: str, text: str, cites: Optional[List[Dict[str,
     now = time.time()
     with _lock:
         _seq[rid] = int(_seq.get(rid) or 0) + 1
-        msg = {"seq": _seq[rid], "id": "bot", "name": "AI 中医师",
+        msg = {"seq": _seq[rid], "id": "bot", "name": BOT_NAME,
                "text": _clip(body, MAX_BOT_TEXT), "at": now, "kind": "qa",
                "q": _clip(_clean(question), MAX_ASK), "cites": clean,
                "refused": bool(refused), "by": str(by or ""),
@@ -1078,7 +1079,7 @@ def _reply_of_locked(rid: str, reply: Any) -> Dict[str, Any]:
     for m in (_msgs.get(rid) or []):
         if int(m.get("seq") or 0) == seq:
             if m.get("kind") == "qa":
-                who = "AI 中医师"
+                who = BOT_NAME
                 body = str(m.get("q") or "")
             else:
                 who = str(m.get("name") or "")
@@ -1280,7 +1281,7 @@ def export_markdown(rid: str, guest_id: str) -> Dict[str, Any]:
     for m in msgs:
         if m.get("kind") == "qa":
             out.append("")
-            out.append("**AI 中医师** · %s" % ts(m.get("at")))
+            out.append("**%s** · %s" % (BOT_NAME, ts(m.get("at"))))
             if m.get("q"):
                 out.append("> 问：%s" % m["q"])
             out.append("")

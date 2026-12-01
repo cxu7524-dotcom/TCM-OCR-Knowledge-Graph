@@ -5,34 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>中医药古籍智能识别与知识溯源系统</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='3' y='3' width='58' height='58' rx='6' fill='%23a63a24'/%3E%3Crect x='8' y='8' width='48' height='48' rx='3' fill='none' stroke='%23fbe9df' stroke-width='2'/%3E%3Ctext x='32' y='43' font-size='28' font-family='serif' fill='%23fbe9df' text-anchor='middle'%3E%E6%9C%AC%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/workbench-theme.css">
 <style>
-  /* ============ 色板：宣纸 · 浓墨 · 朱砂 · 石青 · 泥金（针对投影仪优化对比度） ============ */
-  :root {
-    --paper: #f1e8d4;
-    --paper-2: #fcf8ee;
-    --paper-3: #e9dec3;
-    --ink: #221c17;
-    --ink-soft: #4e4237;
-    --muted: #6b5d4cb0;
-    --muted-solid: #6c5d4b;
-    --line: #d2bf97;
-    --line-soft: #e5d8bc;
-    --cinnabar: #a63620;
-    --cinnabar-dark: #7f2513;
-    --cinnabar-soft: #f8e4da;
-    --qing: #265954;
-    --qing-dark: #1a403c;
-    --qing-soft: #dfece7;
-    --gold: #b59044;
-    --gold-soft: #f5ebd2;
-    --serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif;
-    --kai: "KaiTi", "STKaiti", "Kaiti SC", "BiauKai", "Noto Serif SC", serif;
-    --sans: "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
-    --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
-    --shadow-sm: 0 1px 3px rgba(55, 38, 14, .09);
-    --shadow-md: 0 8px 26px rgba(55, 38, 14, .15);
-  }
-
   * { box-sizing: border-box; }
   html, body {
     margin: 0;
@@ -63,58 +37,6 @@
     overflow: hidden;
   }
 
-  /* ============ 顶部匾额式导航栏 ============ */
-  header.topbar {
-    flex: 0 0 auto;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 0 18px;
-    height: 58px;
-    background: linear-gradient(180deg, #2d2721, #221d18);
-    border-bottom: 3px double var(--gold);
-    color: #f5ecda;
-    z-index: 30;
-  }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 11px;
-    min-width: 0;
-  }
-  .seal {
-    width: 38px;
-    height: 38px;
-    flex: 0 0 auto;
-    border-radius: 4px;
-    background: var(--cinnabar);
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    grid-template-rows: 1fr 1fr;
-    padding: 3px;
-    box-shadow: inset 0 0 0 1.5px var(--cinnabar), inset 0 0 0 3px #f6dccf;
-    transform: rotate(-2deg);
-  }
-  .seal span {
-    font-family: var(--serif);
-    color: #fbeee6;
-    font-size: 13px;
-    line-height: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 700;
-  }
-  .brand-txt b {
-    font-family: var(--serif);
-    font-size: 16.5px;
-    letter-spacing: 1.5px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    white-space: nowrap;
-  }
   .proto-pill {
     font-family: var(--sans);
     font-size: 11px;
@@ -126,49 +48,7 @@
     border: 1px solid rgba(226,195,126,.45);
     color: #f3dfb1;
   }
-  .brand-txt .sub {
-    font-size: 11px;
-    color: #c7b692;
-    white-space: nowrap;
-  }
 
-  /* 顶部三主视图切换 */
-  nav.main-nav {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    background: rgba(255,255,255,.05);
-    padding: 4px;
-    border-radius: 5px;
-    border: 1px solid rgba(210,191,151,.2);
-  }
-  .nav-btn {
-    border: 1px solid transparent;
-    background: transparent;
-    color: #d9ccb0;
-    padding: 6px 14px;
-    border-radius: 3px;
-    cursor: pointer;
-    font-family: var(--serif);
-    font-size: 14px;
-    font-weight: 600;
-    letter-spacing: 1px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    transition: .16s;
-    white-space: nowrap;
-  }
-  .nav-btn:hover {
-    color: #fff;
-    background: rgba(255,255,255,.07);
-  }
-  .nav-btn.active {
-    background: var(--cinnabar);
-    color: #fff8f3;
-    border-color: rgba(255,205,185,.45);
-    box-shadow: 0 2px 8px rgba(0,0,0,.28);
-  }
   .nav-btn .nbadge {
     font-family: var(--sans);
     font-size: 10.5px;
@@ -180,30 +60,7 @@
   }
 
   /* 顶栏右侧：古籍库切换器 + 演示模式 + 问答抽屉开关 */
-  .hdr-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
   .lib-wrap { position: relative; }
-  .hdr-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 12px;
-    border-radius: 3px;
-    font-size: 12.5px;
-    cursor: pointer;
-    border: 1px solid rgba(232,220,192,.3);
-    background: rgba(243,233,210,.1);
-    color: #f3e9d2;
-    transition: .16s;
-    white-space: nowrap;
-  }
-  .hdr-btn:hover {
-    border-color: var(--gold);
-    background: rgba(243,233,210,.18);
-  }
   .hdr-btn.demo-toggle {
     border-color: rgba(181,144,68,.65);
     background: rgba(181,144,68,.2);
@@ -436,9 +293,6 @@
 
   /* 1366x768 及侧栏窄窗紧凑适配 */
   @media (max-width: 1480px) {
-    header.topbar { padding: 0 12px; height: 52px; gap: 8px; }
-    .brand-txt .sub { display: none; }
-    .brand-txt b { font-size: 15px; letter-spacing: 0.5px; }
     .subbar, .demo-bar { padding: 4px 12px; }
     .view-page { padding: 9px 12px; }
     #viewRecognize { gap: 9px; }
@@ -447,8 +301,6 @@
   }
   @media (max-width: 1320px) {
     .proto-pill { display: none; }
-    .nav-btn { padding: 5px 10px; font-size: 13px; }
-    .hdr-btn { padding: 5px 9px; font-size: 12px; }
   }
 
   /* 通用古籍版框卡片 */
@@ -538,6 +390,11 @@
   .btn.qing:hover:not(:disabled) { background: var(--qing-dark); color: #fff; }
   .btn.active { border-color: var(--cinnabar); background: var(--cinnabar-soft); color: var(--cinnabar-dark); font-weight: 600; }
   .btn.xs { padding: 3px 8px; font-size: 11.5px; }
+  .btn.collate-entry {
+    min-height: 32px; padding: 6px 13px; font-size: 13px; gap: 6px;
+    box-shadow: var(--shadow-sm);
+  }
+  #viewRecognize .col-scan .card-hd .collate-entry { margin-left: auto; }
 
   /* 跨页跳转「返回原页」横幅 */
   .jump-banner {
@@ -1411,6 +1268,27 @@
   .kg-legend span { display: inline-flex; align-items: center; gap: 5px; }
   .kg-legend i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
 
+  /* 图谱搜索：按方剂 / 药材名定位，目标不在默认画布范围内也会被拉入 */
+  .kg-search { margin-bottom: 12px; }
+  .kg-search-row { display: flex; gap: 6px; }
+  .kg-search-row input {
+    flex: 1 1 auto; min-width: 0; padding: 6px 8px; font-size: 12.5px;
+    color: var(--ink); background: #fffdf8; border: 1px solid var(--line); border-radius: 3px;
+  }
+  .kg-search-row input:focus { outline: 2px solid rgba(166, 54, 32, .16); border-color: var(--cinnabar); }
+  .kg-suggest { margin-top: 4px; border: 1px solid var(--line); background: #fffdf8; max-height: 180px; overflow: auto; }
+  .kg-suggest[hidden] { display: none; }
+  .kg-suggest button {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    width: 100%; padding: 6px 8px; border: 0; border-bottom: 1px solid var(--line-soft);
+    background: transparent; color: var(--ink); text-align: left; cursor: pointer; font-size: 12.5px;
+  }
+  .kg-suggest button:last-child { border-bottom: 0; }
+  .kg-suggest button:hover, .kg-suggest button:focus-visible { background: var(--cinnabar-soft); }
+  .kg-search-status { margin: 5px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+  html[data-theme="dark"] .kg-search-row input,
+  html[data-theme="dark"] .kg-suggest { background: #1f1a15; color: var(--ink-soft); }
+
   /* ============ 视图四：大模型智能问答（三档模式 + 逐句自查） ============ */
   #viewSmartQA { gap: 12px; }
   .sq-side { flex: 0 0 270px; width: 270px; display: flex; flex-direction: column; min-height: 0; }
@@ -1612,9 +1490,6 @@
   .cell-source.sel, .formula-name.sel { color: var(--cinnabar-dark); background: var(--cinnabar-soft); }
   a.btn { text-decoration: none; }
   @media (max-width: 1050px) {
-    header.topbar { height: auto; min-height: 54px; padding-block: 6px; flex-wrap: wrap; }
-    .main-nav { order: 3; width: 100%; overflow-x: auto; flex: 1 0 100%; }
-    .main-nav button { flex: 0 0 auto; }
     .view-page { overflow-y: auto; }
     #viewRecognize { flex-wrap: wrap; align-content: flex-start; }
     .col-scan, .col-struct { height: 68vh; flex: 1 1 42%; }
@@ -1624,10 +1499,6 @@
     #engineStatus { white-space: normal !important; }
   }
   @media (max-width: 680px) {
-    header.topbar { padding-inline: 8px; }
-    .brand { width: 100%; }
-    .brand-txt b { white-space: normal; }
-    .hdr-actions { width: 100%; flex-wrap: wrap; }
     .lib-pop { left: 0; right: auto; }
     .view-page { flex-wrap: wrap; align-content: flex-start; padding: 8px; }
     .col-scan, .col-struct, .graph-main, .graph-side, .sq-main, .sq-side, .cr-rooms, .cr-main, .cr-members { flex: 1 1 100%; min-width: 0; width: 100%; }
@@ -1725,6 +1596,7 @@
               <button type="button" class="btn xs" id="btnZoomIn" title="放大">＋</button>
               <a class="btn xs" id="scanDownload" download hidden>原图</a>
             </div>
+            <button type="button" class="btn primary collate-entry" id="btnCollatePage" title="对照原图校勘本页正文；确认后重新抽取"><span aria-hidden="true">✎</span> 人工校勘工作台</button>
           </div>
 
           <!-- 跨页跳转提示条（点击异页引用时自动弹出） -->
@@ -1923,6 +1795,14 @@
             <h2 class="card-title">图谱统计与节点溯源</h2>
           </div>
           <div class="pane-body">
+            <div class="kg-search">
+              <div class="kg-search-row">
+                <input id="kgQuery" type="search" aria-label="搜索方剂或药材节点" placeholder="搜索方剂 / 药材，回车定位" autocomplete="off">
+                <button type="button" class="btn xs" id="kgLocate">定位</button>
+              </div>
+              <div id="kgSuggest" class="kg-suggest" hidden></div>
+              <p id="kgSearchStatus" class="kg-search-status">输入方剂或药材名，定位画布节点；不在默认画布范围内也会被拉入。</p>
+            </div>
             <div id="kgStatsBox" style="padding:10px 12px;background:#faf3e3;border:1px solid var(--line-soft);border-radius:3px;font-size:12.5px;line-height:1.8;margin-bottom:12px"></div>
             <div class="sub-hd"><span>关系类型分布</span></div>
             <div id="kgRelBadges" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px"></div>
@@ -1957,6 +1837,12 @@
               <option value="library">全库检索</option>
               <option value="current">仅限当前古籍页</option>
             </select>
+
+            <div class="sub-hd"><span>问答指定页</span><span class="badge" id="sqPageBadge">未指定</span></div>
+            <select class="vlang-sel" id="sqPagePick" aria-label="问答指定古籍页" style="width:100%;padding:6px 8px;margin-bottom:6px">
+              <option value="">不指定页 · 全库</option>
+            </select>
+            <p class="local-note" id="sqPageHint" style="margin:0 0 12px">选一页后，把范围切到「仅限当前古籍页」即可只查这一页。</p>
 
             <div class="sub-hd"><span>最近会话记录</span><span class="badge" id="sqHistCnt">0</span></div>
             <div id="sqHistList"></div>
@@ -2054,7 +1940,7 @@
 
           <div class="qa-foot">
             <button type="button" class="btn qing xs" id="btnCrAskBot" disabled title="向古籍知识库提问并把带出处答案发到当前房间">🤖 问古籍库</button>
-            <input type="text" class="qa-inp" id="crInput" aria-label="聊天室消息" placeholder="发消息参与讨论，或输入 @古籍助手 + 问题 直接查古籍原文…">
+            <input type="text" class="qa-inp" id="crInput" aria-label="聊天室消息" placeholder="发消息参与讨论，或输入 @古籍问答助手 + 问题 直接查古籍原文…">
             <button type="button" class="btn primary" id="btnCrSend" disabled>发送</button>
           </div>
         </div>
@@ -2126,6 +2012,7 @@
 
 <div class="toast" id="toast" role="status"></div>
 
+<script src="/static/workbench-image.js" defer></script>
 <script src="/static/workbench.js" defer></script>
 <script src="/static/workbench-views.js" defer></script>
 </body>
