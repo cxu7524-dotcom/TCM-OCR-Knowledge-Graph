@@ -76,7 +76,7 @@ echo ""
 echo "  中医古籍 OCR 与知识图谱问答原型"
 echo "  地址：  http://127.0.0.1:$chosen"
 echo "  模型：  $TCM_LLM_BACKEND / $TCM_LLM_MODEL"
-echo "  页面：  / 四步演示台   /home 智能问答   /lounge 聊天室"
+echo "  页面：  / 古籍工作台   /?view=smartqa 智能问答   /lounge 聊天室管理"
 echo "  声明：  仅供参考、非诊疗建议"
 echo ""
 

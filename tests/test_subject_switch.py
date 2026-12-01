@@ -137,7 +137,9 @@ class TestCompositionAndDoseUnchanged(unittest.TestCase):
         self.assertIn(("川大黄", "三钱", "L03"), dose)
         self.assertIn(("芒硝", "一钱半", "L03"), dose)
         comp = {(h, t) for h, _r, t, _l, _s in rels(triples, "组成")}
-        self.assertEqual(comp, {("三化汤", "川大黄"), ("三化汤", "芒硝")})
+        self.assertEqual(comp, {("三化汤", h) for h in ("羌活", "枳实", "厚朴", "川大黄", "芒硝")})
+        self.assertEqual({h for h, d, _ in dose if d == "三钱"},
+                         {"羌活", "枳实", "厚朴", "川大黄"})
 
     def test_subject_rule_is_recorded(self):
         blocks = mk_blocks(["甘草 味甘平 無毒", "主治五藏六府寒熱邪氣", "甘草 忌海藻"])

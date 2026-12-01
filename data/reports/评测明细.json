@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-28 11:20:24",
+  "generated_at": "2026-11-30 16:21:59",
   "notice": "合成示意数据，用于工程自测，非命题单位样本、非官方评测结果",
   "disclaimer": "仅供参考、非诊疗建议",
   "gt_version": "514f99246f103a95",
@@ -32,7 +32,7 @@
     "predictions_generated": true,
     "pages": 24,
     "ocr_blocks": 248,
-    "entities": 176,
+    "entities": 186,
     "tables": 8,
     "qa_cases": 67,
     "engines": [
@@ -61,12 +61,12 @@
       "检测阈值": "box_thresh=0.3, text_score=0.35",
       "公网 / 密钥": "无（未读取任何 API Key，未访问任何公网推理服务）"
     },
-    "generated_at": "2026-11-28 11:20:24",
+    "generated_at": "2026-11-30 16:21:59",
     "reason": ""
   },
   "prediction_counts": {
     "ocr": 248,
-    "entities": 176,
+    "entities": 186,
     "tables": 8,
     "qa_log": 67
   },
@@ -156,38 +156,38 @@
     "field_f1": {
       "key": "field_f1",
       "status": "实测",
-      "value": 0.8283,
+      "value": 0.8627,
       "judge": "达标",
       "threshold": 0.8,
-      "P": 0.8723,
-      "R": 0.7885,
-      "TP": 41,
+      "P": 0.88,
+      "R": 0.8462,
+      "TP": 44,
       "FP": 6,
-      "FN": 11,
+      "FN": 8,
       "excluded": {
         "gt": 0,
         "pred": 0
       },
       "align_mode": "归一化对齐（正式）",
-      "detail": "TP=41 FP=6 FN=11；对齐键 (page_id,type,name,value)；归一化对齐（正式）"
+      "detail": "TP=44 FP=6 FN=8；对齐键 (page_id,type,name,value)；归一化对齐（正式）"
     },
     "field_f1_legacy": {
       "key": "field_f1",
       "status": "实测",
-      "value": 0.5657,
+      "value": 0.549,
       "judge": "未达标",
       "threshold": 0.8,
-      "P": 0.5957,
+      "P": 0.56,
       "R": 0.5385,
       "TP": 28,
-      "FP": 19,
+      "FP": 22,
       "FN": 24,
       "excluded": {
         "gt": 0,
         "pred": 0
       },
       "align_mode": "原值对齐（修正前对照）",
-      "detail": "TP=28 FP=19 FN=24；对齐键 (page_id,type,name,value)；原值对齐（修正前对照）"
+      "detail": "TP=28 FP=22 FN=24；对齐键 (page_id,type,name,value)；原值对齐（修正前对照）"
     },
     "table_structure": {
       "key": "table_structure",

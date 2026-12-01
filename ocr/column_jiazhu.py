@@ -5,7 +5,7 @@ import math
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Collection, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -140,12 +140,15 @@ def evaluate_column_gate(block: Block, crop_bgr: np.ndarray, ctc_res: Optional[C
     return GateDecision(bool(reasons), reasons, ctc, density, max_span, hits)
 
 
-def prepare_track_crop(crop: np.ndarray, *, is_small: bool, scale: float = 2.0, thin_mode: str = 'mild') -> np.ndarray:
+def prepare_track_crop(crop: np.ndarray, *, is_small: bool, scale: float = 2.0, thin_mode: str = 'mild', deshowthrough: bool = False) -> np.ndarray:
     if crop.size == 0:
         raise ValueError('empty crop')
     if thin_mode not in {'none', 'mild', 'erode'}:
         raise ValueError('unknown thin mode')
     work = np.ascontiguousarray(crop)
+    if deshowthrough:
+        from .deshowthrough import suppress_showthrough
+        work = suppress_showthrough(work, region_width=work.shape[1])
     if is_small:
         scale = max(1.0, min(3.0, float(scale)))
         if scale > 1:
@@ -167,7 +170,7 @@ def prepare_track_crop(crop: np.ndarray, *, is_small: bool, scale: float = 2.0, 
     return np.ascontiguousarray(work)
 
 
-def reassemble_column_block(image: np.ndarray, block: Block, *, scale: float = 2.0, thin_mode: str = 'mild', rec_fn=None, ctc_rec_fn=None, seg_fn=None, strict_single_track: bool = False, cursive_strict: bool = False) -> Tuple[Optional[Dict[str, Any]], Optional[GateDecision]]:
+def reassemble_column_block(image: np.ndarray, block: Block, *, scale: float = 2.0, thin_mode: str = 'mild', rec_fn=None, ctc_rec_fn=None, seg_fn=None, strict_single_track: bool = False, cursive_strict: bool = False, deshowthrough: bool = False, deshowthrough_confirmed: bool = False) -> Tuple[Optional[Dict[str, Any]], Optional[GateDecision]]:
     ih, iw = image.shape[:2]
     bx1, by1, bx2, by2 = (int(v) for v in block.bbox)
     bx1, bx2 = max(0, bx1), min(iw, bx2)
@@ -178,6 +181,14 @@ def reassemble_column_block(image: np.ndarray, block: Block, *, scale: float = 2
     gate = evaluate_column_gate(block, crop, ctc_rec_fn=ctc_rec_fn)
     if not gate.trigger:
         return None, gate
+    suppress_tracks = False
+    if deshowthrough and not cursive_strict:
+        suppress_tracks = bool(deshowthrough_confirmed)
+        if not suppress_tracks:
+            from .deshowthrough import might_have_showthrough, detect_showthrough_chars
+            if might_have_showthrough(crop):
+                suppress_tracks = detect_showthrough_chars(
+                    crop, ctc_res=gate.ctc if gate.ctc is not None else CropCTCResult()).trigger
     analysis = (seg_fn or segment_column)(crop, keep_bw=True)
     segments = sorted(analysis.segments, key=lambda s: (s.y1, s.y2))
     if not any(s.seg_type in {'dual_track', 'single_track'} for s in segments):
@@ -198,7 +209,8 @@ def reassemble_column_block(image: np.ndarray, block: Block, *, scale: float = 2
         y1, y2 = max(0, y1), min(h, y2)
         if x2 <= x1 or y2 <= y1:
             return None
-        prepared = prepare_track_crop(crop[y1:y2, x1:x2], is_small=kind != 'large', scale=scale, thin_mode=thin_mode)
+        track_kwargs = {'deshowthrough': True} if suppress_tracks else {}
+        prepared = prepare_track_crop(crop[y1:y2, x1:x2], is_small=kind != 'large', scale=scale, thin_mode=thin_mode, **track_kwargs)
         text, conf = fn(prepared)
         text = str(text or '').strip()
         conf = float(conf or 0)
@@ -350,7 +362,7 @@ def evaluate_page_prior(blocks: List[Block]) -> PagePrior:
     return PagePrior(pblocks, mean, median, high, cv, herbs, dosage, low,
                      herbs >= 3 or dosage >= 2)
 
-def apply_column_seg_jiazhu(image: np.ndarray, blocks: List[Block], *, scale: float = 2.0, thin_mode: str = 'none', rec_fn=None, ctc_rec_fn=None, seg_fn=None) -> Tuple[List[Block], List[Dict[str, Any]]]:
+def apply_column_seg_jiazhu(image: np.ndarray, blocks: List[Block], *, scale: float = 2.0, thin_mode: str = 'none', rec_fn=None, ctc_rec_fn=None, seg_fn=None, deshowthrough: bool = False, deshowthrough_line_ids: Optional[Collection[str]] = None) -> Tuple[List[Block], List[Dict[str, Any]]]:
     traces = []
     prior = evaluate_page_prior(blocks)
     if prior.low_quality_cursive and prior.strict_dosage_count == 0:
@@ -373,6 +385,9 @@ def apply_column_seg_jiazhu(image: np.ndarray, blocks: List[Block], *, scale: fl
             kwargs['strict_single_track'] = True
         if cursive:
             kwargs['cursive_strict'] = True
+        if deshowthrough and not cursive:
+            kwargs['deshowthrough'] = True
+            kwargs['deshowthrough_confirmed'] = bool(deshowthrough_line_ids and block.line_id in deshowthrough_line_ids)
         result, _ = reassemble_column_block(image, block, **kwargs)
         if result is not None:
             block.text = block.quote = result['text']

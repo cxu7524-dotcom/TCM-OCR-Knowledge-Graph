@@ -48,6 +48,18 @@ def _same_as_printed(formula: dict, tables: list[dict], blocks: list[Block]) -> 
     return False
 
 
+def _field_detail(field: dict, processing: dict | None = None) -> dict:
+    detail = dict(field)
+    boxes = [s['segment_bbox'] for s in (field.get('source') or {}).get('sources', [])
+             if isinstance(s.get('segment_bbox'), (list, tuple)) and len(s['segment_bbox']) == 4]
+    if boxes:
+        detail['segment_bbox'] = [min(b[0] for b in boxes), min(b[1] for b in boxes),
+                                  max(b[2] for b in boxes), max(b[3] for b in boxes)]
+    if processing is not None:
+        detail['processing'] = processing
+    return detail
+
+
 def text_formula_tables(extraction: dict, printed_tables: list[dict], blocks: list[Block],
                         is_demo: bool) -> tuple[list[dict], int]:
     out = []
@@ -69,6 +81,7 @@ def text_formula_tables(extraction: dict, printed_tables: list[dict], blocks: li
         statuses = [['标题', '标题', '标题']]
         scopes = [['无', '无', '无']]
         details = [[None, None, None]]
+        row_processing = [None]
         name = formula['name_field']
         for line in formula['rows']:
             fields = [name, line['herb'], line['dose']]
@@ -80,13 +93,16 @@ def text_formula_tables(extraction: dict, printed_tables: list[dict], blocks: li
                            '原文字段' if field.get('source') else
                            '配伍上下文' if field.get('evidence_context') else '无'
                            for field in fields])
-            details.append(fields)
+            processing = line.get('processing')
+            details.append([_field_detail(name), _field_detail(line['herb']),
+                            _field_detail(line['dose'], processing)])
+            row_processing.append(processing)
         refs = [[cell[0] if cell else '' for cell in line] for line in multi]
         filled = sum(bool(str(c or '').strip()) for row in rows for c in row)
         located = sum(bool(c) for row in multi for c in row)
         out.append({'table_id': table_id, 'page_id': page_id, 'source_type': '正文抽取',
                     'rows': rows, 'cell_refs': refs, 'cell_refs_multi': multi,
-                    'cell_statuses': statuses, 'cell_ref_scopes': scopes, 'field_details': details,
+                    'cell_statuses': statuses, 'cell_ref_scopes': scopes, 'field_details': details, 'row_processing': row_processing,
                     'continuation': formula.get('continuation', ''), 'start_cue': cue,
                     'source_hash': source_hash_of(page_id, identity), 'is_demo': bool(is_demo),
                     'refs_source': '正文出处',

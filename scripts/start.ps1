@@ -88,7 +88,7 @@ Write-Host ""
 Write-Host "  中医古籍 OCR 与知识图谱问答原型"
 Write-Host "  地址：  http://127.0.0.1:$chosen"
 Write-Host "  模型：  $($env:TCM_LLM_BACKEND) / $($env:TCM_LLM_MODEL)"
-Write-Host "  页面：  / 四步演示台   /home 智能问答   /lounge 聊天室"
+Write-Host "  页面：  / 古籍工作台   /?view=smartqa 智能问答   /lounge 聊天室管理"
 Write-Host "  声明：  仅供参考、非诊疗建议"
 Write-Host ""
 

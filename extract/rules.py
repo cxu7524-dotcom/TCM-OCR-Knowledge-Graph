@@ -49,6 +49,13 @@ _DOSE_R = re.compile(r"([一-龥]{1,6}?)\s*(" + DOSE_RE + r")")
 _DOSE_TAIL_R = re.compile(r"([一-龥]{1,6})\s*(" + DOSE_RE + r")")
 _ZHUZHI_R = re.compile(ZHUZHI_RE)
 
+
+def _valid_zhuzhi(match: Optional[re.Match]) -> bool:
+    return bool(match and is_valid_indication(match.group(1))
+                and not (match.group(0).startswith('主')
+                         and not match.group(0).startswith('主治')
+                         and match.group(1).startswith(('剂', '劑', '方', '药', '藥'))))
+
 # 「此方 / 前方」类指代：出现时主体应取方名，而不是沿用上文药名
 _FORMULA_ANAPHORA = ("此方", "是方", "前方", "本方", "斯方", "此藥", "此药", "此丸", "此散")
 _FORMULA_R = re.compile(FORMULA_RE)
@@ -215,6 +222,8 @@ def _fuzzy_terms(text: str, max_len: int = 4) -> List[str]:
     因此限定：块文本长度 2–8、整块参与比对、首字相同（OCR 极少把首字认错到无法对齐）。
     """
     t = (text or "").strip()
+    if re.search(r'卷之|方书|方書|第.*页|炼蜜|水煎|煎服|温服|热服|每服|研末|细末|捣碎|不加|引加', t):
+        return []
     if not (2 <= len(t) <= 8):
         return []
     terms = _FUZZY_BY_LEN.get(len(t)) or []
@@ -242,6 +251,8 @@ def _resolve_herb(prefix: str) -> Tuple[str, str]:
     if len(tail) < 2:
         return "", ""
     cand = tail[-3:] if len(tail) >= 3 else tail
+    if re.search(r'炼蜜|加炼|水煎|煎服|温服|热服|每服|研末|细末|捣碎|不加|引加|红肉|牛红|[水酒蜜汤丸散饮膏服煎煮研末引钟盏碗杯]', cand):
+        return "", ""
     if len(cand) < 2 or len(cand) > 4:
         return "", ""
     if any(ch in _NUM_UNITS for ch in cand):
@@ -328,6 +339,11 @@ def extract_entities(blocks: Iterable[Block], is_demo: bool = True) -> List[Enti
     """
     out: List[Entity] = []
     blocks = list(blocks)
+    from .formula_rows import _ALIASES, extract_formula_rows
+    from .formula_segments import extract_formula_candidates
+    from ocr.normalize import normalize_text
+    herb_idx = _index(HERBS | set(_ALIASES))
+    row_entities = {}
     # 预计算：每页若判定为三列表格，记录其剂量列的块 id（见 _table_dose_blocks）
     dose_cols: dict = {}
     _by_page: dict = {}
@@ -338,6 +354,18 @@ def extract_entities(blocks: Iterable[Block], is_demo: bool = True) -> List[Enti
         _s = _table_dose_blocks(_bs)
         if _s:
             dose_cols[_pid] = _s
+        else:
+            candidates = extract_formula_candidates(_bs)['candidates']
+            for group in extract_formula_rows(_bs, candidates, low_confidence=0)['formulas']:
+                if not group.get('name'):
+                    continue
+                for row in group['rows']:
+                    for field, typ in (('herb', '药材'), ('dose', '剂量')):
+                        item = row[field]
+                        if item and item.get('status') == '已识别' and item.get('source'):
+                            src = item['source']['sources'][0]
+                            value = normalize_text(item['value'])
+                            row_entities.setdefault((_pid, src['line_id']), []).append((value, typ))
 
     seen = set()
     try:
@@ -359,10 +387,17 @@ def extract_entities(blocks: Iterable[Block], is_demo: bool = True) -> List[Enti
             # 禁忌行里的「海藻 / 菘菜」是忌口对象，不再当独立药材入图
             contra_ctx = "忌" in text
 
-            herb_hits = _scan(text, _HERB_IDX)
+            herb_hits = _scan(text, herb_idx)
+            extras = row_entities.get((b.page_id, b.line_id), [])
+            for value, typ in extras:
+                if typ == '药材':
+                    herb_hits = [(p, h) for p, h in herb_hits if h not in value or h == value]
             for _pos, herb in herb_hits:
                 if not (contra_ctx and herb in CONTRA_WORDS):
                     add(herb, "药材")
+            for value, typ in extras:
+                if not (typ == '药材' and contra_ctx and value in CONTRA_WORDS):
+                    add(value, typ, value if typ == '剂量' else '')
             for _pos, formula in _formula_hits(text):
                 add(formula.rstrip("方"), "方剂", formula)
             # 性味：去掉被更长命中包含的短词（如「味辛」被「味辛温」包含），
@@ -393,6 +428,9 @@ def extract_entities(blocks: Iterable[Block], is_demo: bool = True) -> List[Enti
                         add(dose_val, "剂量", dose_val)
             else:
                 for herb_txt, dose_val, _ext in _pair_herb_dose(text):
+                    if any(typ == '剂量' and dose_val != value and dose_val in value
+                           for value, typ in extras):
+                        continue
                     add(dose_val, "剂量", dose_val)
                     if _ext == "rules_dose_ctx":
                         # 词典外药名：按需求保留为药材候选，但标记抽取器便于人工复核
@@ -402,7 +440,7 @@ def extract_entities(blocks: Iterable[Block], is_demo: bool = True) -> List[Enti
             if eff:
                 add(eff, "功效")
             m = _ZHUZHI_R.search(text)
-            if m and is_valid_indication(m.group(1)):
+            if _valid_zhuzhi(m):
                 add(m.group(1), "主治", m.group(1))
             for word in sorted(CONTRA_WORDS, key=lambda s: (-len(s), s)):
                 if contra_ctx and word in text:
@@ -464,123 +502,240 @@ def candidate_triples_audited(blocks: Iterable[Block],
 def _candidate_triples_audited(blocks: Iterable[Block],
                                is_demo: bool = True
                                ) -> Tuple[List[Triple], List[Dict[str, Any]]]:
-    """同 candidate_triples，同时返回「未确认归属」的审计记录（不产出关系）。"""
+    # These modules import rules: keep imports here to avoid an import cycle.
+    from .formula_segments import _Stream, extract_entry_scopes, extract_formula_candidates
+    from .formula_rows import extract_formula_rows, _ALIASES
+    from .segment_composition import extract_composition, EQUIV
+    from ocr.normalize import normalize_text
+
+    pages: Dict[str, List[Block]] = {}
+    for block in blocks:
+        if isinstance(block, Block):
+            pages.setdefault(block.page_id, []).append(block)
     out: List[Triple] = []
     skipped: List[Dict[str, Any]] = []
-    current_formula = ""
-    # 最近主体：(名称, 类型) —— 类型 ∈ {"药材", "方剂"}
-    last_subject: Optional[Tuple[str, str]] = None
-    strict = CONFIG.ocr.extract_dose_strict
+    idx = _index(HERBS | set(_ALIASES))
+    trans = str.maketrans(EQUIV)
+
+    def norm(value: str) -> str:
+        return normalize_text(value).translate(trans)
 
     def skip(b: Block, relation: str, tail: str, reason: str) -> None:
-        # 审计记录带齐「哪一页 / 哪一行 / 什么关系 / 客体 / 为什么没归」，
-        # 并附 bbox + quote + source_hash，便于事后回原图复核
-        skipped.append({
-            "page_id": b.page_id, "line_id": b.line_id,
-            "relation": relation, "tail": tail, "reason": reason,
-            "bbox": list(b.bbox), "quote": b.text,
-            "source_hash": b.source_hash,
-            "reading_order": b.reading_order,
-        })
+        skipped.append(dict(page_id=b.page_id, line_id=b.line_id, relation=relation,
+                            tail=tail, reason=reason, bbox=list(b.bbox), quote=b.text,
+                            source_hash=b.source_hash, reading_order=b.reading_order))
 
-    try:
-        for b in blocks:
-            if not isinstance(b, Block):
+    def evidence(source: dict) -> list:
+        return [dict(block_ref=s['block_ref'], line_id=s['line_id'], bbox=s['bbox'],
+                     quote=s['text'], start=s['block_raw_range'][0],
+                     end=s['block_raw_range'][1], surface=s['text'])
+                for s in source['sources']]
+
+    for page_id in sorted(pages):
+        page = sorted(pages[page_id], key=lambda b: (b.reading_order, b.line_id, b.block_ref))
+        scopes = extract_entry_scopes(page)
+        seg_res = extract_formula_candidates(page)
+        comp_res = extract_composition(page, is_demo=is_demo)
+        rows_res = extract_formula_rows(page, seg_res['candidates'], low_confidence=0)
+        stream = _Stream(page)
+        parts = {p['block'].line_id: p for p in stream.parts}
+        block_map = {b.line_id: b for b in page}
+        entries = sorted((e for e in scopes['entries']
+                          if not norm(e['text']).startswith(('论曰', '論曰'))),
+                         key=lambda e: (e['normalized_range'][0], e['normalized_range'][1]))
+        first_title = entries[0]['normalized_range'][0] if entries else None
+        continuations = [c['normalized_range'] for c in scopes['continuation']]
+        if page and re.match(r'^\s*(?:' + '|'.join(map(re.escape, sorted(HERBS, key=lambda x: (-len(x), x)))) +
+                             r')\s*(?:味|性|归)', page[0].text_norm or page[0].text):
+            continuations = []
+        # The candidate's composition range has the stronger structural evidence:
+        # it excludes indications and is bounded by preparation.
+        authoritative = {s['title_start']: s for s in comp_res['segments'] if s['herb_count'] > 0}
+        ranges = [(s['begin'], s['end']) for s in authoritative.values()]
+        for group in rows_res['formulas']:
+            if not group.get('name') or norm(group['name']['text']).startswith(('论曰', '論曰')):
                 continue
+            a, z = group['composition']['normalized_range']
+            title_start = group['name']['normalized_range'][0]
+            seg = authoritative.get(title_start)
+            if seg:
+                a, z = max(a, seg['begin']), min(z, seg['end'])
+                if a >= z:
+                    a, z = seg['begin'], seg['end']
+                if [a, z] != group['composition']['normalized_range']:
+                    candidate = {'page_id': page_id, 'name_status': '有名方',
+                                 'name': group['name'], 'start_cue': group['start_cue'],
+                                 'composition': stream.source(a, z),
+                                 'passage': stream.source(title_start, z),
+                                 'continuation': group['continuation'], 'end_reason': '制法服法'}
+                    group = extract_formula_rows(page, [candidate], low_confidence=0)['formulas'][0]
+            else:
+                ranges.append((a, z))
+            head = norm(group['name']['text'])
+            subject_ev = evidence(group['name'])
+            shared_doses = {}
+            for row in group['rows']:
+                herb = row['herb']
+                if herb['status'] != '已识别' or not herb.get('source'):
+                    continue
+                herb_src = herb['source']
+                herb_start, herb_end = herb_src['normalized_range']
+                if herb_start < a or herb_end > z:
+                    continue
+                h = norm(herb['value'])
+                h_ev = evidence(herb_src)
+                if not seg:
+                    hb = block_map[h_ev[0]['line_id']]
+                    triple = _triple(head, '组成', h, hb, is_demo, 'segment_scan')
+                    triple.subject_evidence = subject_ev
+                    triple.relation_evidence = h_ev
+                    out.append(triple)
+                dose = row['dose']
+                if dose and dose.get('status') == '已识别' and dose.get('source'):
+                    if seg and dose.get('shared'):
+                        da, dz = dose['source']['normalized_range']
+                        shared_doses[(da, dz)] = dose
+                    d_ev = evidence(dose['source'])
+                    db = block_map[d_ev[0]['line_id']]
+                    triple = _triple(h, '剂量', norm(dose['value']), db, is_demo, 'same_line')
+                    triple.subject_evidence = h_ev
+                    triple.relation_evidence = d_ev
+                    out.append(triple)
+
+            # 行解析可能漏掉组成扫描支持的异体字（如「枳殼」）。
+            # 仅将同一共享剂量前、上一剂量之后的已识别药味补入该剂量。
+            if seg and shared_doses:
+                dose_ends = sorted({row['dose']['source']['normalized_range'][1]
+                                    for row in group['rows'] if row.get('dose')
+                                    and row['dose'].get('source')})
+                herb_ranges = [row['herb']['source']['normalized_range']
+                               for row in group['rows'] if row.get('herb')
+                               and row['herb'].get('source')]
+                for (da, dz), dose in sorted(shared_doses.items()):
+                    previous = max((end for end in dose_ends if end <= da), default=a)
+                    d_ev = evidence(dose['source'])
+                    for comp in comp_res['relations']:
+                        if norm(comp.head) != head or not comp.relation_evidence:
+                            continue
+                        ev = comp.relation_evidence[0]
+                        part = parts.get(ev['line_id'])
+                        if not part:
+                            continue
+                        positions = [part['start'] + i for i, mapping in enumerate(part['alignment'])
+                                     if mapping[0] < ev['end'] and ev['start'] < mapping[1]]
+                        if (positions and previous <= min(positions) and max(positions) < da
+                                and not any(start <= min(positions) < end
+                                            for start, end in herb_ranges)):
+                            triple = _triple(norm(comp.tail), '剂量', norm(dose['value']),
+                                             block_map[d_ev[0]['line_id']], is_demo, 'same_line')
+                            triple.subject_evidence = comp.relation_evidence
+                            triple.relation_evidence = d_ev
+                            out.append(triple)
+
+        for triple in comp_res['relations']:
+            ev = triple.relation_evidence[0]
+            part = parts.get(ev['line_id'])
+            if not part:
+                continue
+            positions = [part['start'] + i for i, mapping in enumerate(part['alignment'])
+                         if mapping[0] < ev['end'] and ev['start'] < mapping[1]]
+            if not positions or not any(a <= min(positions) and max(positions) < z for a, z in ranges):
+                continue
+            triple.head = norm(triple.head)
+            triple.tail = norm(triple.tail)
+            out.append(triple)
+
+        subject: Optional[Tuple[str, str]] = None
+        title_index = 0
+        for b in page:
             text = b.text_norm or b.text
             if not text:
                 continue
-
-            f_hits = _formula_hits(text)
-            formula = f_hits[0][1].rstrip("方") if f_hits else ""
-            if formula:
-                current_formula = formula
-
-            herbs = [h for _p, h in _scan(text, _HERB_IDX)]
-            herb_subject = next((h for h in herbs if h not in CONTRA_WORDS), "")
-
-            # —— 主体行：更新最近主体（方名优先） ——
-            if formula:
-                last_subject = (formula, "方剂")
-            elif herb_subject and not text.startswith("忌"):
-                last_subject = (herb_subject, "药材")
-
-            # 方剂组成 + 剂量（口径不变：组成挂最近方名，剂量挂紧邻药名）
-            pairs: List[Tuple[str, str]] = []
-            if strict:
-                for herb, dose in _DOSE_R.findall(text):
-                    herb = herb.strip(" ·，,")
-                    if herb:
-                        pairs.append((herb, dose.strip()))
-            else:
-                pairs = [(h, d) for h, d, _e in _pair_herb_dose(text)]
-            for herb, dose in pairs:
-                out.append(_triple(herb or "（未识别药名）", "剂量", dose, b, is_demo,
-                                   subject_rule="same_line"))
-                if current_formula and herb != current_formula:
-                    out.append(_triple(current_formula, "组成", herb, b, is_demo,
-                                       subject_rule="formula_scope"))
-
-            # —— 主语：本行主体 → 最近主体；指代词走方名 ——
+            part = parts.get(b.line_id)
+            start = part['start'] if part else -1
+            end = part['end'] if part else -1
+            title_here = False
+            while title_index < len(entries) and entries[title_index]['normalized_range'][0] < end:
+                ent = entries[title_index]
+                subject = (norm(ent['text']), '方剂')
+                title_here = True
+                title_index += 1
+            in_continuation = any(start < z and a < end for a, z in continuations)
+            before_title = first_title is not None and start < first_title and not title_here
+            in_comp = any(start < z and a < end for a, z in ranges)
+            herbs = [h for _, h in _scan(text, idx) if h not in CONTRA_WORDS]
+            line_herb = herbs[0] if herbs else ''
+            # A bare herb in a formula passage is a component, not a new entry.
+            explicit_herb = bool(line_herb and re.match(r'^\s*' + re.escape(line_herb) +
+                                   r'\s*(?:味|性|归|入[\u4e00-\u9fff]{1,3}经)', text))
+            if line_herb and not title_here and not in_continuation and not before_title:
+                if not subject or subject[1] != '方剂' or explicit_herb:
+                    subject = (line_herb, '药材')
             anaphora = any(w in text for w in _FORMULA_ANAPHORA)
-            if herb_subject or formula:
-                subject, rule = (formula or herb_subject), "same_line"
-            elif anaphora:
-                if current_formula:
-                    subject, rule = current_formula, "formula_scope"
-                else:
-                    subject, rule = "", ""
-            elif last_subject:
-                subject, rule = last_subject[0], "carry"
+            if anaphora:
+                owner = subject[0] if subject and subject[1] == '方剂' else ''
+                rule = 'formula_scope'
+            elif title_here:
+                owner, rule = subject[0], 'same_line'
+            elif subject:
+                owner = subject[0]
+                rule = 'same_line' if subject[1] == '药材' and line_herb == owner else 'carry'
             else:
-                subject, rule = "", ""
+                owner, rule = '', ''
+            if in_continuation or before_title:
+                owner = ''
+                for herb in herbs:
+                    skip(b, '组成', herb, '本页此前没有主体（疑似跨页续文），不强行归属')
 
-            # 性味
+            if not in_comp and not (subject and subject[1] == '方剂'):
+                for herb, dose, _ in _pair_herb_dose(text):
+                    if in_continuation or before_title:
+                        skip(b, '剂量', dose, '本页此前没有主体（疑似跨页续文），不强行归属')
+                    else:
+                        out.append(_triple(herb, '剂量', dose, b, is_demo, 'same_line'))
             for pat in NATURE_PATTERNS:
                 m = re.search(pat, text)
-                if m and subject:
-                    out.append(_triple(subject, "性味", m.group(0), b, is_demo,
-                                       subject_rule=rule))
+                if m:
+                    herb_owner = (line_herb if explicit_herb and owner else
+                                  (owner if subject and subject[1] == '药材' else ''))
+                    if herb_owner:
+                        out.append(_triple(herb_owner, '性味', m.group(0), b, is_demo, rule))
                     break
-
-            # 主治 / 功效
+            for _, meridian in _scan(text, _MERIDIAN_IDX):
+                if owner and subject and subject[1] == '药材':
+                    out.append(_triple(owner, '归经', meridian, b, is_demo, rule))
             m = _ZHUZHI_R.search(text)
-            if m and is_valid_indication(m.group(1)):
-                if subject:
-                    out.append(_triple(subject, "主治", m.group(1), b, is_demo,
-                                       subject_rule=rule))
-                elif anaphora:
-                    skip(b, "主治", m.group(1),
-                         "指代词「此方」类但本页无方名可指代（疑似跨页续文），不强行归属")
-                else:
-                    skip(b, "主治", m.group(1), "本页此前没有主体（疑似跨页续文），不强行归属")
+            relations = []
+            if _valid_zhuzhi(m):
+                mentioned = [name for pos, name in _scan(text, _FORMULA_IDX) + _formula_hits(text)
+                             if pos + len(name) == m.start() and norm(name) != owner]
+                if title_here or not mentioned:
+                    relations.append(('主治', m.group(1)))
             eff = _pick_main(text, EFFECT_WORDS)
             if eff:
-                if subject:
-                    out.append(_triple(subject, "功效", eff, b, is_demo, subject_rule=rule))
-                elif anaphora:
-                    skip(b, "功效", eff,
-                         "指代词「此方」类但本页无方名可指代（疑似跨页续文），不强行归属")
+                relations.append(('功效', eff))
+            for relation, tail in relations:
+                if owner:
+                    out.append(_triple(owner, relation, tail, b, is_demo, rule))
                 else:
-                    skip(b, "功效", eff, "本页此前没有主体（疑似跨页续文），不强行归属")
-
-            # 禁忌：本行药材优先（排除忌口对象），否则沿用最近主体
-            if "忌" in text:
-                subj, sub_rule = "", ""
-                if herb_subject:
-                    subj, sub_rule = herb_subject, "same_line"
-                elif last_subject:
-                    subj, sub_rule = last_subject[0], "carry"
+                    reason = ('指代词但本页无方名可指代（疑似跨页续文）' if anaphora
+                              else '本页此前没有主体（疑似跨页续文），不强行归属')
+                    skip(b, relation, tail, reason)
+            if '忌' in text:
+                contra_owner = (line_herb if line_herb and (not subject or subject[1] == '药材' or explicit_herb)
+                                else owner)
+                contra_rule = 'same_line' if contra_owner and contra_owner == line_herb else 'carry'
                 for word in sorted(CONTRA_WORDS, key=lambda s: (-len(s), s)):
                     if word in text:
-                        if subj:
-                            out.append(_triple(subj, "禁忌", word, b, is_demo,
-                                               subject_rule=sub_rule))
+                        if contra_owner:
+                            out.append(_triple(contra_owner, '禁忌', word, b, is_demo, contra_rule))
                         else:
-                            skip(b, "禁忌", word, "本页此前没有主体，不强行归属")
-    except Exception:
-        return out, skipped
-    return out, skipped
+                            skip(b, '禁忌', word, '本页此前没有主体，不强行归属')
+    unique = {}
+    for triple in out:
+        key = (triple.page_id, triple.line_id, triple.head, triple.relation, triple.tail)
+        unique.setdefault(key, triple)
+    return list(unique.values()), skipped
 
 
 def extract_all(blocks: Iterable[Block],

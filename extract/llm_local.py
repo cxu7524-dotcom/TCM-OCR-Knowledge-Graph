@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import time
 import urllib.error
@@ -63,6 +64,7 @@ class LocalLLMExtractor:
 
     def __init__(self) -> None:
         self.cfg = CONFIG.llm
+        self._retry_on_timeout = True
 
     def available(self) -> bool:
         """后端启用 + 地址为本机，才认为可用。"""
@@ -101,6 +103,13 @@ class LocalLLMExtractor:
             else:
                 return ChatResult(error="configuration")
             headers["Authorization"] = "Bearer " + os.environ.get("TCM_LLM_API_KEY", "")
+        elif schema is not None:
+            # Local OpenAI-compatible endpoints may return fenced JSON despite
+            # the requested format; validate and unwrap it below.
+            if self.cfg.response_format == "json_schema":
+                body["response_format"] = {"type": "json_schema", "json_schema": {"name": "extraction", "strict": True, "schema": schema}}
+            else:
+                body["response_format"] = {"type": "json_object"}
         payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
         base = self.cfg.base_url.rstrip("/")
         url = base if base.endswith("/chat/completions") else base + "/chat/completions"
@@ -142,7 +151,11 @@ class LocalLLMExtractor:
                     return result
                 if not isinstance(content, str):
                     raise ValueError
-                if cloud and not isinstance(json.loads(content), dict):
+                if not cloud and schema is not None:
+                    fence = re.fullmatch(r"\s*```(?:json)?[ \t]*\r?\n(.*?)\r?\n```\s*", content, re.DOTALL | re.IGNORECASE)
+                    if fence:
+                        content = fence.group(1)
+                if (cloud or schema is not None) and not isinstance(json.loads(content), dict):
                     raise ValueError
                 result.content = content
                 return result
@@ -160,10 +173,11 @@ class LocalLLMExtractor:
                     error = "http_error"
                 retry = status in (429, 500, 502, 503, 504)
             except (TimeoutError, socket.timeout):
-                error, retry = "timeout", True
+                error, retry = "timeout", bool(self._retry_on_timeout)
             except urllib.error.URLError as exc:
-                error = "timeout" if isinstance(exc.reason, (TimeoutError, socket.timeout)) else "connection_error"
-                retry = True
+                is_timeout = isinstance(exc.reason, (TimeoutError, socket.timeout))
+                error = "timeout" if is_timeout else "connection_error"
+                retry = bool(self._retry_on_timeout) if is_timeout else True
             except (ValueError, KeyError, IndexError, TypeError, AttributeError, UnicodeError):
                 error, retry = "invalid_response", False
             except OSError:

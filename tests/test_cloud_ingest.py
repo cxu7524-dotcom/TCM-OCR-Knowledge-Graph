@@ -19,6 +19,8 @@ from app import main, store
 from app.schemas import Block, Entity, OCRResult, Triple
 from extract import llm_local
 from extract.llm_extraction import PROMPT_VERSION
+from extract.llm_review import REVIEW_PROMPT_VERSION, REVIEW_PROTOCOL_VERSION
+from app.config import LlmConfig
 from graph.build import build_graph
 from graph.query import run_query
 
@@ -108,7 +110,7 @@ class CloudIngestTests(unittest.TestCase):
         uploads = root / "uploads"
         uploads.mkdir()
         cfg = replace(main.CONFIG, paths=replace(main.CONFIG.paths, uploads_dir=uploads),
-                      llm=replace(main.CONFIG.llm, backend="cloud", extract_backend="cloud",
+                      llm=replace(main.CONFIG.llm, backend="cloud", extract_backend="cloud", review_enabled=True,
                                   base_url="https://example.invalid/v1", model="mock-model", response_format="json_object"))
         def fake_ocr(path, page_id):
             result = make_ocr()
@@ -121,6 +123,7 @@ class CloudIngestTests(unittest.TestCase):
                      patch.object(main, "run_ocr", side_effect=fake_ocr),
                      patch.object(main, "export_graph_json"),
                      patch("urllib.request.build_opener", side_effect=lambda *args: LocalOpener(self.server.server_port)),
+                     patch("urllib.request.urlopen", side_effect=lambda request, timeout: LocalOpener(self.server.server_port).open(request, timeout)),
                      patch.dict(main._STATE, {"page_id": None, "graph": None}, clear=False)]:
             item.start()
             self.addCleanup(item.stop)
@@ -194,6 +197,105 @@ class CloudIngestTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(response["extraction"]["mode"], "rules")
         self.assertEqual(self.server.requests, [])
+
+    def hybrid_config(self, backend="cloud", selection="hybrid", review=True):
+        url = "http://127.0.0.1:11434/v1" if backend == "ollama" else "https://example.invalid/v1"
+        return replace(main.CONFIG, llm=replace(main.CONFIG.llm, backend=backend, extract_backend=selection,
+                                                base_url=url, review_enabled=review))
+
+    def test_hybrid_review_persists_merged_results(self):
+        def fake_ocr(path, page_id):
+            ocr = make_ocr()
+            ocr.is_demo = False
+            ocr.image_path = path
+            next(b for b in ocr.blocks if b.line_id == "L3").text = "头痛。"
+            return ocr
+        evidence = lambda line, quote: [{"block_ref": "integration:" + line, "quote": quote}]
+        review = {"rule_entity_reviews": [{"rule_id": "RE-002", "verdict": "reject", "reason": "误识",
+                                            "evidence": evidence("L1", "桂枝")}],
+                  "rule_relation_reviews": [],
+                  "missing_entities": [{"id": "new", "name": "头痛", "type": "主治", "evidence": evidence("L3", "头痛")},
+                                       {"id": "fake", "name": "虚构", "type": "主治", "evidence": evidence("L3", "虚构")}],
+                  "missing_relations": [], "unresolved": []}
+        self.server.outcome = (200, review)
+        for backend in ("ollama", "cloud"):
+            with self.subTest(backend=backend):
+                cfg = self.hybrid_config(backend)
+                with patch.object(main, "CONFIG", cfg), patch.object(llm_local, "CONFIG", cfg), patch.object(main, "run_ocr", side_effect=fake_ocr):
+                    status, response = self.upload()
+                self.assertEqual(status, 200)
+                meta = response["extraction"]
+                self.assertEqual((meta["mode"], meta["status"], meta["model"]), ("hybrid", "success_with_results", "mock-model"))
+                self.assertEqual((meta["prompt_version"], meta["protocol_version"]), (REVIEW_PROMPT_VERSION, REVIEW_PROTOCOL_VERSION))
+                self.assertEqual((meta["review_stats"]["entities_rejected"], meta["review_stats"]["entities_added"], meta["review_stats"]["rejected_additions"]), (1, 1, 1))
+                main._STATE.update({"page_id": None, "graph": None, "ocr": None})
+                restored = self.request("GET", "/api/pages/integration/ocr")[1]
+                self.assertEqual(restored["extraction"], meta)
+                self.assertEqual(restored["entities"], [e.to_dict() for e in store.get_entities("integration")])
+                self.assertEqual(restored["triples"], [t.to_dict() for t in store.get_triples("integration")])
+                self.assertEqual({(e["name"], e["type"]) for e in restored["entities"]},
+                                 {("桂枝汤", "方剂"), ("甘草", "药材"), ("二钱", "剂量"), ("风寒", "主治"), ("头痛", "主治")})
+                self.assertEqual({(t["head"], t["relation"], t["tail"]) for t in restored["triples"]},
+                                 {("桂枝汤", "组成", "甘草"), ("桂枝汤", "主治", "风寒")})
+                records = self.request("GET", "/api/pages/integration/unresolved")[1]["unresolved"]
+                rejected = next(x for x in records if x["reason"] == "llm_rejected_rule_item")
+                self.assertEqual(rejected["reason_detail"], "误识")
+                self.assertEqual(rejected["candidate_anchor"]["review"]["original_item"]["name"], "桂枝")
+                self.assertEqual((rejected["block_ref"], rejected["source_hash"], rejected["quote"]), ("integration:L1", "block-1", "桂枝"))
+                self.assertEqual(rejected["evidence"][0]["start"], 0)
+                self.assertEqual(len(records), 2)
+                graph = self.request("GET", "/api/graph", query=b"page_id=integration")[1]
+                expected_graph = build_graph(store.get_triples("integration"), store.get_entities("integration")).to_vis_payload()
+                self.assertEqual(graph["nodes"], expected_graph["nodes"])
+                self.assertEqual(graph["links"], expected_graph["links"])
+
+    def test_hybrid_fallback_and_selection(self):
+        cfg = self.hybrid_config(selection="rules")
+        with patch.object(main, "CONFIG", cfg):
+            self.assertEqual(self.upload()[0], 200)
+        seed = self.request("GET", "/api/pages/integration/ocr")[1]
+        for fault, code in (("server", "server_error"), ("timeout", "timeout"), ("invalid", "invalid_response"), ("exception", "review_failed"), ("merge_exception", "review_failed"), ("disabled", "configuration")):
+            with self.subTest(fault=fault):
+                cfg = self.hybrid_config(backend="none" if fault == "disabled" else "cloud")
+                self.server.outcome = (500, {}) if fault == "server" else (200, "invalid protocol")
+                before = len(self.server.requests)
+                patches = []
+                if fault == "timeout":
+                    patches.append(patch.object(LocalOpener, "open", side_effect=TimeoutError("private")))
+                if fault == "exception":
+                    patches.append(patch.object(main, "review_candidates", side_effect=RuntimeError("private")))
+                if fault == "merge_exception":
+                    patches.append(patch.object(main, "merge_review_result", side_effect=RuntimeError("private")))
+                for item in patches: item.start()
+                try:
+                    with patch.object(main, "CONFIG", cfg), patch.object(llm_local, "CONFIG", cfg):
+                        status, response = self.upload()
+                finally:
+                    for item in patches: item.stop()
+                self.assertEqual(status, 200)
+                meta = response["extraction"]
+                self.assertEqual((meta["mode"], meta["status"], meta["llm_error"]), ("hybrid_fallback", "fallback", code))
+                self.assertNotIn("private", json.dumps(meta))
+                if fault == "disabled": self.assertEqual(len(self.server.requests), before)
+                restored = self.request("GET", "/api/pages/integration/ocr")[1]
+                for key in ("entities", "triples", "unresolved"):
+                    self.assertEqual(restored[key], seed[key])
+        for backend, review, expected in (("ollama", True, "hybrid"), ("ollama", False, "rules"), ("cloud", False, "cloud"), ("none", True, "rules")):
+            with self.subTest(backend=backend, review=review):
+                cfg = self.hybrid_config(backend, "auto", review)
+                self.server.outcome = (200, {"rule_entity_reviews": [], "rule_relation_reviews": [], "missing_entities": [], "missing_relations": [], "unresolved": []} if expected == "hybrid" else output())
+                with patch.object(main, "CONFIG", cfg), patch.object(llm_local, "CONFIG", cfg):
+                    status, response = self.upload()
+                self.assertEqual((status, response["extraction"]["mode"]), (200, expected))
+        cfg = self.hybrid_config("cloud", "auto", True)
+        with patch.object(main, "CONFIG", cfg), patch.dict(os.environ, {"TCM_LLM_API_KEY": ""}):
+            self.assertEqual(self.upload()[0], 503)
+        with patch.dict(os.environ, {"TCM_LLM_BACKEND": "", "TCM_EXTRACT_BACKEND": "", "TCM_LLM_REVIEW": ""}):
+            # Dataclass defaults are established at module import.
+            defaults = LlmConfig()
+        self.assertEqual((defaults.backend, defaults.extract_backend, defaults.review_enabled), ("none", "auto", False))
+        summary = replace(main.CONFIG, llm=cfg.llm).summary()
+        self.assertEqual((summary["extract_backend"], summary["llm_review_enabled"]), ("auto", True))
 
     def test_demo_flag_follows_ocr(self):
         with patch.object(main, "run_demo", side_effect=lambda *_: make_ocr()):

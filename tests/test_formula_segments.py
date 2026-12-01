@@ -13,6 +13,29 @@ def blocks(*texts):
 
 
 class TestFormulaSegments(unittest.TestCase):
+    def test_prefixed_water_and_wine_preparation_boundary(self):
+        for preparation in ('取長流水煎服', '用井水煎', '以甘瀾水煎', '以東流水煮', '取酒煎', '用河水一盞煎'):
+            with self.subTest(preparation=preparation):
+                bs = blocks('又一方', '桂枝一錢甘草二錢' + preparation)
+                candidate = extract_formula_candidates(bs)['candidates'][0]
+                self.assertEqual(candidate['composition']['text'], '桂枝一錢甘草二錢')
+                self.assertEqual(candidate['end_reason'], '制法服法')
+
+    def test_titles_reject_preparation_and_derivatives(self):
+        for text in ('桂枝汤水煎', '桂枝汤温服', '桂枝汤研末', '桂枝汤不加引'):
+            with self.subTest(text=text):
+                self.assertEqual(extract_formula_candidates(blocks(text, '桂枝一錢甘草二錢'))['candidates'], [])
+        for text in ('即前方加桂枝', '照原方加桂枝', '麻黄汤加桂枝'):
+            with self.subTest(text=text):
+                result = extract_formula_candidates(blocks('桂枝汤', text, '白芍一錢甘草二錢', '水煎服'))
+                self.assertEqual(result['candidates'], [])
+
+    def test_page_tail_and_short_heading_noise(self):
+        result = extract_formula_candidates(blocks('生脈飲', '主治氣虛'))
+        self.assertEqual(result['continuation_hints'][0]['reason'], '页尾有方名但尚未看到组方')
+        result = extract_formula_candidates(blocks('四苓湯北盘酒', '白芷一錢川芎二錢', '水煎服'))
+        self.assertEqual([c['name']['text'] for c in result['candidates']], ['四苓湯'])
+
     def test_preparation_and_derivative_are_not_formulas(self):
         self.assertEqual(extract_formula_candidates(blocks(
             '不加引水煎溫服', '藥理文字白朮茯苓調理脾胃'))['candidates'], [])

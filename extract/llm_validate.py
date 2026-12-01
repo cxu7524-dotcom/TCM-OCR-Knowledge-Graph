@@ -8,7 +8,7 @@ from typing import Any, Iterable
 from app.schemas import Block, Entity, Triple, ENTITY_TYPES, source_hash_of
 from extract.schema import RELATIONS
 from extract.formula_segments import extract_entry_scopes
-from ocr.normalize import normalize_text
+from ocr.normalize import find_normalized_spans, normalize_text
 
 
 @dataclass
@@ -28,7 +28,7 @@ _DIRECTIONS = {
 }
 
 
-def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], call: dict, *, is_demo: bool = True) -> ValidationResult:
+def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], call: dict, *, is_demo: bool = True, _scopes: dict | None = None) -> ValidationResult:
     """仅核验契约与原文位置，不推定模型的医学语义正确。"""
     blocks = list(blocks)
     by_ref = {b.block_ref: b for b in blocks}
@@ -44,7 +44,7 @@ def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], cal
         return ValidationResult("failure", error="invalid_protocol")
 
     try:
-        scopes = extract_entry_scopes(blocks)
+        scopes = _scopes if _scopes is not None else extract_entry_scopes(blocks)
     except Exception:
         return ValidationResult("failure", error="scope_detection_failed")
 
@@ -98,12 +98,12 @@ def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], cal
     invalid_ids = set()
     def name_spans(name, evidence):
         text = "".join(loc["quote"] for loc in evidence)
-        start = text.find(name)
-        if start < 0:
+        matches = find_normalized_spans(text, name)
+        if not matches:
             raise ValueError("entity_name_not_in_evidence")
-        if text.find(name, start + 1) >= 0:
+        if len(matches) > 1:
             raise ValueError("ambiguous_entity_name")
-        end = start + len(name)
+        _, start, end = matches[0]
         cursor = 0
         spans = []
         for loc in evidence:
@@ -324,7 +324,7 @@ def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], cal
                         raise ValueError("uncertain_ocr_herb")
             if "条件" in qualifier and kind != "conditional" and not any(word in qualifier for word in ("若", "如", "如果", "遇", "兼")):
                 raise ValueError("condition_missing")
-            if subject["name"] not in "".join(e["quote"] for e in subject_evidence):
+            if not find_normalized_spans("".join(e["quote"] for e in subject_evidence), subject["name"]):
                 raise ValueError("subject_not_in_evidence")
             for ident in (aid, sid, oid):
                 make_entity(ident, entry)

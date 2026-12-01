@@ -131,6 +131,8 @@ class OcrConfig:
     frame_isolate: bool = _env_bool("OCR_FRAME_ISOLATE", False)
     remove_grid: bool = _env_bool("OCR_REMOVE_GRID", False)
     strip_kunten: bool = _env_bool("OCR_STRIP_KUNTEN", False)
+    # Soft show-through suppression defaults on; set TCM_OCR_DESHOWTHROUGH=0 to disable.
+    deshowthrough: bool = _env_bool("OCR_DESHOWTHROUGH", True)
     # 实验性小字证据：默认关闭，保留原 OCR 与方剂抽取作为可回退基线。
     small_columns_enabled: bool = _env_bool("OCR_SMALL_COLUMNS", False)
     # 仅小字右轨低置信时使用官方 server 识别器；默认关闭，不替换整页模型。
@@ -226,6 +228,8 @@ class LlmConfig:
       cloud  —— HTTPS OpenAI 兼容服务，凭据从服务端环境变量读取。
     """
 
+    # TCM_EXTRACT_BACKEND: auto, rules, cloud, or hybrid. Auto preserves cloud
+    # extraction unless TCM_LLM_REVIEW is enabled and the LLM is available.
     backend: str = _env("LLM_BACKEND", "none")
     base_url: str = _env("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
     model: str = _env("LLM_MODEL", "qwen2.5:7b")
@@ -235,6 +239,12 @@ class LlmConfig:
     response_format: str = _env("LLM_RESPONSE_FORMAT", "json_object")
     thinking: str = _env("LLM_THINKING", "")
     extract_backend: str = _env("EXTRACT_BACKEND", "auto")
+    # auto uses hybrid review only when this switch and an LLM backend are enabled.
+    review_enabled: bool = _env_bool("LLM_REVIEW", False)
+    # 复核专用参数：默认关闭云端长思考、扩大输出上限、收紧单次超时，避免上传页耗时暴增或截断。
+    review_thinking: str = _env("LLM_REVIEW_THINKING", "disabled")
+    review_timeout: int = _env_int("LLM_REVIEW_TIMEOUT", 45)
+    review_max_tokens: int = _env_int("LLM_REVIEW_MAX_TOKENS", 2048)
 
     @property
     def enabled(self) -> bool:
@@ -388,12 +398,15 @@ class Config:
             "ocr_rec_model": rec_name,
             "ocr_rec_model_source": self.ocr.rec_model_source,
             "ocr_col_seg_jiazhu": self.ocr.col_seg_jiazhu,
+            "ocr_deshowthrough": self.ocr.deshowthrough,
             "ocr_col_seg_jiazhu_scale": self.ocr.col_seg_jiazhu_scale,
             "ocr_col_seg_jiazhu_thin": self.ocr.col_seg_jiazhu_thin,
             "ocr_small_columns_enabled": self.ocr.small_columns_enabled,
             "ocr_small_columns_server_enabled": self.ocr.small_columns_server_enabled,
             "extract_dose_strict": self.ocr.extract_dose_strict,
             "extract_fuzzy": self.ocr.extract_fuzzy,
+            "extract_backend": self.llm.extract_backend,
+            "llm_review_enabled": self.llm.review_enabled,
             "llm_backend": self.llm.backend,
             "llm_enabled": self.llm.enabled,
             "llm_base_url": self.llm.base_url if self.llm.enabled and self.llm.is_local() else "",

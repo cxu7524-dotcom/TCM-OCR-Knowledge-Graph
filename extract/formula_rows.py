@@ -9,18 +9,22 @@ from app.schemas import Block
 from ocr.normalize import normalize_text
 from .formula_segments import _Stream, _herb_hits, extract_formula_candidates
 from .rules import _DOSE_TAIL_R, _resolve_herb
-from .schema import DOSE_RE
+from .schema import DOSE_RE, PROCESSING_TERMS
 
 # 古籍原书写法未完全覆盖在现有词表中；不改变全局术语表。
 _ALIASES = tuple(normalize_text(t) for t in (
     '芍藥', '正白苓', '吳茱萸', '良薑', '殭蠶', '正嫩烏藥', '真鴉片', '石草霜', '西牛黃', '麝香',
 ))
-_DOSE = re.compile(r'(?:各\s*)?(?:等分|少[許许]|少量|自\s*' + DOSE_RE + r'(?:可(?:以)?加至)' + DOSE_RE + r'|' + DOSE_RE + r')')
+_RANGE_END = r'[一二三四五六七八九十\d]{1,4}(?:两|钱|分|厘|枚|片|升|合|斤|勺|盏|钟|盅|铢)\s*半?'
+_DOSE = re.compile(r'(?:各\s*)?(?:等分|少[許许]|少量|自\s*' + DOSE_RE + r'\s*可(?:以)?加至\s*(?:' + DOSE_RE + r'|' + _RANGE_END + r')|' + DOSE_RE + r')')
 _AMBIGUOUS = re.compile(r'[?？□�〔〕\[\]◯〇]|不[明清]|模糊')
 _AUTO_CONFIDENCE = 0.90
 # 不以宽泛的“共為”或单独“水”作为完整结束证据。
 _AUTO_END = re.compile(r'(?:共为细末|共捣碎|右[一二三四五六七八九十\d]+味|(?:水|酒)(?:[一二三四五六七八九十\d]+[钟鍾盏盞升合碗杯])?煎|煎服)')
-_ALLOWED_GAP = re.compile(r'^[\s，。、；:：()（）]*(?:(?:酒炒|土炒|炮|炒|炙|製|制|去皮|生用|打碎)[\s，。、；:：()（）]*)*$')
+_PROCESSING_TERMS = PROCESSING_TERMS
+_PROCESSING_PATTERN = r'(?:' + '|'.join(map(re.escape, _PROCESSING_TERMS)) + r')+'
+_PROCESSING = re.compile(r'[\s，。、；：,;:()（）]*(' + _PROCESSING_PATTERN + r')')
+_ALLOWED_GAP = re.compile(r'^[\s，。、；:：,;()（）_\-·•]*(?:' + _PROCESSING_PATTERN + r'[\s，。、；:：,;()（）_\-·•]*)*$')
 
 
 def _herbs(text: str) -> list[dict[str, Any]]:
@@ -37,7 +41,8 @@ def _herbs(text: str) -> list[dict[str, Any]]:
             if any(a <= start < b for a, b in dose_ranges):
                 continue
             raw.append((start, start + len(term), '药量上下文待核'))
-    raw.sort(key=lambda x: (x[0], -(x[1] - x[0]), x[2]))
+    raw.sort(key=lambda x: (x[0], -(x[1] - x[0]),
+                            1 if x[2] == '药量上下文待核' else 0, x[2]))
     selected = []
     for a, b, kind in raw:
         if selected and a < selected[-1]['end']:
@@ -50,9 +55,132 @@ def _intersects(start: int, end: int, intervals: Sequence[Sequence[int]]) -> boo
     return any(start < b and a < end for a, b in intervals)
 
 
-def _uncertain(source: dict, low_refs: set[str]) -> bool:
-    return any(s['block_ref'] in low_refs or s['mapping_precision'] in ('block', 'segment')
-               for s in source['sources'])
+def _segment_span_index(block: Block) -> list[tuple[int, int, dict]]:
+    segments = block.segments or []
+    if not segments or ''.join(s.get('text', '') for s in segments) != block.text:
+        return []
+    spans = []
+    cursor = 0
+    for seg in segments:
+        end = cursor + len(seg.get('text', ''))
+        if end > cursor:
+            spans.append((cursor, end, seg))
+        cursor = end
+    return spans
+
+
+def _attach_segment_meta(source: dict | None, block_map: dict) -> dict | None:
+    if not source:
+        return source
+    for item in source.get('sources', []):
+        block = block_map.get(item.get('block_ref'))
+        if block is None:
+            continue
+        a, b = item['block_raw_range']
+        hits = [(min(b, y) - max(a, x), seg) for x, y, seg in _segment_span_index(block)
+                if x < b and a < y]
+        if not hits or sum(n for n, _ in hits) != b - a:
+            continue
+        boxes = [seg.get('bbox') for _, seg in hits]
+        if all(isinstance(box, (tuple, list)) and len(box) == 4 for box in boxes):
+            item['segment_bbox'] = [min(box[0] for box in boxes), min(box[1] for box in boxes),
+                                    max(box[2] for box in boxes), max(box[3] for box in boxes)]
+        types = [seg.get('seg_type') for _, seg in hits]
+        if all(isinstance(t, str) and t for t in types):
+            item['segment_type'] = '+'.join(dict.fromkeys(types))
+        if all(isinstance(seg.get('conf'), (int, float)) and math.isfinite(seg['conf'])
+               for _, seg in hits):
+            item['segment_conf'] = round(sum(n * seg['conf'] for n, seg in hits) / (b - a), 4)
+    return source
+
+
+def _uncertain(source: dict, low_refs: set[str], block_map: dict, low_confidence: float) -> bool:
+    items = source['sources']
+    has_segments = bool(items) and all('segment_conf' in s for s in items)
+    for item in items:
+        if item['mapping_precision'] in ('block', 'segment'):
+            return True
+        if not has_segments:
+            if item['block_ref'] in low_refs:
+                return True
+            continue
+        conf = item['segment_conf']
+        if conf < min(0.50, low_confidence):
+            return True
+        if item['block_ref'] in low_refs and conf < low_confidence:
+            return True
+    return False
+
+
+def _normalized_segments(stream: _Stream) -> list[tuple[int, int, dict]]:
+    """Map only segment boundaries that are unambiguous in the stream alignment."""
+    result = []
+    for part in stream.parts:
+        for ra, rb, seg in _segment_span_index(part['block']):
+            indices = [i for i, (x, y, _) in enumerate(part['alignment']) if x < rb and ra < y]
+            if not indices:
+                continue
+            first, last = indices[0], indices[-1]
+            if part['alignment'][first][0] != ra or part['alignment'][last][1] != rb:
+                continue
+            result.append((part['start'] + first, part['start'] + last + 1,
+                           dict(seg, _block_ref=part['block'].block_ref or part['block'].line_id)))
+    return result
+
+
+def _segment_herb_slots(text: str, offset: int, spans: list, herbs: list) -> list:
+    if not any(s.get('seg_type') == 'large' for _, _, s in spans) or not any(
+            s.get('seg_type') in ('single_track', 'dual_right', 'dual_left') for _, _, s in spans):
+        return herbs
+    for (a, b, seg), (na, nb, following) in zip(spans, spans[1:]):
+        if (seg.get('seg_type') != 'large' or following.get('seg_type') not in ('single_track', 'dual_right', 'dual_left')
+                or seg['_block_ref'] != following['_block_ref']):
+            continue
+        x, y = a - offset, b - offset
+        word = text[max(0, x):max(0, y)]
+        if (x < 0 or y > len(text) or b != na or not re.fullmatch(r'[一-鿿]{2,4}', word)
+                or _DOSE.search(word) or _PROCESSING.fullmatch(word)
+                or not _DOSE.search(text[max(0, na-offset):max(0, nb-offset)])
+                or any(x < h['end'] and h['start'] < y for h in herbs)):
+            continue
+        # Common non-herb formula prose and dosage words are not herb slots.
+        if word in {'以上', '共计', '共用', '方用', '主治', '水煎', '服用', '等分', '适量'}:
+            continue
+        herbs.append({'start': x, 'end': y, 'method': '药量上下文待核'})
+    return sorted(herbs, key=lambda h: (h['start'], h['end']))
+
+
+def _split_dose(segment: str, absolute_start: int, spans: list, stream: _Stream):
+    """Find a dose interrupted by an adjacent same-group processing track."""
+    for i in range(len(spans) - 2):
+        first, proc, tail = spans[i:i + 3]
+        x, y, right = first
+        pa, pb, left = proc
+        ta, tb, _ = tail
+        tb = min(tb, absolute_start + len(segment))
+        if (x < absolute_start or ta >= tb or y != pa or pb != ta
+                or right.get('seg_type') != 'dual_right' or left.get('seg_type') != 'dual_left'
+                or right['_block_ref'] != left['_block_ref'] or left['_block_ref'] != tail[2]['_block_ref']
+                or right.get('group_id') is None or right.get('group_id') != left.get('group_id')):
+            continue
+        processing = stream.norm[pa:pb]
+        if not _ALLOWED_GAP.fullmatch(processing) or not _PROCESSING.search(processing):
+            continue
+        joined = stream.norm[x:y] + stream.norm[ta:tb]
+        match = _DOSE.search(joined)
+        split = y - x
+        if not match or not (match.start() < split < match.end()):
+            continue
+        ranges = [(x + match.start(), y), (ta, ta + match.end() - split)]
+        sources = [stream.source(a, b) for a, b in ranges]
+        source = {'normalized_range': [ranges[0][0], ranges[-1][1]],
+                  'text_norm': ''.join(s['text_norm'] for s in sources),
+                  'text': ''.join(s['text'] for s in sources),
+                  'sources': [item for s in sources for item in s['sources']]}
+        gaps = (stream.norm[absolute_start:ranges[0][0]] +
+                stream.norm[ranges[1][1]:absolute_start + len(segment)])
+        return source, (pa, pb), ranges, gaps
+    return None
 
 
 def _auto_absence_proof(stream: _Stream, blocks: Sequence[Block], candidate: dict,
@@ -132,6 +260,8 @@ def extract_formula_rows(blocks: Iterable[Block], candidates: Sequence[dict] | N
     low_refs = {b.block_ref or b.line_id for b in blocks
                 if isinstance(b, Block) and b.conf < low_confidence
                 and not (verified_complete and b.conf == 0)}
+    block_map = {b.block_ref or b.line_id: b for b in blocks if isinstance(b, Block)}
+    spans = _normalized_segments(stream)
     groups = []
     for candidate in candidates:
         if candidate.get('page_id') != stream.page_id:
@@ -141,7 +271,7 @@ def extract_formula_rows(blocks: Iterable[Block], candidates: Sequence[dict] | N
         if not (0 <= a <= b <= len(stream.norm)) or stream.norm[a:b] != comp['text_norm']:
             raise ValueError('候选配伍范围与当前 OCR 文本不匹配')
         text = stream.norm[a:b]
-        herbs = _herbs(text)
+        herbs = _segment_herb_slots(text, a, spans, _herbs(text))
         auto_absence = _auto_absence_proof(stream, blocks, candidate, herbs, uncertain_ranges, low_confidence)
         if auto_absence:
             marker = _AUTO_END.match(stream.norm, b)
@@ -152,24 +282,41 @@ def extract_formula_rows(blocks: Iterable[Block], candidates: Sequence[dict] | N
             absence_evidence = None
         rows = []
         for h in herbs:
-            source = stream.source(a + h['start'], a + h['end'])
-            unsure = (h['method'] == '药量上下文待核' or _uncertain(source, low_refs)
+            source = _attach_segment_meta(stream.source(a + h['start'], a + h['end']), block_map)
+            unsure = (h['method'] == '药量上下文待核' or _uncertain(source, low_refs, block_map, low_confidence)
                       or _intersects(a + h['start'], a + h['end'], uncertain_ranges))
             rows.append({'herb': {'value': '待核' if unsure else source['text'],
                                   'status': '待核' if unsure else '已识别', 'source': source},
-                         'dose': None, 'herb_method': h['method']})
+                         'dose': None, 'processing': None, 'herb_method': h['method']})
         unassigned = []
         for idx, h in enumerate(herbs):
             unassigned.append(idx)
             boundary = herbs[idx + 1]['start'] if idx + 1 < len(herbs) else len(text)
             segment = text[h['end']:boundary]
+            split = _split_dose(segment, a + h['end'], spans, stream)
             match = _DOSE.search(segment)
-            if not match:
+            proc = _PROCESSING.match(segment)
+            if not proc and match:
+                proc = _PROCESSING.match(segment, match.end())
+            if proc:
+                ps = _attach_segment_meta(stream.source(a + h['end'] + proc.start(1), a + h['end'] + proc.end(1)), block_map)
+                rows[idx]['processing'] = {'value': ps['text'].strip(), 'source': ps}
+            if split:
+                src, proc_range, dose_ranges, gaps = split
+                ps = _attach_segment_meta(stream.source(*proc_range), block_map)
+                rows[idx]['processing'] = {'value': ps['text'].strip(), 'source': ps}
+                _attach_segment_meta(src, block_map)
+                matched = src['text_norm']
+                before, after = gaps, ''
+                dose_uncertain = any(_intersects(x, y, uncertain_ranges) for x, y in dose_ranges)
+            elif match:
+                ds, de = h['end'] + match.start(), h['end'] + match.end()
+                src = _attach_segment_meta(stream.source(a + ds, a + de), block_map)
+                before, after = segment[:match.start()], segment[match.end():]
+                matched = match.group(0)
+                dose_uncertain = _intersects(a + ds, a + de, uncertain_ranges)
+            else:
                 continue
-            ds, de = h['end'] + match.start(), h['end'] + match.end()
-            src = stream.source(a + ds, a + de)
-            before = segment[:match.start()]
-            matched = match.group(0)
             shared = matched.startswith('各') or matched == '等分'
             assigned = list(unassigned) if shared else [idx]
             # 未注明“各”时不能把前面的无剂量药味随意归给最后药味。
@@ -177,10 +324,9 @@ def extract_formula_rows(blocks: Iterable[Block], candidates: Sequence[dict] | N
                 unassigned.clear()
             else:
                 unassigned.clear()
-            after = segment[match.end():]
             is_unsure = (not _ALLOWED_GAP.fullmatch(before) or not _ALLOWED_GAP.fullmatch(after)
                          or _AMBIGUOUS.search(segment)
-                         or _uncertain(src, low_refs) or _intersects(a + ds, a + de, uncertain_ranges))
+                         or _uncertain(src, low_refs, block_map, low_confidence) or dose_uncertain)
             raw_dose = src['text'].strip()
             shown = re.sub(r'^各\s*', '', raw_dose) if matched.startswith('各') else raw_dose
             for target in assigned:
@@ -198,7 +344,7 @@ def extract_formula_rows(blocks: Iterable[Block], candidates: Sequence[dict] | N
                                  and bool(_ALLOWED_GAP.fullmatch(trailing))
                                  and not _AMBIGUOUS.search(trailing)
                                  and not _intersects(a + h['start'], a + next_start, uncertain_ranges)
-                                 and not _uncertain(row['herb']['source'], low_refs))
+                                 and not _uncertain(row['herb']['source'], low_refs, block_map, low_confidence))
             missing_confirmed = manual_absence or auto_absence
             row['dose'] = {'value': '原文未载' if missing_confirmed else '待核',
                            'status': '原文未载' if missing_confirmed else '待核',
@@ -206,12 +352,13 @@ def extract_formula_rows(blocks: Iterable[Block], candidates: Sequence[dict] | N
                            'absence_basis': ('人工核实' if manual_absence else '自动结构判定' if auto_absence else None),
                            'absence_evidence': absence_evidence if auto_absence and not manual_absence else None,
                            'evidence_context': comp}
-        name = candidate['name']
+        name = _attach_segment_meta(candidate['name'], block_map)
+        _attach_segment_meta(candidate.get('start_cue'), block_map)
         if name is None:
             name_field = {'value': '无名方', 'status': '无名方', 'source': candidate['start_cue']}
         else:
             na, nb = name['normalized_range']
-            name_uncertain = _uncertain(name, low_refs) or _intersects(na, nb, uncertain_ranges)
+            name_uncertain = _uncertain(name, low_refs, block_map, low_confidence) or _intersects(na, nb, uncertain_ranges)
             name_field = {'value': '待核' if name_uncertain else name['text'],
                           'status': '待核' if name_uncertain else '已识别', 'source': name}
         groups.append({'page_id': stream.page_id, 'name_status': candidate['name_status'],

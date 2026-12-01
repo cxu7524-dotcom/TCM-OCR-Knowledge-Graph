@@ -14,18 +14,20 @@ from typing import Any, Iterable
 from app.schemas import Block
 from ocr.normalize import normalize_text
 from .rules import _HERB_IDX, _formula_hits, _pair_herb_dose, _scan
-from .schema import DISEASES, DOSE_RE
+from .schema import DISEASES, DOSE_RE, PROCESSING_TERMS
 
 # 现有药材的常见原书写法；保持候选检测局部，不更改通用实体词表。
-_EXTRA_HERBS = tuple(normalize_text(x) for x in ('白礬', '牙皂角', '朴硝', '連翹', '山梔子'))
-_STOP = re.compile(r'不加引|引加|共[捣搗搞]碎|共[为為]|(?:水|酒)[一二三四五六七八九十\d]+[钟鍾盏盞升合碗杯]|[右上]([一二三四五六七八九十\d]+味)|(?:水|酒)[一二三四五六七八九十\d]*[钟鍾盏盞升合碗杯]*[煎煮]|(?:水|酒)煎|煎服|煎[温溫热熱]|每服|研[为為]|[为為]末')
+_EXTRA_HERBS = tuple(normalize_text(x) for x in ('白礬', '牙皂角', '朴硝', '連翹', '山梔子', '揀芍', '揀白芍'))
+_STOP = re.compile(r'不加引|引加|共[捣搗搞]碎|共[为為]|(?:(?:取|用|以)?(?:長流|长流|甘瀾|甘澜|東流|东流|井|河|雪)?水|(?:取|用|以)?酒)[一二三四五六七八九十\d]+[钟鍾盏盞升合碗杯]|[右上]([一二三四五六七八九十\d]+味)|(?:(?:取|用|以)?(?:長流|长流|甘瀾|甘澜|東流|东流|井|河|雪)?水|(?:取|用|以)?酒)[一二三四五六七八九十\d]*[钟鍾盏盞升合碗杯]*[煎煮]|煎服|煎[温溫热熱]|每服|研[为為]|[为為]末')
 _ANON = re.compile(r'又一方|又方')
 _DISEASE_HEADINGS = tuple(sorted(DISEASES | {normalize_text('心痛'), normalize_text('寒痛')}, key=lambda x: (-len(x), x)))
 _DOSE_AFTER_HERB = re.compile(r'(?:各)?' + DOSE_RE)
 _MENTION_PREFIX = re.compile(r'(?:即|用|服|如|名|宜|加|与|以|依|方见|方見)$')
 _CONDITIONAL = re.compile(r'^(?:即|卽|用|服|如|名|宜|加|与|以|依|方见|方見)')
 _PREPARATION = re.compile(r'^(?:不加引|共|水|酒|每服|煎服|研末)')
-_DERIVATIVE = re.compile(r'^\s*(?:即|卽).{0,20}(?:加|去|减|減)')
+_DERIVATIVE = re.compile(r'^\s*(?:(?:即|卽).{0,20}(?:加|去|减|減)|(?:即|卽|照|依)?(?:前方|本方|原方|上方|此方|[\u4e00-\u9fa5]{2,5}(?:汤|丸|散|丹|饮|膏)).{0,10}(?:加|去|减|減|易|倍))')
+_TITLE_STOP = re.compile(r'不加引|引加|水煎|酒煎|煎服|温服|热服|每服|研末|共为')
+_PROCESSING_END = re.compile(r'(?:' + '|'.join(map(re.escape, PROCESSING_TERMS)) + r')$')
 
 
 def _alignment(raw: str, norm: str) -> list[tuple[int, int, str]]:
@@ -51,16 +53,27 @@ def _herb_hits(text: str) -> list[tuple[int, str]]:
     hits = _scan(text, _HERB_IDX)
     for term in _EXTRA_HERBS:
         for match in re.finditer(re.escape(term), text):
-            if not any(match.start() < p + len(t) and p < match.end() for p, t in hits):
+            overlapping = [(p, t) for p, t in hits
+                           if match.start() < p + len(t) and p < match.end()]
+            if not overlapping or all(match.start() <= p and p + len(t) <= match.end()
+                                      and len(t) < len(term) for p, t in overlapping):
+                hits = [(p, t) for p, t in hits if (p, t) not in overlapping]
                 hits.append((match.start(), term))
     # 大、小及常见产地字可修饰药名；仅在段首或明确剂量之后延伸。
     extended = []
-    for pos, term in hits:
-        if pos and text[pos - 1] in '大小淮川杭广' and (pos == 1 or
-                re.search(r'(?:两|钱|分|厘|枚|片|升|合|斤|勺|盏|钟|盅|铢|半)[\s，、]*$', text[:pos-1])):
-            pos -= 1
-            term = text[pos] + term
-        extended.append((pos, term))
+    for pos, term in sorted(hits, key=lambda v: (v[0], -len(v[1]))):
+        start = pos
+        while start and text[start - 1] in '大小川淮杭广生熟制炙炒拣揀正真西':
+            start -= 1
+        for candidate in range(start, pos):
+            prefix = text[:candidate]
+            if ((not extended or candidate >= extended[-1][0] + len(extended[-1][1]))
+                    and (not prefix or re.search(r'[\s，、。；：,;:两钱分厘枚片升合斤勺盏钟盅铢半]$', prefix)
+                         or _PROCESSING_END.search(prefix))):
+                pos, term = candidate, text[candidate:pos] + term
+                break
+        if not extended or pos >= extended[-1][0] + len(extended[-1][1]):
+            extended.append((pos, term))
     return sorted(extended, key=lambda v: (v[0], -len(v[1])))
 
 
@@ -140,23 +153,31 @@ def _starts(stream: _Stream) -> list[dict[str, Any]]:
                  if len(part['block'].bbox) == 4 and len(part['block'].text) >= 8]
     baseline = statistics.median(body_tops) if body_tops else None
     # 只在块首（或显式 title）识别题名，避免在主治、解释和加减中将提及误当新方。
-    for part in stream.parts:
+    for part_index, part in enumerate(stream.parts):
         b, t = part['block'], stream.norm[part['start']:part['end']]
         lead = len(t) - len(t.lstrip(' \t\n，。:：'))
         stripped = t[lead:]
-        if not stripped or _CONDITIONAL.match(stripped) or _PREPARATION.match(stripped):
+        if (not stripped or _CONDITIONAL.match(stripped) or _PREPARATION.match(stripped)
+                or _STOP.search(stripped) or _TITLE_STOP.search(stripped) or _DERIVATIVE.match(stripped)):
             continue
         for pos, name in _formula_hits(stripped):
             if pos != 0:
                 continue
             tail = stripped[len(name):]
+            if _STOP.search(name) or _TITLE_STOP.search(name) or _DERIVATIVE.match(tail):
+                break
+            next_text = (stream.norm[stream.parts[part_index + 1]['start']:stream.parts[part_index + 1]['end']]
+                         if part_index + 1 < len(stream.parts) else '')
+            short_noise = (0 < len(tail) <= 4 and not _CONDITIONAL.search(tail)
+                           and not re.search(r'[者乃所以之论见加去减用服宜治]', tail)
+                           and _disease_heading_evidence(next_text))
             # 题名独立成块，或标题与主治/配伍同块；正文长句开头的提及不当题名。
             top_heading = (baseline is not None and len(b.bbox) == 4
                            and b.bbox[1] <= baseline - 10 and len(tail) <= 120
                            and _herb_hits(tail) and _herb_hits(tail)[0][0] == 0
                            and (len(_herb_hits(tail)) >= 2
                                 or _explicit_single_dose(tail, _herb_hits(tail))))
-            if (len(stripped) <= len(name) + 2 or b.kind == 'title' or top_heading
+            if (len(stripped) <= len(name) + 2 or b.kind == 'title' or top_heading or short_noise
                     or tail.startswith(('治', '主治', '主', '方用'))):
                 starts.append({'start': part['start'] + lead, 'end': part['start'] + lead + len(name),
                                'name_norm': name, 'name_status': '有名方'})
@@ -167,7 +188,9 @@ def _starts(stream: _Stream) -> list[dict[str, Any]]:
         a = left['start']
         t1 = stream.norm[a:left['end']].strip()
         t2 = stream.norm[right['start']:right['end']].strip()
-        if not t1 or len(t1) > 5 or not t2 or len(t2) > 5 or _CONDITIONAL.match(t1) or _PREPARATION.match(t1):
+        if (not t1 or len(t1) > 5 or not t2 or len(t2) > 5 or _CONDITIONAL.match(t1)
+                or _PREPARATION.match(t1) or _STOP.search(t1 + t2) or _TITLE_STOP.search(t1 + t2)
+                or _DERIVATIVE.match(t1 + t2)):
             continue
         combined = t1 + t2
         for pos, name in _formula_hits(combined):

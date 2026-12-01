@@ -19,7 +19,12 @@
         "text_norm": "發热无汗加蔥白二寸；遍身瘙癢加薄荷叶防风各一钱；手足拘攣加石斛木香各一钱；湿气加白术苍术正〔?〕榔各一钱打碎；足浮肿加木瓜五加皮各一钱半独活一钱；遍身疼痛加当归桂枝乳香沒药各八分",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S37:M001"
+        "block_ref": "MANUAL-S37:M001",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S37",
@@ -38,7 +43,12 @@
         "text_norm": "四物汤",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S37:M002"
+        "block_ref": "MANUAL-S37:M002",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S37",
@@ -57,7 +67,12 @@
         "text_norm": "当归五钱揀芍二钱半大熟地三钱",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S37:M003"
+        "block_ref": "MANUAL-S37:M003",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S37",
@@ -76,7 +91,12 @@
         "text_norm": "川芎一钱半",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S37:M004"
+        "block_ref": "MANUAL-S37:M004",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S37",
@@ -95,7 +115,12 @@
         "text_norm": "不加引水煎温服",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S37:M005"
+        "block_ref": "MANUAL-S37:M005",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       }
     ],
     "segments": {
@@ -652,8 +677,8 @@
                 }
               },
               "dose": {
-                "value": "待核",
-                "status": "待核",
+                "value": "五錢",
+                "status": "已识别",
                 "source": {
                   "normalized_range": [
                     94,
@@ -690,6 +715,88 @@
                 },
                 "shared": false
               },
+              "processing": null,
+              "herb_method": "词典"
+            },
+            {
+              "herb": {
+                "value": "揀芍",
+                "status": "已识别",
+                "source": {
+                  "normalized_range": [
+                    96,
+                    98
+                  ],
+                  "text_norm": "揀芍",
+                  "text": "揀芍",
+                  "sources": [
+                    {
+                      "block_ref": "MANUAL-S37:M003",
+                      "line_id": "M003",
+                      "bbox": [
+                        595,
+                        220,
+                        645,
+                        720
+                      ],
+                      "normalized_range": [
+                        96,
+                        98
+                      ],
+                      "block_raw_range": [
+                        4,
+                        6
+                      ],
+                      "raw_range": [
+                        96,
+                        98
+                      ],
+                      "text": "揀芍",
+                      "mapping_precision": "exact"
+                    }
+                  ]
+                }
+              },
+              "dose": {
+                "value": "二錢半",
+                "status": "已识别",
+                "source": {
+                  "normalized_range": [
+                    98,
+                    101
+                  ],
+                  "text_norm": "二钱半",
+                  "text": "二錢半",
+                  "sources": [
+                    {
+                      "block_ref": "MANUAL-S37:M003",
+                      "line_id": "M003",
+                      "bbox": [
+                        595,
+                        220,
+                        645,
+                        720
+                      ],
+                      "normalized_range": [
+                        98,
+                        101
+                      ],
+                      "block_raw_range": [
+                        6,
+                        9
+                      ],
+                      "raw_range": [
+                        98,
+                        101
+                      ],
+                      "text": "二錢半",
+                      "mapping_precision": "aligned"
+                    }
+                  ]
+                },
+                "shared": false
+              },
+              "processing": null,
               "herb_method": "词典"
             },
             {
@@ -770,6 +877,7 @@
                 },
                 "shared": false
               },
+              "processing": null,
               "herb_method": "词典"
             },
             {
@@ -850,6 +958,7 @@
                 },
                 "shared": false
               },
+              "processing": null,
               "herb_method": "词典"
             }
           ]
@@ -877,7 +986,12 @@
         "text_norm": "人参川附子制各二钱白术四钱黄土拌炒",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S39:M001"
+        "block_ref": "MANUAL-S39:M001",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S39",
@@ -896,7 +1010,12 @@
         "text_norm": "白茯苓揀白芍酒炒各三钱",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S39:M002"
+        "block_ref": "MANUAL-S39:M002",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S39",
@@ -915,7 +1034,12 @@
         "text_norm": "水四钟煎一钟大温服",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S39:M003"
+        "block_ref": "MANUAL-S39:M003",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S39",
@@ -934,7 +1058,12 @@
         "text_norm": "六味地黄汤",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S39:M004"
+        "block_ref": "MANUAL-S39:M004",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S39",
@@ -953,7 +1082,12 @@
         "text_norm": "大熟地自六钱可以加至一二三两",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S39:M005"
+        "block_ref": "MANUAL-S39:M005",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S39",
@@ -972,7 +1106,12 @@
         "text_norm": "淮山药自三钱可以加至五七九钱",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S39:M006"
+        "block_ref": "MANUAL-S39:M006",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S39",
@@ -991,7 +1130,12 @@
         "text_norm": "山萸肉自二钱半可以加至五七九钱",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S39:M007"
+        "block_ref": "MANUAL-S39:M007",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       }
     ],
     "segments": {
@@ -1706,6 +1850,7 @@
                 },
                 "shared": false
               },
+              "processing": null,
               "herb_method": "词典"
             },
             {
@@ -1748,8 +1893,8 @@
                 }
               },
               "dose": {
-                "value": "待核",
-                "status": "待核",
+                "value": "自三錢可以加至五七九錢",
+                "status": "已识别",
                 "source": {
                   "normalized_range": [
                     59,
@@ -1786,19 +1931,20 @@
                 },
                 "shared": false
               },
+              "processing": null,
               "herb_method": "词典"
             },
             {
               "herb": {
-                "value": "待核",
-                "status": "待核",
+                "value": "山萸肉",
+                "status": "已识别",
                 "source": {
                   "normalized_range": [
-                    71,
-                    74
+                    70,
+                    73
                   ],
-                  "text_norm": "萸肉自",
-                  "text": "萸肉自",
+                  "text_norm": "山萸肉",
+                  "text": "山萸肉",
                   "sources": [
                     {
                       "block_ref": "MANUAL-S39:M007",
@@ -1810,33 +1956,33 @@
                         740
                       ],
                       "normalized_range": [
-                        71,
-                        74
+                        70,
+                        73
                       ],
                       "block_raw_range": [
-                        1,
-                        4
+                        0,
+                        3
                       ],
                       "raw_range": [
-                        71,
-                        74
+                        70,
+                        73
                       ],
-                      "text": "萸肉自",
+                      "text": "山萸肉",
                       "mapping_precision": "exact"
                     }
                   ]
                 }
               },
               "dose": {
-                "value": "待核",
-                "status": "待核",
+                "value": "自二錢半可以加至五七九錢",
+                "status": "已识别",
                 "source": {
                   "normalized_range": [
-                    74,
-                    77
+                    73,
+                    85
                   ],
-                  "text_norm": "二钱半",
-                  "text": "二錢半",
+                  "text_norm": "自二钱半可以加至五七九钱",
+                  "text": "自二錢半可以加至五七九錢",
                   "sources": [
                     {
                       "block_ref": "MANUAL-S39:M007",
@@ -1848,25 +1994,26 @@
                         740
                       ],
                       "normalized_range": [
-                        74,
-                        77
+                        73,
+                        85
                       ],
                       "block_raw_range": [
-                        4,
-                        7
+                        3,
+                        15
                       ],
                       "raw_range": [
-                        74,
-                        77
+                        73,
+                        85
                       ],
-                      "text": "二錢半",
+                      "text": "自二錢半可以加至五七九錢",
                       "mapping_precision": "aligned"
                     }
                   ]
                 },
                 "shared": false
               },
-              "herb_method": "药量上下文待核"
+              "processing": null,
+              "herb_method": "词典"
             }
           ]
         }
@@ -1893,7 +2040,12 @@
         "text_norm": "正白茯苓自一钱八分可以加至五七钱",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S40:M001"
+        "block_ref": "MANUAL-S40:M001",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S40",
@@ -1912,7 +2064,12 @@
         "text_norm": "牡丹皮自二钱可以加至四钱",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S40:M002"
+        "block_ref": "MANUAL-S40:M002",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S40",
@@ -1931,7 +2088,12 @@
         "text_norm": "泽泻一钱二分",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S40:M003"
+        "block_ref": "MANUAL-S40:M003",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S40",
@@ -1950,7 +2112,12 @@
         "text_norm": "不加引水煎温服",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S40:M004"
+        "block_ref": "MANUAL-S40:M004",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S40",
@@ -1969,7 +2136,12 @@
         "text_norm": "景岳張氏曰肾虚不能脏精",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S40:M005"
+        "block_ref": "MANUAL-S40:M005",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       }
     ],
     "segments": {
@@ -1981,11 +2153,11 @@
           "reason": "页首有配伍文字但没有本页起方",
           "passage": {
             "normalized_range": [
-              1,
+              0,
               34
             ],
-            "text_norm": "白茯苓自一钱八分可以加至五七钱牡丹皮自二钱可以加至四钱泽泻一钱二分",
-            "text": "白茯苓自一錢八分可以加至五七錢牡丹皮自二錢可以加至四錢澤瀉一錢二分",
+            "text_norm": "正白茯苓自一钱八分可以加至五七钱牡丹皮自二钱可以加至四钱泽泻一钱二分",
+            "text": "正白茯苓自一錢八分可以加至五七錢牡丹皮自二錢可以加至四錢澤瀉一錢二分",
             "sources": [
               {
                 "block_ref": "MANUAL-S40:M001",
@@ -1997,18 +2169,18 @@
                   735
                 ],
                 "normalized_range": [
-                  1,
+                  0,
                   16
                 ],
                 "block_raw_range": [
-                  1,
+                  0,
                   16
                 ],
                 "raw_range": [
-                  1,
+                  0,
                   16
                 ],
-                "text": "白茯苓自一錢八分可以加至五七錢",
+                "text": "正白茯苓自一錢八分可以加至五七錢",
                 "mapping_precision": "aligned"
               },
               {
@@ -2089,7 +2261,12 @@
         "text_norm": "理中汤",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S41:M001"
+        "block_ref": "MANUAL-S41:M001",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S41",
@@ -2108,7 +2285,12 @@
         "text_norm": "治中气不運腹中不实口失滋味",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S41:M002"
+        "block_ref": "MANUAL-S41:M002",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S41",
@@ -2127,7 +2309,12 @@
         "text_norm": "人参白术土炒干姜各二钱",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S41:M003"
+        "block_ref": "MANUAL-S41:M003",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S41",
@@ -2146,7 +2333,12 @@
         "text_norm": "炙草一钱半",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S41:M004"
+        "block_ref": "MANUAL-S41:M004",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S41",
@@ -2165,7 +2357,12 @@
         "text_norm": "水煎热服",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S41:M005"
+        "block_ref": "MANUAL-S41:M005",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S41",
@@ -2184,7 +2381,12 @@
         "text_norm": "附子理中汤",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S41:M006"
+        "block_ref": "MANUAL-S41:M006",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S41",
@@ -2203,7 +2405,12 @@
         "text_norm": "即前方加川附子制一钱半",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S41:M007"
+        "block_ref": "MANUAL-S41:M007",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S41",
@@ -2222,7 +2429,12 @@
         "text_norm": "生脉饮",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S41:M008"
+        "block_ref": "MANUAL-S41:M008",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S41",
@@ -2241,7 +2453,12 @@
         "text_norm": "治热伤元气气短倦怠口干出汗脉虚小无力者",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S41:M009"
+        "block_ref": "MANUAL-S41:M009",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       }
     ],
     "segments": {
@@ -2908,6 +3125,7 @@
                 },
                 "shared": true
               },
+              "processing": null,
               "herb_method": "词典"
             },
             {
@@ -2987,6 +3205,43 @@
                   ]
                 },
                 "shared": true
+              },
+              "processing": {
+                "value": "土炒",
+                "source": {
+                  "normalized_range": [
+                    20,
+                    22
+                  ],
+                  "text_norm": "土炒",
+                  "text": "土炒",
+                  "sources": [
+                    {
+                      "block_ref": "MANUAL-S41:M003",
+                      "line_id": "M003",
+                      "bbox": [
+                        695,
+                        220,
+                        745,
+                        735
+                      ],
+                      "normalized_range": [
+                        20,
+                        22
+                      ],
+                      "block_raw_range": [
+                        4,
+                        6
+                      ],
+                      "raw_range": [
+                        20,
+                        22
+                      ],
+                      "text": "土炒",
+                      "mapping_precision": "exact"
+                    }
+                  ]
+                }
               },
               "herb_method": "词典"
             },
@@ -3068,12 +3323,13 @@
                 },
                 "shared": true
               },
+              "processing": null,
               "herb_method": "词典"
             },
             {
               "herb": {
-                "value": "待核",
-                "status": "待核",
+                "value": "炙草",
+                "status": "已识别",
                 "source": {
                   "normalized_range": [
                     27,
@@ -3148,7 +3404,8 @@
                 },
                 "shared": false
               },
-              "herb_method": "药量上下文待核"
+              "processing": null,
+              "herb_method": "词典"
             }
           ]
         }
@@ -3175,7 +3432,12 @@
         "text_norm": "桂枝汤",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S50:M001"
+        "block_ref": "MANUAL-S50:M001",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S50",
@@ -3194,7 +3456,12 @@
         "text_norm": "桂枝芍药生姜各三钱",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S50:M002"
+        "block_ref": "MANUAL-S50:M002",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S50",
@@ -3213,7 +3480,12 @@
         "text_norm": "甘草二钱大枣二枚",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S50:M003"
+        "block_ref": "MANUAL-S50:M003",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S50",
@@ -3232,7 +3504,12 @@
         "text_norm": "右五味水煎温服",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S50:M004"
+        "block_ref": "MANUAL-S50:M004",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S50",
@@ -3251,7 +3528,12 @@
         "text_norm": "九味羌活汤",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S50:M005"
+        "block_ref": "MANUAL-S50:M005",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S50",
@@ -3270,7 +3552,12 @@
         "text_norm": "羌活三钱防风黄芩各一钱半",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S50:M006"
+        "block_ref": "MANUAL-S50:M006",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S50",
@@ -3289,7 +3576,12 @@
         "text_norm": "白芷川芎各一钱苍术",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S50:M007"
+        "block_ref": "MANUAL-S50:M007",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S50",
@@ -3308,7 +3600,12 @@
         "text_norm": "生地各一钱半细辛甘草各五分",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S50:M008"
+        "block_ref": "MANUAL-S50:M008",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S50",
@@ -3327,7 +3624,12 @@
         "text_norm": "引加生姜二钱蔥白二寸水煎热服",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S50:M009"
+        "block_ref": "MANUAL-S50:M009",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S50",
@@ -3346,7 +3648,12 @@
         "text_norm": "衝和化滯汤",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S50:M010"
+        "block_ref": "MANUAL-S50:M010",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S50",
@@ -3365,7 +3672,12 @@
         "text_norm": "治感寒伤食者效",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S50:M011"
+        "block_ref": "MANUAL-S50:M011",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       },
       {
         "page_id": "MANUAL-S50",
@@ -3384,7 +3696,12 @@
         "text_norm": "即九味羌活汤加神麴麦芽山查各二钱",
         "kind": "paragraph",
         "conf": 1.0,
-        "block_ref": "MANUAL-S50:M012"
+        "block_ref": "MANUAL-S50:M012",
+        "evidence_role": "",
+        "evidence_status": "",
+        "parent_block_ref": "",
+        "evidence_engine": "",
+        "segments": []
       }
     ],
     "segments": {
@@ -4290,6 +4607,7 @@
                 },
                 "shared": true
               },
+              "processing": null,
               "herb_method": "词典"
             },
             {
@@ -4370,6 +4688,7 @@
                 },
                 "shared": true
               },
+              "processing": null,
               "herb_method": "原书写法"
             },
             {
@@ -4450,6 +4769,7 @@
                 },
                 "shared": true
               },
+              "processing": null,
               "herb_method": "词典"
             },
             {
@@ -4530,6 +4850,7 @@
                 },
                 "shared": false
               },
+              "processing": null,
               "herb_method": "词典"
             },
             {
@@ -4610,6 +4931,7 @@
                 },
                 "shared": false
               },
+              "processing": null,
               "herb_method": "词典"
             }
           ]
@@ -4991,6 +5313,7 @@
                 },
                 "shared": false
               },
+              "processing": null,
               "herb_method": "词典"
             },
             {
@@ -5071,6 +5394,7 @@
                 },
                 "shared": true
               },
+              "processing": null,
               "herb_method": "词典"
             },
             {
@@ -5151,6 +5475,7 @@
                 },
                 "shared": true
               },
+              "processing": null,
               "herb_method": "词典"
             },
             {
@@ -5231,6 +5556,7 @@
                 },
                 "shared": true
               },
+              "processing": null,
               "herb_method": "词典"
             },
             {
@@ -5311,6 +5637,7 @@
                 },
                 "shared": true
               },
+              "processing": null,
               "herb_method": "词典"
             },
             {
@@ -5391,6 +5718,7 @@
                 },
                 "shared": true
               },
+              "processing": null,
               "herb_method": "词典"
             },
             {
@@ -5471,6 +5799,7 @@
                 },
                 "shared": true
               },
+              "processing": null,
               "herb_method": "词典"
             },
             {
@@ -5551,6 +5880,7 @@
                 },
                 "shared": true
               },
+              "processing": null,
               "herb_method": "词典"
             },
             {
@@ -5631,6 +5961,7 @@
                 },
                 "shared": true
               },
+              "processing": null,
               "herb_method": "词典"
             }
           ]

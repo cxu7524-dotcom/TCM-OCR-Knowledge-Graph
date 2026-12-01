@@ -34,6 +34,9 @@ app/main.py —— FastAPI 入口与路由（四步演示台的服务端）
 from __future__ import annotations
 
 import argparse
+import copy
+import os
+import re
 import io
 import json
 import json
@@ -56,9 +59,10 @@ if str(_ROOT) not in sys.path:
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile  # noqa: E402
 from fastapi import Response                                                # noqa: E402
-from fastapi.responses import FileResponse, JSONResponse                  # noqa: E402
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse                  # noqa: E402
 from fastapi.staticfiles import StaticFiles                              # noqa: E402
 from fastapi.exceptions import RequestValidationError                        # noqa: E402
+from starlette.concurrency import run_in_threadpool                         # noqa: E402
 from starlette.exceptions import HTTPException as StarletteHTTPException     # noqa: E402
 
 from app.config import CONFIG                                            # noqa: E402
@@ -73,6 +77,8 @@ from extract.formula_rows import extract_formula_rows
 from extract.formula_tables import text_formula_tables
 from extract.llm_extraction import extract_candidates, PROMPT_VERSION, PROTOCOL_VERSION
 from extract.llm_validate import validate_candidates
+from extract.llm_review import review_candidates, REVIEW_PROMPT_VERSION, REVIEW_PROTOCOL_VERSION
+from extract.llm_review_merge import merge_review_result
 from extract.schema import dictionary_stats, warn_if_degraded              # noqa: E402
 from graph.build import build_graph, build_triples                         # noqa: E402
 from graph.export import (                                                 # noqa: E402
@@ -163,9 +169,10 @@ def _ingest(ocr: OCRResult) -> Dict[str, Any]:
     # 同一 OCRResult 重复入库时，从原始块重新生成本轮证据，防止证据重复进抽取流。
     ocr.blocks = [b for b in ocr.blocks if b.kind != 'small_column_evidence']
     selected = CONFIG.llm.extract_backend.lower()
-    if selected not in {"auto", "rules", "cloud"}:
+    if selected not in {"auto", "rules", "cloud", "hybrid"}:
         raise HTTPException(status_code=503, detail="抽取配置无效，请检查 TCM_EXTRACT_BACKEND。")
-    cloud = selected == "cloud" or (selected == "auto" and CONFIG.llm.backend.lower() == "cloud")
+    hybrid = selected == "hybrid" or (selected == "auto" and CONFIG.llm.review_enabled and CONFIG.llm.enabled)
+    cloud = selected == "cloud" or (selected == "auto" and not hybrid and CONFIG.llm.backend.lower() == "cloud")
     if cloud:
         if CONFIG.llm.backend.lower() != "cloud" or not CONFIG.llm.enabled:
             raise HTTPException(status_code=503, detail="云端抽取配置不完整，请检查服务端配置。")
@@ -188,6 +195,47 @@ def _ingest(ocr: OCRResult) -> Dict[str, Any]:
         triples = build_triples(entities, ocr.blocks, candidates)
         extraction = {"mode": "rules", "model": "", "prompt_version": "", "protocol_version": "",
                       "status": "success_with_relations" if triples else "success_no_relations"}
+        if hybrid:
+            # Preserve a separate seed even if a review implementation unexpectedly mutates its inputs.
+            seed = copy.deepcopy((entities, triples, unresolved))
+            stats = dict(rule_entities_in=len(entities), rule_triples_in=len(triples), entities_rejected=0,
+                         relations_rejected=0, entities_added=0, relations_added=0, rejected_additions=0,
+                         invalid_rejections=0, unresolved_count=len(unresolved))
+            call = {"error": "configuration"}
+            t_review = time.perf_counter()
+            try:
+                if CONFIG.llm.enabled:
+                    call = review_candidates(ocr.blocks, entities, triples, unresolved)
+                t_merge = time.perf_counter()
+                merged = merge_review_result(ocr.blocks, *copy.deepcopy(seed), call, is_demo=ocr.is_demo)
+                entities, triples, unresolved = merged.entities, merged.triples, merged.unresolved
+                status, error, stats = merged.status, merged.error, merged.stats
+                logger.info(
+                    "hybrid review page=%s status=%s error=%s review_ms=%d merge_ms=%d added=(%d,%d) rejected=(%d,%d) rejected_add=%d",
+                    ocr.page_id, status, error or "-", int((t_merge - t_review) * 1000),
+                    int((time.perf_counter() - t_merge) * 1000),
+                    stats.get("entities_added", 0), stats.get("relations_added", 0),
+                    stats.get("entities_rejected", 0), stats.get("relations_rejected", 0),
+                    stats.get("rejected_additions", 0),
+                )
+            except Exception:
+                entities, triples, unresolved = seed
+                status, error = "fallback", "review_failed"
+            # Model names and errors are allowlisted; provider payloads never enter metadata.
+            model = call.get("model") if isinstance(call, dict) else None
+            model = model or CONFIG.llm.model
+            secret = os.environ.get("TCM_LLM_API_KEY", "")
+            if not isinstance(model, str) or not re.fullmatch(r"[\w.\-/:]{1,256}", model) or (secret and secret in model):
+                model = ""
+            safe_errors = {"configuration", "authentication", "model_unavailable", "rate_limit", "server_error",
+                           "http_error", "timeout", "connection_error", "invalid_response", "truncated", "invalid_input",
+                           "client_error", "invalid_protocol", "invalid_output", "invalid_mapping", "invalid_rule_results",
+                           "validation_gate_failed", "invalid_merged_results", "review_failed"}
+            extraction = {"mode": "hybrid_fallback" if status == "fallback" else "hybrid", "model": model,
+                          "prompt_version": REVIEW_PROMPT_VERSION, "protocol_version": REVIEW_PROTOCOL_VERSION,
+                          "status": status, "review_stats": stats}
+            if status == "fallback":
+                extraction["llm_error"] = error if isinstance(error, str) and error in safe_errors else "review_failed"
     graph = build_graph(triples, entities)
     # 未确认归属随页入库：这些行「找不到可确认主体」，不产出关系，
     # 但记录要能事后核查（page_id / line_id / 关系 / 客体 / 原因 / bbox）。
@@ -341,8 +389,8 @@ def index_page():
 
 @app.get("/home", include_in_schema=False)
 def home_page():
-    """简洁主页：古籍页上传 + AI 大模型对话。"""
-    return FileResponse(CONFIG.paths.web_dir / "home.html", media_type="text/html; charset=utf-8")
+    """兼容原有智能问答入口。"""
+    return RedirectResponse("/?view=smartqa")
 
 
 @app.get("/lounge", include_in_schema=False)
@@ -656,8 +704,8 @@ async def upload_page(
     use_demo = demo.strip().lower() in {"1", "true", "yes", "on"} or file is None
     if use_demo:
         # 示例路径允许 demo_fallback：它就是示例数据本身
-        ocr = run_demo(page_id or "DEMO-001")
-        return JSONResponse(_ingest(ocr))
+        ocr = await run_in_threadpool(run_demo, page_id or "DEMO-001")
+        return JSONResponse(await run_in_threadpool(_ingest, ocr))
 
     suffix = Path(file.filename or "page.png").suffix.lower() or ".png"
     if suffix not in ALLOWED_SUFFIXES:
@@ -701,7 +749,7 @@ async def upload_page(
                 break
             except FileExistsError:
                 continue
-        ocr = run_ocr(str(dest), pid)
+        ocr = await run_in_threadpool(run_ocr, str(dest), pid)
     except HTTPException:
         if dest is not None:
             dest.unlink(missing_ok=True)
@@ -725,7 +773,7 @@ async def upload_page(
     ocr.notes.append(f"已接收上传图像：{file.filename}（{len(raw) / 1024:.0f} KB）；"
                      f"识别模型 {rec_model_name()}，耗时见日志")
     try:
-        return JSONResponse(_ingest(ocr))
+        return JSONResponse(await run_in_threadpool(_ingest, ocr))
     except HTTPException:
         dest.unlink(missing_ok=True)
         raise

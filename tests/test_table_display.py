@@ -214,5 +214,27 @@ class TestSchemaBackwardCompatibility(unittest.TestCase):
         self.assertEqual(TableStruct.from_dict(t.to_dict()).cell_refs, [["P:R001"]])
 
 
+class TestTextFormulaSegmentDetails(unittest.TestCase):
+    def test_three_columns_and_processing_details(self):
+        from extract.formula_tables import text_formula_tables
+        from tests.test_formula_rows import segmented_case
+        bs, extraction = segmented_case([
+            ('large', '麥冬', .92, None), ('dual_right', '各一', .91, 1),
+            ('dual_left', '去心', .93, 1), ('large', '錢半', .94, None)])
+        tables, suppressed = text_formula_tables(extraction, [], bs, False)
+        self.assertEqual(suppressed, 0)
+        table = tables[0]
+        self.assertEqual(table['rows'][0], ['方名', '藥名', '劑量'])
+        self.assertTrue(all(len(row) == 3 for row in table['rows']))
+        self.assertTrue(all(len(row) == 3 for row in table['field_details']))
+        dose = table['field_details'][1][2]
+        self.assertEqual(dose['segment_bbox'], [10, 20, 38, 40])
+        self.assertEqual(dose['processing']['value'], '去心')
+        self.assertEqual(dose['processing']['source']['sources'][0]['segment_bbox'], [20, 20, 28, 40])
+        self.assertIsNone(table['row_processing'][0])
+        self.assertEqual(table['row_processing'][1], dose['processing'])
+        self.assertEqual([s['segment_type'] for s in dose['source']['sources']], ['dual_right', 'large'])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

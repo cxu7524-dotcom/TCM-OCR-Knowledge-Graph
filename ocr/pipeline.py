@@ -289,6 +289,30 @@ def run_ocr(image_path: str = "", page_id: Optional[str] = None,
                     notes.append(f"双行夹注回插：{len(traces)} 块，{sum(len(t['groups']) for t in traces)} 组")
             except Exception as exc:
                 notes.append(f"双行夹注回插：异常已隔离（{type(exc).__name__}）")
+        deshowthrough_line_ids = set()
+        if CONFIG.ocr.deshowthrough and not rec.is_demo and image_path:
+            try:
+                from copy import deepcopy
+                from .vertical import imread_unicode
+                from .deshowthrough import apply_deshowthrough
+                image = imread_unicode(image_path)
+                if image is None:
+                    raise ValueError("图像不可读")
+                candidate, traces = apply_deshowthrough(image, deepcopy(blocks))
+                line_ids = {t["line_id"] for t in traces if t.get("line_id")}
+                changed = [i for i, (old, new) in enumerate(zip(blocks, candidate))
+                           if old.text != new.text]
+                updated = [candidate[i] for i in changed]
+                if updated and CONFIG.ocr.correct_enabled:
+                    updated, _ = correct.correct_blocks(updated)
+                if updated and CONFIG.ocr.normalize_enabled:
+                    updated = normalize.normalize_blocks(updated)
+                for i, block in zip(changed, updated):
+                    blocks[i] = block
+                deshowthrough_line_ids = line_ids
+                notes.append(f"透墨软抑制：{len(traces)} 块")
+            except Exception as exc:
+                notes.append(f"透墨软抑制：异常已隔离（{type(exc).__name__}）")
         if CONFIG.ocr.col_seg_jiazhu and not rec.is_demo and image_path:
             try:
                 from copy import deepcopy
@@ -297,9 +321,11 @@ def run_ocr(image_path: str = "", page_id: Optional[str] = None,
                 image = imread_unicode(image_path)
                 if image is None:
                     raise ValueError("图像不可读")
+                extra = (dict(deshowthrough=True, deshowthrough_line_ids=deshowthrough_line_ids)
+                         if CONFIG.ocr.deshowthrough else {})
                 candidate, traces = apply_column_seg_jiazhu(
                     image, deepcopy(blocks), scale=CONFIG.ocr.col_seg_jiazhu_scale,
-                    thin_mode=CONFIG.ocr.col_seg_jiazhu_thin)
+                    thin_mode=CONFIG.ocr.col_seg_jiazhu_thin, **extra)
                 changed = [i for i, (old, new) in enumerate(zip(blocks, candidate))
                            if old.text != new.text or old.segments != new.segments]
                 updated = [candidate[i] for i in changed]

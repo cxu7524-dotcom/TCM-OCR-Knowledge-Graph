@@ -28,19 +28,21 @@ class OcrConfigDefaultsTests(unittest.TestCase):
 
     def test_flag_defaults_and_rerank_opt_out(self):
         env = os.environ.copy()
-        for key in ("CTC_RERANK", "FRAME_ISOLATE", "REMOVE_GRID", "STRIP_KUNTEN", "MERGE_JIAZHU", "COL_SEG_JIAZHU"):
+        for key in ("CTC_RERANK", "FRAME_ISOLATE", "REMOVE_GRID", "STRIP_KUNTEN", "MERGE_JIAZHU", "COL_SEG_JIAZHU", "DESHOWTHROUGH"):
             env.pop("TCM_OCR_" + key, None)
         code = (
             "from app.config import CONFIG; "
             "o = CONFIG.ocr; "
             "print(int(o.ctc_rerank), int(o.frame_isolate), int(o.remove_grid), "
             "int(o.strip_kunten), int(o.merge_jiazhu), int(o.col_seg_jiazhu), "
-            "int(CONFIG.summary()['ocr_col_seg_jiazhu']))"
+            "int(CONFIG.summary()['ocr_col_seg_jiazhu']), int(o.deshowthrough), "
+            "int(CONFIG.summary()['ocr_deshowthrough']))"
         )
-        self.assertEqual(subprocess.check_output([sys.executable, "-c", code], env=env, text=True).strip(), "1 0 0 0 0 1 1")
+        self.assertEqual(subprocess.check_output([sys.executable, "-c", code], env=env, text=True).strip(), "1 0 0 0 0 1 1 1 1")
         env["TCM_OCR_CTC_RERANK"] = "0"
         env["TCM_OCR_COL_SEG_JIAZHU"] = "0"
-        self.assertEqual(subprocess.check_output([sys.executable, "-c", code], env=env, text=True).strip(), "0 0 0 0 0 0 0")
+        env["TCM_OCR_DESHOWTHROUGH"] = "0"
+        self.assertEqual(subprocess.check_output([sys.executable, "-c", code], env=env, text=True).strip(), "0 0 0 0 0 0 0 0 0")
 
 
 class RecognizeKeysTests(unittest.TestCase):

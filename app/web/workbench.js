@@ -1,0 +1,776 @@
+"use strict";
+
+const _AUDIT_REVIEW_LOG_REASONS = new Set([
+  "llm_rejected_rule_item",
+  "unknown_endpoint_or_anchor",
+  "relation_object_evidence_mismatch",
+  "entity_only_in_failed_relation",
+  "entity_name_not_in_evidence",
+  "ambiguous_entity_name",
+  "subject_anchor_mismatch",
+  "composition_anchor_mismatch",
+  "dose_anchor_mismatch",
+  "invalid_relation_direction",
+  "invalid_entry_anchor",
+  "relation_entry_scope_mismatch",
+  "rejected_rule_occurrence",
+  "unknown_candidate_subject",
+  "quote_not_found",
+  "invalid_quote_position",
+  "ambiguous_quote",
+  "outside_target",
+  "relation_rejected",
+  "subject_not_in_evidence",
+  "missing_evidence",
+  "invalid_evidence",
+]);
+
+const _AUDIT_REASON_ZH = {
+  llm_rejected_rule_item: "大模型复核剔除规则误识",
+  llm_uncertain_rule_item: "大模型复核存疑（待人工核查）",
+  unknown_endpoint_or_anchor: "候选关系的实体或条目锚点未定位",
+  relation_object_evidence_mismatch: "候选关系证据未覆盖客体原文位置",
+  entity_only_in_failed_relation: "候选实体仅出现在未通过校验的关系中",
+  entity_name_not_in_evidence: "候选实体名未在引用原文中定位",
+  ambiguous_entity_name: "候选实体名在引用原文中多次出现且未指定位置",
+  subject_anchor_mismatch: "关系主体与条目锚点不一致",
+  composition_anchor_mismatch: "组成关系主体与方剂锚点不一致",
+  dose_anchor_mismatch: "剂量关系主体与药材锚点不一致",
+  relation_entry_scope_mismatch: "关系证据与条目锚点分属不同条目范围",
+  rejected_rule_occurrence: "与已剔除的规则误识重复",
+  unknown_candidate_subject: "候选主体 ID 未定位",
+  outside_target: "证据超出目标块范围",
+  continuation_entry_conflict: "页首续文与后续新方范围冲突",
+  condition_missing: "条件加味缺少完整限定条件",
+  addition_role_uncertain: "「加」字作用角色待核",
+  negated_addition: "原文为否定/禁加，不能转为肯定配伍",
+  composition_after_preparation_uncertain: "位于制法之后，缺少独立配伍证据",
+  uncertain_ocr_herb: "药名 OCR 识读存疑",
+};
+
+function fieldSources(page, table, r, c) {
+  const detail = table.field_details?.[r]?.[c];
+  const scope = table.cell_ref_scopes?.[r]?.[c] || "无";
+  const evidence = detail?.source || detail?.evidence_context;
+  const expectedRefs = table.cell_refs_multi?.[r]?.[c] || [];
+  if (!evidence || !Array.isArray(evidence.sources) || !expectedRefs.length) return { indices: [], scope };
+  const indices = [];
+  for (const src of evidence.sources) {
+    const ref = String(src.block_ref || "");
+    if (!ref || !expectedRefs.includes(ref)) return { indices: [], scope };
+    const idx = page.blocks.findIndex(b => b.block_ref === ref && b.page_id === page.id);
+    const b = page.blocks[idx], range = src.block_raw_range;
+    if (!b || blockIndexOfRef(page, ref) !== idx || !Array.isArray(range) || range.length !== 2 ||
+        !Number.isInteger(range[0]) || !Number.isInteger(range[1]) || range[0] < 0 ||
+        range[1] < range[0] || range[1] > Array.from(String(b.text || "")).length ||
+        Array.from(String(b.text || "")).slice(range[0], range[1]).join("") !== String(src.text || "")) return { indices: [], scope };
+    indices.push(idx);
+  }
+  if (new Set(evidence.sources.map(s => s.block_ref)).size !== new Set(expectedRefs).size) return { indices: [], scope };
+  return { indices: [...new Set(indices)], scope };
+}
+
+const $ = id => document.getElementById(id);
+const esc = value => String(value ?? "").replace(/[&<>"']/g, c =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const VIEW_IDS = { recognize: "viewRecognize", smartqa: "viewSmartQA", graph: "viewGraph", chat: "viewChat" };
+const VIEW_NAMES = { recognize: "古籍识别", smartqa: "智能问答", graph: "知识图谱", chat: "聊天室" };
+const EMPTY_PAGE = { id: "", blocks: [], tables: [], entities: [], triples: [], unresolved: [] };
+const S = {
+  view: "recognize", page: EMPTY_PAGE, pages: [], pageId: "", cachedPages: new Map(),
+  selection: 0, pageStatus: "", structTab: "text", entFilter: "", selectedLines: [],
+  zoom: 100, qaOpen: true, returnOrigin: null, showBoxes: true, showTags: true,
+  kgScope: "cur", kgNodes: [], kgLinks: [], kgSelected: null, kgTransform: { x: 0, y: 0, k: 1 }
+};
+const UPLOAD_HINT = "拖拽或点击上传（PNG / JPG / BMP / WebP / TIFF）";
+
+async function api(path, options) {
+  const response = await fetch(path, { cache: "no-store", ...options });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = data?.detail || data?.error?.message || data?.message;
+    throw new Error(typeof detail === "string" ? detail : "请求失败（HTTP " + response.status + "）");
+  }
+  if (!data) throw new Error("服务返回了无法读取的数据");
+  return data;
+}
+const post = (path, body) => api(path, {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+});
+const query = (path, params) => path + "?" + new URLSearchParams(params);
+const ocrPath = id => "/api/pages/" + encodeURIComponent(id) + "/ocr";
+const curPage = () => S.page;
+
+let toastTimer;
+function toast(message) {
+  const el = $("toast");
+  el.textContent = message;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 3500);
+}
+
+function switchView(view, updateUrl = true) {
+  S.view = view;
+  document.querySelectorAll(".nav-btn").forEach(btn => {
+    const active = btn.dataset.view === view;
+    btn.classList.toggle("active", active);
+    if (active) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
+  });
+  document.querySelectorAll(".view-page").forEach(pane => {
+    pane.classList.toggle("active", pane.id === VIEW_IDS[view]);
+  });
+  $("btnToggleQA").hidden = view !== "recognize";
+  closeLibrary();
+  if (view === "graph") requestAnimationFrame(() => { if (S.view === "graph") loadGraph(); });
+  if (view === "smartqa") renderSmartQA();
+  if (view === "chat") refreshChat();
+  if (updateUrl) syncAddress();
+}
+
+function syncAddress() {
+  const url = new URL(location.href);
+  if (S.pageId) url.searchParams.set("page", S.pageId);
+  else url.searchParams.delete("page");
+  if (S.view === "recognize") url.searchParams.delete("view");
+  else url.searchParams.set("view", S.view);
+  if (S.view === "chat" && CR.room) url.searchParams.set("room", CR.room);
+  else url.searchParams.delete("room");
+  url.searchParams.delete("step");
+  history.replaceState(null, "", url);
+}
+
+function closeLibrary() {
+  $("libPop").classList.remove("open");
+  $("btnLib").setAttribute("aria-expanded", "false");
+}
+$("btnLib").onclick = () => {
+  const open = $("libPop").classList.toggle("open");
+  $("btnLib").setAttribute("aria-expanded", String(open));
+  if (open) $("librarySearch").focus();
+};
+document.addEventListener("click", e => {
+  if (!$("libWrap").contains(e.target)) closeLibrary();
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && $("libPop").classList.contains("open")) {
+    closeLibrary();
+    $("btnLib").focus();
+  }
+});
+document.querySelectorAll(".nav-btn").forEach(btn => {
+  btn.onclick = () => switchView(btn.dataset.view);
+});
+
+function imageUrlOf(page) {
+  const filename = String(page.image_path || "").split(/[\\/]/).pop();
+  return /^P\d{14}-[0-9a-f]{6}\.(png|jpe?g|bmp|webp|tiff?)$/i.test(filename)
+    ? "/uploads/" + encodeURIComponent(filename) : "";
+}
+const displayName = page => page.is_demo ? page.page_id + " · 示例" : page.page_id;
+
+function renderLibrary() {
+  $("curPageShort").textContent = S.pageId || "未选页";
+  $("libraryCount").textContent = "共 " + S.pages.length + " 页";
+  const search = $("librarySearch").value.trim().toLowerCase();
+  const matches = S.pages.filter(p => [p.page_id, p.image_path, displayName(p)]
+    .some(value => String(value || "").toLowerCase().includes(search)));
+  $("libList").innerHTML = matches.map(p => '<button type="button" class="lib-item ' +
+    (p.page_id === S.pageId ? "cur" : "") + '" data-page="' + esc(p.page_id) + '">' +
+    '<span class="lib-item-top">' + esc(displayName(p)) + '</span><span class="lib-item-desc">' +
+    esc(p.engine || "") + "</span></button>").join("") ||
+    '<p class="local-note">' + (search ? "没有匹配的古籍页" : "古籍库暂无入库页面") + "</p>";
+
+  $("scanFilmstrip").innerHTML = S.pages.slice(0, 8).map(p => {
+    const url = imageUrlOf(p);
+    const thumbnail = url && !/\.tiff?$/i.test(url)
+      ? '<img alt="" loading="lazy" src="' + esc(url) + '">' : "";
+    return '<button type="button" class="thumb-card ' + (p.page_id === S.pageId ? "cur" : "") +
+      '" data-page="' + esc(p.page_id) + '">' + thumbnail + '<span class="thumb-meta"><b>' +
+      esc(p.page_id) + "</b><span>" + esc(p.is_demo ? "项目示例" : p.engine || "入库页") +
+      "</span></span></button>";
+  }).join("") || '<p class="local-note">上传扫描页或加载项目示例。</p>';
+}
+$("librarySearch").oninput = renderLibrary;
+
+function choosePage(event) {
+  const button = event.target.closest("[data-page]");
+  if (!button) return;
+  closeLibrary();
+  S.returnOrigin = null;
+  switchView("recognize");
+  selectPage(button.dataset.page);
+}
+$("libList").onclick = choosePage;
+$("scanFilmstrip").onclick = choosePage;
+
+async function loadCatalog() {
+  const data = await api("/api/pages");
+  S.pages = data.pages || [];
+  renderLibrary();
+  return data.current_page_id;
+}
+
+function validBox(bbox) {
+  return Array.isArray(bbox) && bbox.length === 4 && bbox.every(Number.isFinite)
+    && bbox[2] > bbox[0] && bbox[3] > bbox[1];
+}
+
+function normalizePage(id, result) {
+  const page = result.page || {};
+  return {
+    ...page, id, result,
+    width: page.width > 0 ? page.width : 720,
+    height: page.height > 0 ? page.height : 1000,
+    imageUrl: imageUrlOf(page), is_demo: Boolean(result.is_demo),
+    blocks: (result.blocks || page.blocks || []).map((b, i) => ({
+      ...b, line_id: String(b.line_id || ""), text: String(b.text || ""),
+      text_norm: String(b.text_norm || ""), reading_order: b.reading_order ?? i + 1
+    })),
+    tables: result.tables || page.tables || [],
+    entities: result.entities || [], triples: result.triples || [],
+    unresolved: result.unresolved || page.unresolved || []
+  };
+}
+
+async function readPage(id) {
+  if (!S.cachedPages.has(id)) {
+    const pending = api(ocrPath(id)).then(result => normalizePage(id, result));
+    S.cachedPages.set(id, pending);
+    pending.catch(() => {
+      if (S.cachedPages.get(id) === pending) S.cachedPages.delete(id);
+    });
+  }
+  return S.cachedPages.get(id);
+}
+
+async function selectPage(id, { lineIds = [], source = null } = {}) {
+  const ticket = ++S.selection;
+  S.pageId = id;
+  S.page = EMPTY_PAGE;
+  S.selectedLines = [];
+  S.pageStatus = id ? "正在读取识别结果…" : "请上传扫描页或加载项目示例。";
+  $("lineSearch").value = "";
+  renderPage();
+  syncAddress();
+  if (!id) return false;
+  try {
+    const page = await readPage(id);
+    if (ticket !== S.selection) return false;
+    S.page = page;
+    S.pageStatus = "";
+    renderPage();
+    highlightLines(source ? sourceLines(page, source) : lineIds);
+    if (S.view === "smartqa") renderSmartQA();
+    return true;
+  } catch (error) {
+    if (ticket !== S.selection) return false;
+    S.pageStatus = "页面读取失败：" + error.message;
+    renderPage();
+    toast(S.pageStatus);
+    return false;
+  }
+}
+
+function renderPage() {
+  const p = curPage();
+  $("scanTitle").textContent = S.pageId ? displayName(p.id ? p : { page_id: S.pageId }) : "古籍扫描原图";
+  $("pageStatLine").textContent = p.id
+    ? p.blocks.length + " 行 · " + p.tables.length + " 张表 · " + p.triples.length + " 条关系" : "";
+  $("cntText").textContent = p.blocks.length;
+  $("cntTable").textContent = p.tables.length;
+  $("cntEntity").textContent = p.triples.length + " / " + p.entities.length;
+  const pendingCount = p.unresolved.filter(u => !_AUDIT_REVIEW_LOG_REASONS.has(u.reason)).length;
+  $("cntAudit").textContent = pendingCount;
+  $("tabBtnAudit").classList.toggle("warn-tab", pendingCount > 0);
+  $("btnStructureExport").disabled = !p.id;
+  $("btnTableExport").disabled = !p.tables.length;
+  $("btnRemovePage").hidden = !p.id;
+  $("footQuote").textContent = p.id
+    ? (p.result.badge || "点击文字框或结果条目核对出处") : S.pageStatus;
+  $("footMeta").textContent = "—";
+  $("footConfBadge").textContent = "置信度 —";
+  renderLibrary();
+  renderScan();
+  renderTextTab();
+  renderTableTab();
+  renderEntityTab();
+  renderAuditTab();
+  updateJumpBanner();
+}
+
+function applyZoom() {
+  const p = curPage();
+  const viewport = $("scanViewport");
+  const width = p.width || 720;
+  const height = p.height || 1000;
+  const fit = Math.min(Math.max(100, viewport.clientWidth - 20),
+    Math.max(100, viewport.clientHeight - 20) * width / height);
+  $("scanStage").style.width = Math.round(fit * S.zoom / 100) + "px";
+  $("scanStage").style.aspectRatio = width + " / " + height;
+  $("zoomLabel").textContent = S.zoom === 100 ? "适应 100%" : S.zoom + "%";
+}
+if (window.ResizeObserver) new ResizeObserver(applyZoom).observe($("scanViewport"));
+
+function renderScan() {
+  const p = curPage();
+  const stage = $("scanStage"), img = $("scanImg"), fallback = $("scanFallback");
+  applyZoom();
+  $("scanDownload").hidden = !p.imageUrl;
+  if (p.imageUrl) $("scanDownload").href = p.imageUrl;
+  else $("scanDownload").removeAttribute("href");
+  const unavailable = !p.imageUrl || /\.tiff?$/i.test(p.imageUrl);
+  stage.classList.toggle("no-img", unavailable);
+  fallback.textContent = p.id ? "" : S.pageStatus;
+  $("scanImageNote").textContent = unavailable && p.id ? (p.is_demo ? "项目示例，当前仅显示文字框。"
+    : /\.tiff?$/i.test(p.imageUrl) ? "此图为 TIFF，可下载原图核对。" : "此页没有可预览的扫描图。") : "";
+  img.onload = () => {
+    stage.classList.remove("no-img");
+    $("scanImageNote").textContent = "";
+  };
+  img.onerror = () => {
+    if (img.getAttribute("src")) {
+      stage.classList.add("no-img");
+      $("scanImageNote").textContent = "扫描图加载失败，仍可查看识别结果和文字框。";
+    }
+  };
+  if (unavailable) img.removeAttribute("src");
+  else img.src = p.imageUrl;
+  $("bboxLayer").innerHTML = p.blocks.filter(b => validBox(b.bbox)).map(b => {
+    const [x1, y1, x2, y2] = b.bbox;
+    const style = "left:" + x1 / p.width * 100 + "%;top:" + y1 / p.height * 100 +
+      "%;width:" + (x2 - x1) / p.width * 100 + "%;height:" + (y2 - y1) / p.height * 100 + "%";
+    return '<button type="button" class="bbox" data-line="' + esc(b.line_id) + '" style="' + style +
+      '" title="' + esc(b.text) + '"><span class="btag">' + esc(b.line_id) +
+      '</span><span class="vtxt">' + esc(b.text) + "</span></button>";
+  }).join("");
+}
+$("bboxLayer").onclick = e => {
+  const line = e.target.closest("[data-line]")?.dataset.line;
+  if (line) highlightLines([line], { scan: false });
+};
+
+for (const [button, key, css] of [
+  ["btnToggleBoxes", "showBoxes", "hide-boxes"], ["btnToggleTags", "showTags", "hide-tags"]
+]) {
+  $(button).onclick = () => {
+    S[key] = !S[key];
+    $(button).classList.toggle("active", S[key]);
+    $(button).setAttribute("aria-pressed", String(S[key]));
+    $("scanStage").classList.toggle(css, !S[key]);
+  };
+}
+$("btnZoomIn").onclick = () => { S.zoom = Math.min(220, S.zoom + 20); applyZoom(); };
+$("btnZoomOut").onclick = () => { S.zoom = Math.max(60, S.zoom - 20); applyZoom(); };
+$("btnZoomFit").onclick = () => { S.zoom = 100; applyZoom(); };
+
+function highlightLines(ids, { scan = true } = {}) {
+  S.selectedLines = [...new Set(ids.filter(Boolean))];
+  const selected = new Set(S.selectedLines);
+  let firstBox, firstRow;
+  document.querySelectorAll("#bboxLayer [data-line], #lineList [data-line]").forEach(el => {
+    const active = selected.has(el.dataset.line);
+    el.classList.toggle("sel", active);
+    if (active && el.classList.contains("bbox")) firstBox ||= el;
+    if (active && el.classList.contains("line-row")) firstRow ||= el;
+  });
+  const matching = curPage().blocks.filter(b => selected.has(b.line_id));
+  const first = matching[0];
+  $("footQuote").textContent = first ? matching.map(b => "【" + b.line_id + "】" + b.text).join("  ")
+    : (S.pageStatus || curPage().result?.badge || "点击原文或结果条目核对出处");
+  $("footMeta").textContent = first && validBox(first.bbox) ? first.bbox.join(", ") : "—";
+  $("footConfBadge").textContent = first && Number.isFinite(first.conf)
+    ? "置信度 " + Math.round(first.conf * 100) + "%" : "置信度 —";
+  if (scan && S.showBoxes && S.zoom > 100) firstBox?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (S.structTab === "text") firstRow?.scrollIntoView({ block: "nearest" });
+  return matching.length > 0;
+}
+
+function switchStructTab(tab) {
+  S.structTab = tab;
+  document.querySelectorAll(".stab").forEach(b => {
+    const active = b.dataset.tab === tab;
+    b.classList.toggle("active", active);
+    b.setAttribute("role", "tab");
+    b.setAttribute("aria-selected", String(active));
+    b.setAttribute("aria-controls", "pane-" + b.dataset.tab);
+  });
+  document.querySelectorAll(".stab-pane").forEach(p => p.classList.toggle("active", p.id === "pane-" + tab));
+}
+document.querySelectorAll(".stab").forEach(b => { b.onclick = () => switchStructTab(b.dataset.tab); });
+
+function renderTextTab() {
+  const q = $("lineSearch").value.trim().toLowerCase();
+  const blocks = curPage().blocks.filter(b => [b.text, b.text_norm, b.line_id]
+    .some(value => value.toLowerCase().includes(q)));
+  $("lineList").innerHTML = blocks.map(b => '<button type="button" class="line-row ' +
+    (S.selectedLines.includes(b.line_id) ? "sel" : "") + '" data-line="' + esc(b.line_id) + '">' +
+    '<span class="line-ord">' + esc(b.reading_order) + " · " + esc(b.line_id) +
+    '</span><span class="line-txt">' + esc(b.text) + '</span><span class="line-conf">' +
+    (Number.isFinite(b.conf) ? Math.round(b.conf * 100) + "%" : "—") + "</span></button>").join("") ||
+    '<p class="local-note">' + esc(S.pageStatus || (q ? "没有匹配的文字" : "本页暂无识别文字")) + "</p>";
+}
+$("lineList").onclick = e => {
+  const line = e.target.closest("[data-line]")?.dataset.line;
+  if (line) highlightLines([line]);
+};
+$("lineSearch").oninput = renderTextTab;
+
+let uploadPending = false;
+async function ingest(file) {
+  if (uploadPending) return;
+  uploadPending = true;
+  closeLibrary();
+  switchView("recognize");
+  $("uprog").classList.add("show");
+  $("uprogText").textContent = file ? "正在上传并识别 " + file.name + "…" : "正在加载项目示例…";
+  $("btnLoadSample").disabled = true;
+  $("fileInput").disabled = true;
+  try {
+    const data = new FormData();
+    if (file) data.append("file", file);
+    else data.append("demo", "1");
+    const result = await api("/api/pages", { method: "POST", body: data });
+    const id = result.page_id;
+    if (!id) throw new Error("服务未返回入库页号");
+    S.cachedPages.delete(id);
+    S.returnOrigin = null;
+    await loadCatalog().catch(error => {
+      S.pages = [{ page_id: id, is_demo: !file }, ...S.pages.filter(p => p.page_id !== id)];
+      toast("已入库，古籍库列表刷新失败：" + error.message);
+    });
+    const selected = await selectPage(id);
+    $("uprogText").textContent = selected ? (file ? "识别完成，已加入古籍库。" : "已加载项目示例。")
+      : "页面已入库，可从古籍库重新打开。";
+  } catch (error) {
+    $("uprogText").textContent = "处理失败：" + error.message;
+    toast($("uprogText").textContent);
+  } finally {
+    uploadPending = false;
+    $("uprog").classList.remove("show");
+    $("btnLoadSample").disabled = false;
+    $("fileInput").disabled = false;
+    $("fileInput").value = "";
+  }
+}
+$("btnLoadSample").onclick = () => ingest();
+$("btnPopUpload").onclick = () => {
+  closeLibrary();
+  switchView("recognize");
+  $("fileInput").click();
+};
+$("dropzone").onclick = e => { if (e.target !== $("fileInput")) $("fileInput").click(); };
+$("dropzone").onkeydown = e => {
+  if (e.target === $("dropzone") && ["Enter", " "].includes(e.key)) {
+    e.preventDefault();
+    $("fileInput").click();
+  }
+};
+$("dropzone").ondragover = e => { e.preventDefault(); $("dropzone").classList.add("drag"); };
+$("dropzone").ondragleave = () => $("dropzone").classList.remove("drag");
+$("dropzone").ondrop = e => {
+  e.preventDefault();
+  $("dropzone").classList.remove("drag");
+  if (e.dataTransfer.files[0]) ingest(e.dataTransfer.files[0]);
+};
+$("fileInput").onchange = e => { if (e.target.files[0]) ingest(e.target.files[0]); };
+
+$("btnRemovePage").onclick = async () => {
+  const id = curPage().id;
+  if (!id || !confirm("确定删除「" + id + "」及其识别和结构化结果？")) return;
+  $("btnRemovePage").disabled = true;
+  try {
+    await api("/api/pages/" + encodeURIComponent(id), { method: "DELETE" });
+    S.cachedPages.delete(id);
+    S.pages = S.pages.filter(p => p.page_id !== id);
+    S.returnOrigin = null;
+    renderLibrary();
+    if (S.pageId === id) await selectPage(S.pages[0]?.page_id || "");
+    toast("已删除 " + id);
+  } catch (error) {
+    toast("删除失败：" + error.message);
+  } finally {
+    $("btnRemovePage").disabled = false;
+  }
+};
+
+
+function blockIndexOfRef(page, ref, expected) {
+  if (!ref) return -1;
+  const short = String(ref).split(":").pop();
+  const i = page.blocks.findIndex(b => b.block_ref === ref || b.line_id === ref || b.line_id === short);
+  const block = page.blocks[i];
+  if (!block || !validBox(block.bbox)) return -1;
+  return expected == null || block.text.trim() === String(expected).trim() ? i : -1;
+}
+
+function tableEvidence(page, table, row, col) {
+  if (table.source_type === "正文抽取") return fieldSources(page, table, row, col);
+  const index = blockIndexOfRef(page, table.cell_refs?.[row]?.[col], table.rows[row][col]);
+  return { indices: index >= 0 ? [index] : [], scope: "原文字段" };
+}
+
+function renderTableTab() {
+  const page = curPage();
+  const hints = page.result?.formula_continuation_hints || [];
+  $("tableNotice").innerHTML = (page.result?.tables_note ? "<p>" + esc(page.result.tables_note) + "</p>" : "") +
+    hints.map((hint, i) => '<button type="button" class="btn xs continuation-hint" data-hint="' + i +
+      '">可能续页 · 查看原文</button>').join("");
+  $("cellTraceBox").hidden = !page.tables.length;
+  $("cellTraceBox").textContent = "选择表格中的单元格查看出处。";
+  $("formulaWrap").innerHTML = page.tables.map((table, ti) => {
+    const rows = table.rows || [];
+    const fromText = table.source_type === "正文抽取";
+    const width = rows.reduce((n, row) => Math.max(n, row.length), 0);
+    const columns = Array.from({ length: width }, (_, i) => i).slice(fromText ? 1 : 0);
+    const head = fromText ? '<thead><tr>' + columns.map(i =>
+      '<th scope="col">' + esc(rows[0]?.[i]) + "</th>").join("") + "</tr></thead>" : "";
+    const body = rows.map((row, ri) => {
+      if (fromText && ri === 0) return "";
+      const cells = columns.map(ci => {
+        const value = row[ci];
+        if (value == null || !String(value).trim()) return "<td>—</td>";
+        const evidence = tableEvidence(page, table, ri, ci);
+        const lines = evidence.indices.map(i => page.blocks[i].line_id).join("、");
+        const context = evidence.scope === "配伍上下文" ? "配伍上下文 · " : "";
+        const note = lines ? context + lines : "暂无可核验出处";
+        return '<td><button type="button" class="cell-source" data-table="' + ti + '" data-row="' + ri +
+          '" data-col="' + ci + '"><span class="ctext">' + esc(value) +
+          "</span><small>" + esc(note) + "</small></button></td>";
+      });
+      return "<tr>" + cells.join("") + "</tr>";
+    }).join("");
+    const name = fromText ? rows[1]?.[0] : "";
+    const canLocateName = name && tableEvidence(page, table, 1, 0).indices.length;
+    const title = canLocateName
+      ? '<button type="button" class="formula-title-btn formula-name" data-table="' + ti +
+        '" data-row="1" data-col="0">' + esc(name) + "</button>"
+      : "<b>" + esc(name || "方剂表 " + (ti + 1)) + "</b>";
+    return '<div class="formula-box"><div class="formula-hd">' + title +
+      '<span class="badge">' + esc(table.source_type || "原书表格") + "</span>" +
+      (table.continuation === "可能续页" ? '<span class="badge gold">可能续页</span>' : "") +
+      '</div><table class="fangji-tbl">' + head + "<tbody>" + body + "</tbody></table></div>";
+  }).join("") || '<p class="local-note">' + esc(S.pageStatus || "本页暂无方剂表") + "</p>";
+}
+
+function showTableEvidence(label, { indices, scope }) {
+  const blocks = indices.map(i => curPage().blocks[i]);
+  highlightLines(blocks.map(b => b.line_id));
+  $("cellTraceBox").hidden = false;
+  $("cellTraceBox").textContent = label + (blocks.length ? " · " + scope + "\n" +
+    blocks.map(b => b.line_id + " · OCR 原文「" + b.text + "」 · [" + b.bbox.join(", ") + "]").join("\n")
+    : " · 暂无可核验出处");
+}
+
+$("tableNotice").onclick = e => {
+  const button = e.target.closest("[data-hint]");
+  if (!button) return;
+  const page = curPage();
+  const sources = page.result.formula_continuation_hints[+button.dataset.hint]?.passage?.sources || [];
+  const evidence = { field_details: [[{ source: { sources } }]],
+    cell_refs_multi: [[sources.map(source => source.block_ref)]], cell_ref_scopes: [["配伍上下文"]] };
+  showTableEvidence("可能续页", fieldSources(page, evidence, 0, 0));
+};
+
+$("formulaWrap").onclick = e => {
+  const button = e.target.closest("button[data-table]");
+  if (!button) return;
+  const page = curPage();
+  const { table: index, row, col } = button.dataset;
+  const table = page.tables[+index];
+  $("formulaWrap").querySelector(".sel")?.classList.remove("sel");
+  button.classList.add("sel");
+  showTableEvidence(table.rows[+row][+col], tableEvidence(page, table, +row, +col));
+};
+
+function locateButton(line) {
+  return line ? '<button type="button" class="loc-link" data-line="' + esc(line) + '">' + esc(line) + "</button>" : "—";
+}
+function renderEntityTab() {
+  const p = curPage();
+  const types = ["", ...new Set(p.entities.map(e => e.type).filter(Boolean))];
+  if (!types.includes(S.entFilter)) S.entFilter = "";
+  $("entFilterPills").innerHTML = types.map(type => '<button type="button" class="fpill ' +
+    (type === S.entFilter ? "active" : "") + '" data-type="' + esc(type) + '">' +
+    esc(type || "全部类型") + "</button>").join("");
+  const entities = p.entities.filter(e => !S.entFilter || e.type === S.entFilter);
+  $("triTotalBadge").textContent = p.triples.length + " 条";
+  $("entTotalBadge").textContent = entities.length + " / " + p.entities.length;
+  $("triTbody").innerHTML = p.triples.map(t => "<tr><td>" + esc(t.head) + "</td><td>" +
+    esc(t.relation) + "</td><td>" + esc(t.tail) + "</td><td>" + locateButton(t.line_id) +
+    "</td></tr>").join("") || '<tr><td colspan="4" class="local-note">暂无关系</td></tr>';
+  $("entTbody").innerHTML = entities.map(e => "<tr><td>" + esc(e.name) + "</td><td>" +
+    esc(e.type) + "</td><td>" + esc(e.value || e.quote) + "</td><td>" + locateButton(e.line_id) +
+    "</td></tr>").join("") || '<tr><td colspan="4" class="local-note">暂无实体</td></tr>';
+}
+$("entFilterPills").onclick = e => {
+  const button = e.target.closest("button[data-type]");
+  if (button) {
+    S.entFilter = button.dataset.type;
+    renderEntityTab();
+  }
+};
+$("btnJumpGraph").onclick = () => switchView("graph");
+
+function renderAuditTab() {
+  const p = curPage();
+  const review = p.unresolved.filter(u => _AUDIT_REVIEW_LOG_REASONS.has(u.reason));
+  const unresolved = p.unresolved.filter(u => !_AUDIT_REVIEW_LOG_REASONS.has(u.reason));
+  $("auditNote").textContent = p.result?.unresolved_note || "";
+  $("auditBadgeTop").textContent = p.result?.unresolved_source === "derived" ? "按原文重算" : "人工复核";
+  const cards = entries => entries.map(u => '<article class="audit-card"><div class="audit-card-hd"><b>' +
+    esc([u.relation, u.tail].filter(Boolean).join(" · ") || "待核记录") + "</b>" + locateButton(u.line_id) +
+    '</div><div class="audit-quote">' + esc(u.quote) + '</div><div class="audit-why">' +
+    esc(_AUDIT_REASON_ZH[u.reason] || u.reason || "原因未记录") + "</div>" +
+    (validBox(u.bbox) ? '<small class="local-note">坐标 [' + esc(u.bbox.join(", ")) + "]</small>" : "") +
+    "</article>").join("");
+  $("auditList").innerHTML = (cards(unresolved) || '<p class="local-note">' +
+    esc(S.pageStatus || "本页暂无待核项") + "</p>") + (review.length
+    ? "<details><summary>大模型复核审计日志（" + review.length + " 条）</summary>" +
+      cards(review) + "</details>" : "");
+}
+for (const target of ["pane-entity", "auditList"]) {
+  $(target).addEventListener("click", e => {
+    const line = e.target.closest("button[data-line]")?.dataset.line;
+    if (line && !highlightLines([line])) toast("未找到对应的 OCR 原文行。");
+  });
+}
+
+function downloadFile(name, text, mime = "text/plain;charset=utf-8") {
+  const url = URL.createObjectURL(new Blob([text], { type: mime }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+const downloadJSON = (name, data) => downloadFile(name, JSON.stringify(data, null, 2), "application/json");
+$("btnStructureExport").onclick = () => {
+  const p = curPage();
+  if (!p.id) return;
+  const { page_id, blocks, entities, triples, tables, unresolved, formula_continuation_hints } = p.result;
+  downloadJSON(p.id + "-结构化.json", { page_id, blocks, entities, triples, tables, unresolved, formula_continuation_hints });
+};
+$("btnTableExport").onclick = () => {
+  const p = curPage();
+  const rows = [["表", "类型", "行", "列", "内容", "出处"]];
+  p.tables.forEach((table, ti) => (table.rows || []).forEach((row, ri) => row.forEach((cell, ci) => {
+    const evidence = tableEvidence(p, table, ri, ci);
+    rows.push([ti + 1, table.source_type, ri + 1, ci + 1, cell,
+      evidence.indices.map(i => p.blocks[i].line_id).join("、")]);
+  })));
+  const csvCell = value => {
+    const text = String(value ?? "");
+    const safe = /^[=+\-@\t\r]/.test(text) ? "'" + text : text;
+    return '"' + safe.replaceAll('"', '""') + '"';
+  };
+  downloadFile(p.id + "-方剂表.csv", "\ufeff" + rows.map(row => row.map(csvCell).join(",")).join("\r\n"), "text/csv;charset=utf-8");
+};
+
+function setQAOpen(open) {
+  S.qaOpen = open;
+  $("qaDrawer").classList.toggle("collapsed", !open);
+  $("qaHandle").classList.toggle("show", !open);
+  $("btnToggleQA").classList.toggle("open", open);
+  $("btnToggleQA").setAttribute("aria-expanded", String(open));
+  $("btnToggleQA").textContent = open ? "收起问答" : "打开可溯源问答";
+}
+$("btnToggleQA").onclick = () => setQAOpen(!S.qaOpen);
+$("btnCollapseQA").onclick = () => setQAOpen(false);
+$("qaHandle").onclick = () => setQAOpen(true);
+
+function sourceLines(page, source) {
+  const lines = new Set([source.line_id, ...(source.line_ids || [])].filter(Boolean));
+  const parts = String(source.line_span || source.line || "").split(/[–—、,，]/).map(s => s.trim());
+  const first = page.blocks.findIndex(b => b.line_id === parts[0]);
+  const last = page.blocks.findIndex(b => b.line_id === parts.at(-1));
+  if (parts.length === 2 && first >= 0 && last >= first && /[–—]/.test(source.line_span || source.line)) {
+    page.blocks.slice(first, last + 1).forEach(b => lines.add(b.line_id));
+  } else {
+    parts.filter(Boolean).forEach(line => lines.add(line));
+  }
+  const found = page.blocks.filter(b => lines.has(b.line_id)).map(b => b.line_id);
+  if (found.length) return found;
+  if (source.block_ref) {
+    const index = blockIndexOfRef(page, source.block_ref);
+    if (index >= 0) return [page.blocks[index].line_id];
+  }
+  if (validBox(source.bbox)) {
+    return page.blocks.filter(b => validBox(b.bbox) && b.bbox.every((value, i) => value === source.bbox[i]))
+      .map(b => b.line_id);
+  }
+  return [];
+}
+
+async function jumpToCitation(source) {
+  if (!source?.page_id) return toast("这条引用没有可跳转的页号。");
+  const crossView = S.view !== "recognize";
+  const crossPage = S.pageId !== source.page_id;
+  if (crossView || crossPage) {
+    const origin = { view: S.view, id: S.pageId, lines: S.selectedLines };
+    S.returnOrigin = origin;
+    switchView("recognize");
+    if (!await selectPage(source.page_id, { source })) {
+      if (S.returnOrigin === origin) {
+        S.returnOrigin = null;
+        updateJumpBanner();
+      }
+      return;
+    }
+  } else {
+    if (!curPage().id && !await selectPage(source.page_id, { source })) return;
+    highlightLines(sourceLines(curPage(), source));
+  }
+  if (!S.selectedLines.length) toast("已打开出处页，该引用暂无可定位的 OCR 行。");
+  updateJumpBanner();
+}
+
+function updateJumpBanner() {
+  const origin = S.returnOrigin;
+  const ready = Boolean(origin) && Boolean(curPage().id);
+  $("jumpBanner").classList.toggle("show", ready);
+  if (!ready) return;
+  $("jumpText").textContent = "出处页 · " + curPage().id +
+    (S.selectedLines.length ? " · " + S.selectedLines.join("、") : " · 暂无匹配行");
+  $("btnReturnOrigin").textContent = origin.view === "recognize" ? "返回原页" : "返回" + VIEW_NAMES[origin.view];
+}
+$("btnReturnOrigin").onclick = async () => {
+  const origin = S.returnOrigin;
+  if (!origin) return;
+  S.returnOrigin = null;
+  await selectPage(origin.id, { lineIds: origin.lines });
+  switchView(origin.view);
+};
+
+async function boot() {
+  const params = new URLSearchParams(location.search);
+  const legacyStep = params.get("step");
+  const room = params.get("room");
+  const requestedView = params.get("view") || (room ? "chat" : null) ||
+    ({ "3": "graph", "4": "recognize" }[legacyStep] || "recognize");
+  const view = Object.hasOwn(VIEW_NAMES, requestedView) ? requestedView : "recognize";
+  if (room) CR.room = room;
+  switchStructTab("text");
+  setQAOpen(window.innerWidth > 1050 || legacyStep === "4");
+  $("uprogText").textContent = UPLOAD_HINT;
+  initQuestions();
+  fbInit();
+
+  api("/api/health").then(data => {
+    $("engineStatus").textContent = "服务已连接 · OCR " +
+      (data.modules?.ocr?.rec_model_name || data.modules?.ocr?.backend || "已配置");
+  }).catch(() => { $("engineStatus").textContent = "服务状态读取失败"; });
+
+  try {
+    const current = await loadCatalog();
+    const id = params.get("page") || (S.pages.some(p => p.page_id === current) ? current : S.pages[0]?.page_id);
+    if (!S.selection) await selectPage(id || "");
+  } catch (error) {
+    S.pageStatus = "古籍库读取失败：" + error.message;
+    renderPage();
+    if (params.get("page")) await selectPage(params.get("page"));
+  }
+  switchView(view);
+}
+

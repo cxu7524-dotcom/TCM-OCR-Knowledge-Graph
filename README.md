@@ -101,8 +101,8 @@ $env:TCM_LLM_BACKEND = "ollama"; $env:TCM_LLM_MODEL = "qwen2.5:7b"
 .\.venv\Scripts\python.exe app/main.py --port 8100
 
 # 4) 浏览器打开（改了前端后按 Ctrl+F5 强刷）
-#    首页问答（全库语义检索）：http://127.0.0.1:8100/home
-#    四步演示台：            http://127.0.0.1:8100/
+#    古籍工作台：http://127.0.0.1:8100/
+#    直达智能问答：http://127.0.0.1:8100/?view=smartqa
 ```
 
 - 问答的检索链路、阈值与出处格式见上文「语义检索与 RAG 问答」；全部环境变量见「配置」一节。

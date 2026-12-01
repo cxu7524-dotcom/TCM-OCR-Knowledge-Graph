@@ -14,6 +14,8 @@ tests/test_extract_determinism.py —— 抽取层可复现性（阶段五 P0 �
 from __future__ import annotations
 
 import sys
+import os
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -62,6 +64,27 @@ class TestExtractRepeatable(unittest.TestCase):
         a = [e.to_dict() for e in rules.extract_entities(self._blocks())]
         b = [e.to_dict() for e in rules.extract_entities(self._blocks())]
         self.assertEqual(a, b)
+
+    def test_audited_formula_repeatable(self):
+        from tests.test_subject_switch import mk_blocks
+        blocks = mk_blocks(["三化汤", "羌活 枳实 厚朴", "川大黄各三钱 芒硝一钱半", "水煎服"])
+        def result():
+            triples, skipped = rules.candidate_triples_audited(blocks)
+            return [t.to_dict() for t in triples], skipped
+        self.assertEqual(result(), result())
+
+    def test_audited_across_hash_seeds(self):
+        code = ("import json; from tests.test_subject_switch import mk_blocks; "
+                "from extract.rules import candidate_triples_audited; "
+                "b=mk_blocks(['三化汤','羌活 枳实 厚朴','川大黄各三钱 芒硝一钱半','水煎服']); "
+                "t,s=candidate_triples_audited(b); "
+                "print(json.dumps([[x.to_dict() for x in t],s],ensure_ascii=True,sort_keys=True))")
+        outputs = []
+        for seed in ("1", "17", "123"):
+            env = dict(os.environ, PYTHONHASHSEED=seed)
+            outputs.append(subprocess.check_output([sys.executable, "-c", code], env=env))
+        self.assertEqual(outputs[0], outputs[1])
+        self.assertEqual(outputs[0], outputs[2])
 
     def test_effect_is_single_and_stable(self):
         """同一行只出一个功效，且是「最长 + 最先出现」那个。"""
