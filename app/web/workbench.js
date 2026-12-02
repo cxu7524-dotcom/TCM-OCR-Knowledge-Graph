@@ -77,11 +77,12 @@ const VIEW_IDS = { recognize: "viewRecognize", smartqa: "viewSmartQA", graph: "v
 const VIEW_NAMES = { recognize: "古籍识别", smartqa: "智能问答", graph: "知识图谱", chat: "聊天室" };
 const EMPTY_PAGE = { id: "", blocks: [], tables: [], entities: [], triples: [], unresolved: [] };
 const S = {
+  healthData: null,
   view: "recognize", page: EMPTY_PAGE, pages: [], pageId: "", cachedPages: new Map(),
-  bookId: "", books: [], bookDetail: null, catalogTicket: 0, booksTicket: 0,
+  bookId: "", books: [], bookDetail: null, catalogTicket: 0, booksTicket: 0, catalogLoading: true,
   selection: 0, pageStatus: "", structTab: "text", entFilter: "", selectedLines: [],
   zoom: 100, qaOpen: true, returnOrigin: null, showBoxes: true, showTags: true,
-  kgScope: "cur", kgNodes: [], kgLinks: [], kgSelected: null, kgFocus: null, kgTransform: { x: 0, y: 0, k: 1 }
+  kgScope: "cur", kgPageId: null, kgBookId: null, graphPages: new Map()
 };
 const UPLOAD_HINT = "拖拽或点击上传（PNG / JPG / BMP / WebP / TIFF）";
 const rerunningPages = new Set();
@@ -175,13 +176,16 @@ const displayName = page => page.is_demo ? page.page_id + " · 示例" : page.pa
 const pageLabel = p => S.bookId && p.page_no ? "第 " + p.page_no + " 页" : "散页";
 
 function renderLibrary() {
-  const book = S.books.find(b => b.book_id === S.bookId);
-  $("curPageShort").textContent = book?.title || "未归属散页";
-  const options = '<option value="">未归属散页</option>' + S.books.map(b =>
+  const listedBook = S.books.find(b => b.book_id === S.bookId);
+  const title = listedBook?.title || S.bookDetail?.book?.title || (S.bookId ? "当前书籍" : "未归属散页");
+  $("curPageShort").textContent = title;
+  const books = S.bookId && !listedBook ? [...S.books, {book_id: S.bookId, title}] : S.books;
+  const options = '<option value="">未归属散页</option>' + books.map(b =>
     '<option value="' + esc(b.book_id) + '">' + esc(b.title) + '</option>').join("");
   for (const id of ["topBookSelect", "scanBookSelect"]) { $(id).innerHTML = options; $(id).value = S.bookId; }
   $("editBook").disabled = !S.bookId;
-  $("libraryCount").textContent = "共 " + S.pages.length + " 页";
+  $("libraryCount").textContent = S.catalogLoading ? "正在读取书页…" : "共 " + S.pages.length + " 页";
+  const emptyMessage = S.catalogLoading ? "正在读取已入库书页…" : "古籍库暂无入库页面";
   const search = $("librarySearch").value.trim().toLowerCase();
   const matches = S.pages.filter(p => [p.page_id, p.image_path, displayName(p)]
     .some(value => String(value || "").toLowerCase().includes(search)));
@@ -189,7 +193,7 @@ function renderLibrary() {
     (p.page_id === S.pageId ? "cur" : "") + '" data-page="' + esc(p.page_id) + '">' +
     '<span class="lib-item-top">' + esc(pageLabel(p) + " · " + displayName(p)) + '</span><span class="lib-item-desc">' +
     esc(p.engine || "") + "</span></button>").join("") ||
-    '<p class="local-note">' + (search ? "没有匹配的古籍页" : "古籍库暂无入库页面") + "</p>";
+    '<p class="local-note">' + (search && !S.catalogLoading ? "没有匹配的古籍页" : emptyMessage) + "</p>";
 
   $("scanFilmstrip").innerHTML = S.pages.map(p => {
     const url = p.image_url || "";
@@ -199,7 +203,7 @@ function renderLibrary() {
       '" data-page="' + esc(p.page_id) + '">' + thumbnail + '<span class="thumb-meta"><b>' +
       esc(pageLabel(p)) + "</b><span>" + esc(p.page_id) +
       "</span></span></button>";
-  }).join("") || '<p class="local-note">上传扫描页或加载项目示例。</p>';
+  }).join("") || '<p class="local-note">' + (S.catalogLoading ? emptyMessage : "上传扫描页或加载项目示例。") + '</p>';
 }
 $("librarySearch").oninput = renderLibrary;
 
@@ -231,18 +235,24 @@ async function refreshCurrentBook() {
   if (ticket !== S.catalogTicket || bookId !== S.bookId) return false;
   S.bookDetail = bookId ? data : null;
   S.pages = data.pages || [];
+  for (const page of S.pages) S.graphPages.set(page.page_id, page);
   renderPage();
   return true;
 }
+function setBookContext(bookId, pages = []) {
+  S.bookId = bookId || "";
+  S.bookDetail = null;
+  S.pages = pages;
+  const ticket = ++S.catalogTicket;
+  window.dispatchEvent(new CustomEvent("workbench:book-selected", { detail: { bookId: S.bookId } }));
+  renderLibrary();
+  return ticket;
+}
+
 let citationNavigation = 0;
 async function switchBook(bookId, { selectFirst = true, navigation = null } = {}) {
   if (navigation === null) { ++citationNavigation; S.returnOrigin = null; }
-  S.bookId = bookId || "";
-  window.dispatchEvent(new CustomEvent("workbench:book-selected", { detail: { bookId: S.bookId } }));
-  S.bookDetail = null;
-  S.pages = [];
-  const ticket = ++S.catalogTicket;
-  renderLibrary();
+  const ticket = setBookContext(bookId);
   // Clear the old page immediately, so a pending selection cannot restore it.
   if (selectFirst) await selectPage("");
   if (ticket !== S.catalogTicket || S.bookId !== (bookId || "")) return false;
@@ -695,7 +705,7 @@ $("btnPopUpload").onclick = () => {
   switchView("recognize");
   $("fileInput").click();
 };
-$("dropzone").onclick = e => { if (e.target !== $("fileInput")) $("fileInput").click(); };
+$("dropzone").onclick = e => { if (e.target.closest("#dropzoneImportBook")) return; if (e.target !== $("fileInput")) $("fileInput").click(); };
 $("dropzone").onkeydown = e => {
   if (e.target === $("dropzone") && ["Enter", " "].includes(e.key)) {
     e.preventDefault();
@@ -708,6 +718,10 @@ $("dropzone").ondrop = e => {
   e.preventDefault();
   $("dropzone").classList.remove("drag");
   const files = Array.from(e.dataTransfer.files);
+  if (files.length === 1 && /\.(pdf|zip)$/i.test(files[0].name) && window.openBookImportWithFile) {
+    window.openBookImportWithFile(files[0]);
+    return;
+  }
   if (files.length) enqueueRecognition(files);
 };
 $("fileInput").onchange = e => {
@@ -853,7 +867,7 @@ $("entFilterPills").onclick = e => {
     renderEntityTab();
   }
 };
-$("btnJumpGraph").onclick = () => switchView("graph");
+$("btnJumpGraph").onclick = () => showGraphScope("cur", S.pageId);
 
 function renderAuditTab() {
   const p = curPage();
@@ -952,7 +966,7 @@ async function jumpToCitation(source) {
   const crossView = S.view !== "recognize";
   const crossPage = S.pageId !== source.page_id || S.bookId !== targetBook;
   if (crossView || crossPage || !$("bookKnowledge").hidden) {
-    const origin = { view: S.view, id: S.pageId, bookId: S.bookId, lines: [...S.selectedLines], knowledge: S.view === "recognize" && !$("bookKnowledge").hidden, kgScope: S.kgScope, kgFilter: $("kgTypeFilter").value, knowledgeFilter: $("knowledgeFilter").value };
+    const origin = { view: S.view, id: S.pageId, bookId: S.bookId, lines: [...S.selectedLines], knowledge: S.view === "recognize" && !$("bookKnowledge").hidden, kgScope: S.kgScope, knowledgeFilter: $("knowledgeFilter").value };
     S.returnOrigin = origin;
     if (!$("bookKnowledge").hidden) $("modePage").click();
     switchView("recognize");
@@ -1008,9 +1022,7 @@ $("btnReturnOrigin").onclick = async () => {
   await selectPage(origin.id, { lineIds: origin.lines, navigation });
   if (navigation !== citationNavigation) return;
   S.kgScope = origin.kgScope;
-  $("kgTypeFilter").value = origin.kgFilter;
   $("knowledgeFilter").value = origin.knowledgeFilter;
-  for (const [id, scope] of [["btnKgScopeCur", "cur"], ["btnKgScopeBook", "book"], ["btnKgScopeAll", "all"]]) $(id).classList.toggle("active", scope === origin.kgScope);
   switchView(origin.view);
   if (origin.knowledge) $("modeBook").click();
 };
@@ -1030,24 +1042,47 @@ async function boot() {
   fbInit();
 
   api("/api/health").then(data => {
+    S.healthData = data;
     $("engineStatus").textContent = "服务已连接 · OCR " +
       (data.modules?.ocr?.rec_model_name || data.modules?.ocr?.backend || "已配置");
   }).catch(() => { $("engineStatus").textContent = "服务状态读取失败"; });
 
+  const initialView = S.view, requested = params.get("page");
+  const selection = S.selection, bookTicket = S.catalogTicket;
+  const canInitialize = () => selection === S.selection && bookTicket === S.catalogTicket;
+  renderLibrary();
+  refreshBooks().catch(error => toast("书籍目录读取失败：" + error.message));
   try {
-    const [catalog] = await Promise.all([api("/api/pages"), refreshBooks()]);
-    const requested = params.get("page");
-    const id = requested || catalog.current_page_id || "";
-    const found = (catalog.pages || []).find(p => p.page_id === id);
-    if (!S.selection) {
-      await switchBook(found?.book_id || "", { selectFirst: false });
-      if (!S.selection) await selectPage(id || S.pages[0]?.page_id || "");
+    const catalog = await api("/api/pages");
+    const pages = catalog.pages || [];
+    const byId = new Map(pages.map(page => [page.page_id, page]));
+    S.catalogLoading = false;
+    for (const [id, page] of byId) {
+      if (!S.graphPages.has(id)) S.graphPages.set(id, page);
+    }
+    if (canInitialize()) {
+      const page = byId.get(requested) || byId.get(catalog.current_page_id) ||
+        pages.find(item => !item.is_demo && item.image_url) || pages[0];
+      const bookId = page?.book_id || "";
+      const shelf = pages.filter(item => (item.book_id || "") === bookId);
+      if (bookId) shelf.sort((a, b) => a.page_no - b.page_no || a.page_id.localeCompare(b.page_id));
+      setBookContext(bookId, shelf);
+      selectPage(page?.page_id || "");
+      if (bookId) refreshCurrentBook().catch(() => {});
+    } else {
+      renderLibrary();
     }
   } catch (error) {
-    S.pageStatus = "古籍库读取失败：" + error.message;
-    renderPage();
-    if (params.get("page")) await selectPage(params.get("page"));
+    S.catalogLoading = false;
+    if (canInitialize()) {
+      S.pageStatus = "古籍库读取失败：" + error.message;
+      renderPage();
+      if (requested) selectPage(requested);
+    } else {
+      renderLibrary();
+    }
   }
-  switchView(view);
+  if (S.view === "graph") loadGraph();
+  else if (S.view === initialView) switchView(view);
 }
 

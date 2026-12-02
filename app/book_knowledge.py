@@ -12,7 +12,7 @@ from app import store
 from graph.book_aggregate import build_book_knowledge
 
 _LOG = logging.getLogger(__name__)
-_FORMAT_VERSION = 1
+_FORMAT_VERSION = 2
 
 
 def _cache_path(book_id: str) -> Path:
@@ -38,9 +38,11 @@ def _valid(payload, book_id, revision):
             and payload['knowledge_revision'] == revision
             and isinstance(stats, dict)
             and all(type(stats.get(k)) is int and stats[k] >= 0 for k in
-                    ('page_count', 'formula_count', 'formula_group_count', 'node_count', 'edge_count'))
+                    ('page_count', 'formula_count', 'formula_group_count', 'node_count', 'edge_count',
+                     'curated_count', 'stale_curation_count', 'pending_review_count'))
             and isinstance(payload.get('formulas'), list)
             and isinstance(payload.get('entities'), list)
+            and isinstance(payload.get('curations'), list)
             and isinstance(payload.get('cross_page_hints'), list)
             and isinstance(graph, dict) and isinstance(graph.get('nodes'), list)
             and isinstance(graph.get('links'), list)

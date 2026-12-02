@@ -67,6 +67,27 @@ class BooksApiTests(unittest.TestCase):
             conn.execute("INSERT INTO pages(page_id,book_id,page_no,created_at,image_path) VALUES(?,?,?,?,?)",
                          (page_id, book_id, page_no, "2020", ""))
 
+    def test_single_page_graph_preserves_scan_evidence_and_scope(self):
+        from app.schemas import Block, OCRResult, Triple
+
+        book = self.create("原书")
+        bbox = [10, 15, 47, 72]
+        for number, page_id in enumerate(("书页/甲", "书页/乙"), 1):
+            block = Block.from_dict({"page_id": page_id, "line_id": "L1",
+                "text": "桂枝汤含甘草", "bbox": bbox})
+            triple = Triple.from_dict({"page_id": page_id, "line_id": "L1", "bbox": bbox,
+                "head": "桂枝汤", "relation": "组成", "tail": "甘草", "quote": "桂枝汤含甘草"})
+            store.save_page(OCRResult(page_id=page_id, blocks=[block]), triples=[triple],
+                            book_id=book, page_no=number)
+        status, graph = self.request("GET", "/api/pages/" + quote("书页/乙", safe="") + "/graph")
+        self.assertEqual((status, graph["book_id"], graph["page_no"]), (200, book, 2))
+        self.assertEqual(graph["page_ids"], ["书页/乙"])
+        self.assertEqual(len(graph["links"]), 1)
+        evidence = graph["links"][0]["evidences"][0]
+        self.assertEqual((evidence["page_id"], evidence["book_id"], evidence["bbox"]),
+                         ("书页/乙", book, bbox))
+        self.assertEqual(self.request("GET", "/api/pages/missing/graph")[0], 404)
+
     def test_directory_edit_order_and_consistent_knowledge(self):
         book = self.create("原书")
         self.page("p1", book, 2)

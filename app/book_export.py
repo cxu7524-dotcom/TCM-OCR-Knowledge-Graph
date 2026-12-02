@@ -17,7 +17,8 @@ def knowledge_csv(payload):
                      'dose', 'dose_status', 'processing', 'processing_status', 'qualifier',
                      'group_has_difference', 'difference_types', 'entry_dose_conflict',
                      'entry_evidences', 'name_evidences', 'herb_evidences', 'dose_evidences',
-                     'processing_evidences', 'qualifier_evidences'])
+                     'processing_evidences', 'qualifier_evidences',
+                     'is_curated', 'raw_ocr_value', 'curation_note'])
     for group in payload.get('formulas', []):
         differences = group.get('differences') or []
         for entry in group.get('entries', []):
@@ -25,6 +26,15 @@ def knowledge_csv(payload):
             name = entry.get('name') or {}
             for row in entry.get('composition') or [{}]:
                 herb, dose, processing = (row.get(key) or {} for key in ('herb', 'dose', 'processing'))
+                fields = {'formula_name': name, 'herb': herb, 'dose': dose,
+                          'processing': processing, 'qualifier': row.get('qualifier_field') or {}}
+                curated = {key: field for key, field in fields.items() if field.get('curated')}
+                def curation_value(key):
+                    values = {field_name: field.get(key, '') for field_name, field in curated.items()}
+                    if len(values) == 1:
+                        return next(iter(values.values()))
+                    return _json(values) if values else ''
+
                 writer.writerow([
                     entry.get('entry_id', ''), name.get('value', ''), name.get('status', ''),
                     _json(group.get('aliases') or []), _json(entry.get('raw_records') or []),
@@ -37,5 +47,7 @@ def knowledge_csv(payload):
                     _json(entry.get('evidences') or []), _json(name.get('evidences') or []),
                     _json(herb.get('evidences') or []), _json(dose.get('evidences') or []),
                     _json(processing.get('evidences') or []), _json(row.get('qualifier_evidences') or []),
+                    bool(curated or row.get('continuation_curation_id')),
+                    curation_value('raw_ocr_value'), curation_value('curation_note'),
                 ])
     return output.getvalue().encode('utf-8-sig')

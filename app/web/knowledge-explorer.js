@@ -3,15 +3,19 @@
   'use strict';
 
   const aliases = new Map(Object.entries({
-    '方剂': '方劑', '药材': '中藥', '中药': '中藥', '症状': '症狀', '病证': '病證', '证候': '病證',
+    '方剂': '方劑', '药材': '中藥', '藥材': '中藥', '中药': '中藥', '症状': '症狀', '病证': '病證', '证候': '病證',
     '脉象': '脈象', '病因病机': '病因病機', '医家': '醫家', '著作': '著作', '剂型用法': '劑型用法', '用法': '劑型用法',
-    '度量单位': '度量單位', '剂量': '度量單位', '臟腑經絡': '臟腑經絡', '脏腑经络': '臟腑經絡',
+    '度量单位': '度量單位', '剂量': '度量單位', '劑量': '度量單位', '臟腑經絡': '臟腑經絡', '脏腑经络': '臟腑經絡',
+    '归经': '歸經', '炮制': '炮製', '出处页': '出處頁', '实体': '實體',
     '醫案/患者': '醫案／患者', '医案/患者': '醫案／患者', '患者': '醫案／患者'
   }));
   const colors = {
     病因病機: ['#a34c29', '#f59260'], 病證: ['#9c352e', '#ff8e7f'], 症狀: ['#945220', '#ffc178'],
     脈象: ['#826015', '#f2d576'], 治法: ['#22716c', '#69d0c2'], 方劑: ['#285e86', '#7bbcf4'],
-    中藥: ['#3e6a38', '#89d085'], 劑型用法: ['#586170', '#b9c4d2'], 度量單位: ['#61636b', '#aab0bd'],
+    中藥: ['#3e6a38', '#89d085'], 劑型用法: ['#586170', '#b9c4d2'], 度量單位: ['#704ab5', '#c1a4f2'],
+    主治: ['#a04431', '#ffa08d'], 功效: ['#087b78', '#64d6c8'], 性味: ['#9b621d', '#f3bf68'],
+    歸經: ['#395d9d', '#8cb7ff'], 禁忌: ['#a13365', '#f18cb7'], 炮製: ['#835123', '#e8ac70'],
+    出處頁: ['#63548c', '#c6afea'], 實體: ['#596485', '#b7c0e3'],
     醫家: ['#70408a', '#cc9ced'], '醫案／患者': ['#963d67', '#eda3c2'], 著作: ['#865336', '#e5b18b']
   };
   const clusters = ['中風', '中寒', '中惡', '暑風', '傷寒'];
@@ -19,7 +23,8 @@
   const lanes = ['病因病機', '病證・症狀・脈象', '治法', '方劑', '中藥・劑型用法', '其他考據'];
   const clinicalLane = new Map([
     ['病因病機',0], ['病因',0], ['病機',0], ['病證',1], ['症狀',1], ['脈象',1], ['主治',1],
-    ['治法',2], ['功效',2], ['功用',2], ['方劑',3], ['中藥',4], ['劑型用法',4], ['度量單位',4], ['炮制',4], ['炮製',4]
+    ['治法',2], ['功效',2], ['功用',2], ['禁忌',2], ['方劑',3], ['中藥',4], ['劑型用法',4],
+    ['度量單位',4], ['性味',4], ['歸經',4], ['炮製',4], ['出處頁',5], ['實體',5]
   ]);
   const relationNames = {
     组成: '組成', 临床表现: '臨床表現', 所属门类: '所屬門類', 主脉: '主脈', 加减自: '加減自',
@@ -53,7 +58,7 @@
     };
   }
 
-  function buildModel(data, mapping) {
+  function buildModel(data, mapping, {title, pageLabels}) {
     const norm = normalizer(mapping);
     const graph = data.graph || data;
     const pages = new Map(Object.entries(data.pages || {}).map(([key, page]) =>
@@ -71,7 +76,7 @@
     }
     const measurements = new Set(['錢', '兩', '分', '枚', '鍾', '盞', '升', '合', '寸', '斤', '丸', '匙'].map(norm));
     function addPage(id, number) {
-      if (id && !pages.has(id)) pages.set(id, {label: number > 0 ? '第 ' + number + ' 頁' : id, marks: []});
+      if (id && !pages.has(id)) pages.set(id, {label: pageLabels?.get(id) || (number > 0 ? '第 ' + number + ' 頁' : id), marks: []});
     }
     function sources(raw) {
       const items = Array.isArray(raw.evidences) ? [...raw.evidences] : [];
@@ -81,7 +86,7 @@
       const seen = new Set();
       return items.filter(item => item && item.page_id).filter(item => {
         addPage(item.page_id, item.page_no);
-        const key = JSON.stringify([item.page_id, item.line_id, item.bbox, item.quote, item.source_hash]);
+        const key = JSON.stringify(item);
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
@@ -101,6 +106,7 @@
         if (key && key !== norm(name) && !spellings.has(key)) spellings.set(key, variant);
       }
       const node = {id: String(raw.id), name, type, aliases: [...spellings.values()], note: raw.note || '',
+        curated: !!raw.curated, curation_ids: unique(raw.curation_ids || []), raw_ocr_values: unique(raw.raw_ocr_values || []),
         sources: sources(raw), pages: legacyNodes.get(name) || raw.page_ids || [], edges: [], x: 0, y: 0, vx: 0, vy: 0, pinned: false, cluster: -1};
       node.key = norm(name);
       node.extra = norm([node.id, ...searchAliases, node.note].join(' '));
@@ -119,6 +125,7 @@
       const legacyDose = rel === '組成' && /[一二三四五六七八九十百半兩两0-9][斤兩两錢钱分厘毫枚鍾钟盞盏升合寸丸匙]/.test(parenthetical)
         ? parenthetical : '';
       const edge = {id: String(raw.id ?? 'link-' + edges.length), s, t, rel: relationNames[rel] || rel, quote,
+        curated: !!raw.curated, curation_ids: unique(raw.curation_ids || []), raw_ocr_values: unique(raw.raw_ocr_values || []),
         sources: sources({...raw, page_ids: pageIds, evidences: [...(raw.evidences || []),
           ...recordDoses.flatMap(record => record.dose.evidences || []).filter(evidence => evidence.quote)]}),
         pages: pageIds,
@@ -186,7 +193,7 @@
     }
     for (const id of graph.page_ids || []) addPage(id);
     return {nodes, byId, edges, pages, marks, norm, roots,
-      title: data.book?.title || [data.meta?.book, data.meta?.juan].filter(Boolean).join(' · ') || '知識圖譜'};
+      title: title || data.book?.title || [data.meta?.book, data.meta?.juan].filter(Boolean).join(' · ') || '知識圖譜'};
   }
 
   function trace(node, pool, hops, protectedHubs, chain = false) {
@@ -379,7 +386,8 @@
     constructor(root, data, options) {
       this.root = root;
       this.options = options;
-      this.model = buildModel(data, options.mapping || {});
+      this.model = buildModel(data, options.mapping || {}, options);
+      this.scopeLabel = options.scopeLabel || '全卷';
       this.types = [...new Set(this.model.nodes.map(node => node.type))];
       this.relations = [...new Set(this.model.edges.map(edge => edge.rel))];
       this.activeTypes = new Set(this.types.filter(type => type !== '度量單位'));
@@ -407,7 +415,7 @@
           <div class="kgx-title"><h1 data-ref="title"></h1><button type="button" data-ref="theme">夜間墨硯</button></div>
           <div class="kgx-toolbar">
             <div class="kgx-search"><input data-ref="search" aria-label="搜尋實體" placeholder="搜尋實體、別名或編號" autocomplete="off" aria-expanded="false" role="combobox" aria-autocomplete="list"><div class="kgx-results" data-ref="results" role="listbox" hidden></div></div>
-            <div class="kgx-pages" role="group" aria-label="翻閱葉碼">
+            <div class="kgx-pages" data-ref="pageFilter" role="group" aria-label="翻閱葉碼">
               <button type="button" data-ref="prevPage" aria-label="上一葉" title="上一葉">‹</button>
               <select aria-label="選擇葉碼" data-ref="page"><option value="">全卷</option></select>
               <button type="button" data-ref="nextPage" aria-label="下一葉" title="下一葉">›</button>
@@ -462,6 +470,8 @@
       r.entities.id += '-' + Explorer.serial;
       r.a.setAttribute('list', r.entities.id); r.b.setAttribute('list', r.entities.id);
       r.title.textContent = this.stageTitle;
+      r.pageFilter.hidden = this.options.showPageFilter === false;
+      r.page.options[0].textContent = this.scopeLabel;
       r.theme.textContent = this.night ? '日間宣紙' : '夜間墨硯';
       this.ctx = r.canvas.getContext('2d');
       this.mctx = r.map.getContext('2d');
@@ -906,7 +916,7 @@
       const count = this.visibleNodes.length + ' 實體 · ' + this.visibleEdges.length + ' 關係';
       const focus = this.focus && this.mode === 'graph' ? '局部子圖 · ' + this.focus.name : '';
       const order = this.mode === 'graph' && !this.isForce ? '箭頭依辨證順序排列，原關係方向見詳情' : '';
-      this.refs.status.textContent = this.note || [context?.note || context?.label || '全卷', count, focus, order].filter(Boolean).join('　｜　');
+      this.refs.status.textContent = this.note || [context?.note || context?.label || this.scopeLabel, count, focus, order].filter(Boolean).join('　｜　');
     }
 
 
@@ -1375,7 +1385,7 @@
         for (const edge of this.lineage.edges) this.appendEdgeRow(panel, edge);
         return;
       }
-      panel.append(element('h2', '', '全卷導覽'));
+      panel.append(element('h2', '', '圖譜導覽'));
       panel.append(element('p', 'kgx-muted', '搜尋或點選實體以查看關係。雙擊實體聚焦子圖，點選連線查看引文。'));
       const actions = element('div', 'kgx-actions');
       for (const node of this.model.roots.filter(Boolean)) actions.append(this.button(node.name, () => this.jump(node)));
@@ -1383,12 +1393,14 @@
         actions.append(this.button(node.name, () => this.jump(node)));
       }
       panel.append(actions);
-      const page = this.model.pages.get(this.scope);
-      if (page) panel.append(this.button('查閱 ' + page.label + ' 原圖', () => this.openSource({page_id:this.scope})));
+      const pageId = this.scope || (this.options.showPageFilter === false ? this.model.pages.keys().next().value : '');
+      const page = this.model.pages.get(pageId);
+      if (page) panel.append(this.button('查閱 ' + page.label + ' 原圖', () => this.openSource({page_id:pageId})));
     }
 
     nodeDetail(node, panel) {
       panel.append(element('h2', '', node.name), element('p', 'kgx-muted', node.type + ' · ' + node.id));
+      this.curationDetail(node, panel);
       if (node.aliases.length) panel.append(element('p', '', '別名　' + node.aliases.join('、')));
       if (node.note) panel.append(element('p', '', node.note));
       const actions = element('div', 'kgx-actions');
@@ -1424,6 +1436,7 @@
         this.selectEdge(edge);
       }, 'kgx-link');
       row.append(detail);
+      if (edge.curated) row.append(element('span', 'kgx-curated', '人工核定'));
       const other = node ? (node === edge.s ? edge.t : edge.s) : null;
       if (other && other !== node) {
         const jump = this.button('↗', () => this.jump(other), 'kgx-link');
@@ -1439,6 +1452,7 @@
 
     edgeDetail(edge, panel) {
       panel.append(element('h2', '', edge.rel + (edge.inferred ? '（依減味記載推得）' : '')));
+      this.curationDetail(edge, panel);
       if (this.mode === 'graph' && !this.isForce) panel.append(element('p', 'kgx-muted', '下列順序保留原關係方向。'));
       const actions = element('div', 'kgx-actions');
       actions.append(this.button(edge.s.name, () => this.jump(edge.s)), element('span', '', '→'), this.button(edge.t.name, () => this.jump(edge.t)));
@@ -1453,6 +1467,14 @@
       }
       this.sourceList(edge.sources, edge, panel);
       if (!edge.sources.length) panel.append(element('p', 'kgx-muted', '此條關係未載可定位的頁碼。'));
+    }
+
+    curationDetail(item, panel) {
+      if (!item.curated) return;
+      const detail = element('div', 'kgx-curation');
+      detail.append(element('span', 'kgx-curated', '人工核定'));
+      if (item.raw_ocr_values.length) detail.append(element('p', '', '原始 OCR：' + item.raw_ocr_values.join('、')));
+      panel.append(detail);
     }
 
     showChange(parent, child, panel) {
@@ -1624,6 +1646,7 @@
   }
 
   window.KnowledgeExplorer = {
+    normalizer,
     mount(root, data, options = {}) { return new Explorer(root, data, options); }
   };
 })();

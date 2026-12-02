@@ -71,8 +71,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException     # n
 
 from app.config import CONFIG                                            # noqa: E402
 from app.demo import demo_flags, load_demo_ocr, load_demo_questions        # noqa: E402
+from app import book_import
 from app import store, book_knowledge, book_export                        # noqa: E402
-from app.schemas import Answer, Block, Entity, GraphData, OCRResult, Triple, source_hash_of  # noqa: E402
+from app.schemas import Answer, Block, BookCuration, Entity, GraphData, OCRResult, Triple, source_hash_of  # noqa: E402
 from app import collation as collate_mod                         # noqa: E402
 from extract.rules import (candidate_triples,                           # noqa: E402
                            extract_all_audited,
@@ -97,7 +98,7 @@ from ocr.recognize import get_adapter, rec_model_name, resolve_rec_model   # noq
 from qa.disclaimer import DISCLAIMER, page_banner                          # noqa: E402
 from qa.disclaimer import out_of_scope_note, wrap                          # noqa: E402
 from qa.generate import generate_answer, answer as qa_answer                                # noqa: E402
-from qa.graph_qa import detect_intent, graph_answer as graph_qa_answer     # noqa: E402
+from qa.graph_qa import book_curated_answer, detect_intent, graph_answer as graph_qa_answer     # noqa: E402
 from qa.index import build_index                                           # noqa: E402
 from qa.index import kick_rebuild, rebuild_now                             # noqa: E402
 from qa.retrieve import retrieve_with_trace
@@ -448,7 +449,8 @@ def _snapshot_objects(page_id: str):
 
 @app.get("/", include_in_schema=False)
 def index_page():
-    return FileResponse(CONFIG.paths.web_dir / "index.html", media_type="text/html; charset=utf-8")
+    return FileResponse(CONFIG.paths.web_dir / "index.html", media_type="text/html; charset=utf-8",
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/home", include_in_schema=False)
@@ -470,9 +472,17 @@ def collate_page():
 
 
 
+class WebAssets(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if Path(path).suffix.lower() in {".css", ".js", ".html"}:
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 CONFIG.paths.uploads_dir.mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=str(CONFIG.paths.uploads_dir)), name="uploads")
-app.mount("/static", StaticFiles(directory=str(CONFIG.paths.web_dir)), name="static")
+app.mount("/static", WebAssets(directory=str(CONFIG.paths.web_dir)), name="static")
 
 
 # ------------------------------------------------------------------
@@ -588,6 +598,9 @@ def health():
         "current_page_id": _STATE["page_id"],
         "last_ingest": _STATE["last_ingest"],
         "modules": {
+            "book_import": {**book_import.pdf_backend_status(), "zip_ready": True,
+                            "max_archive_upload_mb": int(CONFIG.server.max_archive_upload_mb),
+                            "max_import_pages": int(CONFIG.server.max_import_pages)},
             "ocr": {"backend": (_STATE["ocr"].engine if _STATE["ocr"] else CONFIG.ocr.backend),
                     "rec_model_name": _rec_name,
                     "rec_model_source": _rec_src,
@@ -978,6 +991,27 @@ async def _upload_to_book(book_id, page_no, request_id, file, demo):
             dest.unlink(missing_ok=True)
 
 
+class _BookImportStart(BaseModel):
+    stage_id: StrictStr
+    book_id: Optional[StrictStr] = ""
+    title: Optional[StrictStr] = ""
+    author: Optional[StrictStr] = ""
+    dynasty: Optional[StrictStr] = ""
+    description: Optional[StrictStr] = ""
+    page_range: Optional[StrictStr] = ""
+    dpi: Optional[StrictInt] = None
+
+    class Config:
+        extra = "forbid"
+
+
+class _BookImportAction(BaseModel):
+    action: Literal["pause", "resume", "cancel", "retry_failed"]
+
+    class Config:
+        extra = "forbid"
+
+
 class _BookCreate(BaseModel):
     title: StrictStr
     description: StrictStr = ""
@@ -1022,7 +1056,12 @@ def _provided(model):
 async def _book_validation_error_handler(request, exc):
     status = {"book_not_found": 404, "page_no_conflict": 409, "request_id_conflict": 409,
               "upload_deleted": 409, "page_id_conflict": 409, "book_page_requires_rerun": 409,
-              "rerun_stale": 409, "page_not_found": 404, "collation_protected": 409}.get(exc.code, 400)
+              "rerun_stale": 409, "page_not_found": 404, "collation_protected": 409,
+              "knowledge_revision_conflict": 409, "curation_not_found": 404,
+              "import_job_not_found": 404, "import_item_not_found": 404,
+              "import_job_paused": 409, "import_job_cancelled": 409,
+              "import_item_busy": 409, "import_job_invalid_state": 409,
+              "import_job_exists": 409, "invalid_import_action": 400}.get(exc.code, 400)
     return JSONResponse(status_code=status, content={"code": exc.code, "detail": str(exc)})
 
 
@@ -1104,6 +1143,218 @@ def get_knowledge_search_mapping():
     return search_mapping()
 
 
+_CURATION_KINDS = ("formula_field_edit", "continuation_link", "unresolved_resolve", "conflict_note")
+_CURATION_STATUSES = ("active", "stale", "revoked")
+
+
+def _curation_error(message, code="invalid_curation"):
+    raise store.BookValidationError(code, message)
+
+
+def _nonempty(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _curation_payload(snapshot, kind, target_key, page_ids, payload, note):
+    """核对同一快照中的目标，并用纯聚合确认核定可实际应用。"""
+    from graph.book_aggregate import build_book_knowledge
+    from app.schemas import align_norm
+
+    pages = {item['page']['page_id']: item['page'] for item in snapshot['pages']}
+    if any(pid not in pages for pid in page_ids):
+        _curation_error("页面不存在或不属于该书", "page_not_in_book")
+    # 更新同一目标时先排除旧核定，恢复可验证的原始字段和候选。
+    working = dict(snapshot)
+    working['curations'] = [r for r in snapshot['curations']
+                            if not (r.status == 'active' and r.kind == kind and r.target_key == target_key)]
+    knowledge = build_book_knowledge(working)
+    marker = '__api_curation_validation__'
+    book_id = snapshot['book'].book_id
+    action = payload.get('action')
+
+    if kind == 'formula_field_edit':
+        if (len(page_ids) != 1 or not all(_nonempty(payload.get(k)) for k in
+                ('entry_id', 'field', 'curated_value')) or
+                'original_value' not in payload or not isinstance(payload['original_value'], str)):
+            _curation_error("方剂字段核定需要单页、条目、字段、字符串原值及非空核定值")
+        path = payload['field']
+        match = re.fullmatch(r'composition\[(0|[1-9][0-9]*)\]\.(herb|dose|processing|qualifier)', path)
+        if match:
+            try:
+                index = int(match.group(1))
+            except ValueError:
+                _curation_error("方剂字段路径无效")
+            key = match.group(2)
+            # 聚合后的续方行使用原来源条目和原行号写入，使字段编辑在合并前生效。
+            for group in knowledge['formulas']:
+                for entry in group['entries']:
+                    rows = entry.get('composition', [])
+                    if entry.get('entry_id') != payload['entry_id'] or index >= len(rows):
+                        continue
+                    row = rows[index]
+                    if (row.get('source_page_id') == page_ids[0] and _nonempty(row.get('source_entry_id'))
+                            and type(row.get('source_row_index')) is int and row['source_row_index'] >= 0):
+                        payload = dict(payload, entry_id=row['source_entry_id'],
+                                       field=f"composition[{row['source_row_index']}].{key}")
+                        path = payload['field']
+                        index = row['source_row_index']
+        if path != 'name' and not match:
+            _curation_error("方剂字段路径无效")
+        entries = [e for group in knowledge['formulas'] for e in group['entries']]
+        # 已合并的来源行在候选副本中保留其原条目 ID 和行序号。
+        entries += [e for hint in knowledge['cross_page_hints']
+                    for e in hint.get('source_candidates', []) + hint.get('target_entries', [])]
+        candidates = []
+        for entry in entries:
+            if entry.get('entry_id') != payload['entry_id'] or entry.get('page_id') != page_ids[0]:
+                continue
+            if path == 'name':
+                field = entry.get('name')
+            else:
+                rows = entry.get('composition', [])
+                if index >= len(rows):
+                    continue
+                row = rows[index]
+                field = (row.get('qualifier_field') or row.get('_qualifier_field')) if key == 'qualifier' else row.get(key)
+                if key == 'qualifier' and not isinstance(field, dict) and 'qualifier' in row:
+                    field = {'value': row['qualifier'], 'evidences': row.get('qualifier_evidences', [])}
+            if isinstance(field, dict) and field.get('raw_ocr_value', field.get('value')) == payload['original_value']:
+                candidates.append(field)
+        if not candidates:
+            _curation_error("方剂字段、原值或所属页面不匹配")
+    elif kind == 'continuation_link':
+        prev, nxt = payload.get('previous_page_id'), payload.get('next_page_id')
+        if (not _nonempty(prev) or not _nonempty(nxt) or len(page_ids) != 2 or
+                prev == nxt or set(page_ids) != {prev, nxt}):
+            _curation_error("续接必须对应两个依赖页")
+        a, b = pages[prev].get('page_no'), pages[nxt].get('page_no')
+        if type(a) is not int or type(b) is not int or a <= 0 or b != a + 1:
+            _curation_error("续接页号必须是连续的正整数")
+        hints = [h for h in knowledge['cross_page_hints'] if h.get('target_key') == target_key
+                 and h.get('previous_page_id') == prev and h.get('next_page_id') == nxt]
+        if len(hints) != 1 or action not in ('confirm', 'dismiss'):
+            _curation_error("续接目标或操作无效")
+        if action == 'confirm':
+            refs = payload.get('block_refs')
+            source = payload.get('source_entry_id')
+            if (not _nonempty(payload.get('target_entry_id')) or
+                    (source is not None and not _nonempty(source)) or
+                    (refs is not None and (not isinstance(refs, list) or not refs or
+                     any(not _nonempty(ref) for ref in refs) or len(set(refs)) != len(refs))) or
+                    (source is None and refs is None)):
+                _curation_error("确认续接需要目标条目及来源条目或块引用")
+    elif kind == 'unresolved_resolve':
+        if action not in ('assign', 'dismiss') or len(page_ids) != 1:
+            _curation_error("待核事项操作或依赖页无效")
+        for key in ('audit_fingerprint', 'line_id'):
+            if key in payload and not _nonempty(payload[key]):
+                _curation_error("审计定位字段必须是非空字符串")
+        rows = [r for r in knowledge['unresolved']['audits'] if r.get('target_key') == target_key
+                and r.get('page_id') == page_ids[0]
+                and ('audit_fingerprint' not in payload or r.get('fingerprint') == payload['audit_fingerprint'])
+                and ('line_id' not in payload or r.get('line_id') == payload['line_id'])]
+        if len(rows) != 1:
+            _curation_error("待核事项不存在或定位不唯一")
+        if action == 'assign':
+            name, typ = payload.get('subject_name'), payload.get('subject_type')
+            if (not _nonempty(name) or typ not in ('方剂', '药材') or
+                    not _nonempty(payload.get('relation')) or not _nonempty(payload.get('tail')) or
+                    payload['relation'] != rows[0].get('relation') or payload['tail'] != rows[0].get('tail')):
+                _curation_error("主体、关系或客体无效")
+            entities = knowledge['entities']
+            found = any(e.get('type') == typ and any(align_norm(name) == align_norm(alias)
+                        for alias in [e.get('name', '')] + e.get('aliases', [])) for e in entities)
+            if typ == '方剂':
+                found = found or any(align_norm(name) == align_norm(group.get('name', '')) and group.get('name')
+                                     for group in knowledge['formulas'])
+            if not found:
+                _curation_error("主体不存在于该书实体或方剂中")
+    else:
+        conflicts = knowledge['unresolved']['formula_differences'] + knowledge['unresolved']['graph_conflicts']
+        matches = [c for c in conflicts if c.get('conflict_key') == target_key
+                   and set(c.get('page_ids') or []) == set(page_ids)]
+        verdict = payload.get('verdict')
+        if len(matches) != 1 or verdict not in ('coexist', 'prefer_entry'):
+            _curation_error("冲突目标、依赖页或结论无效")
+        if verdict == 'prefer_entry' and payload.get('preferred_entry_id') not in (matches[0].get('entry_ids') or [matches[0].get('entry_id')]):
+            _curation_error("优先条目不属于该冲突")
+        if 'note' in payload and not isinstance(payload['note'], str):
+            _curation_error("核定说明必须是字符串")
+        note = note or payload.get('note', '')
+
+    record = {'curation_id': marker, 'book_id': book_id, 'kind': kind, 'target_key': target_key,
+              'page_ids': page_ids, 'source_hashes': {pid: pages[pid].get('source_hash') for pid in page_ids},
+              'payload': payload, 'note': note, 'status': 'active', 'created_at': '', 'updated_at': ''}
+    working['curations'].append(BookCuration.from_dict(record))
+    simulated = build_book_knowledge(working)
+
+    def applied(value):
+        if isinstance(value, dict):
+            return value.get('curation_id') == marker or any(applied(v) for v in value.values())
+        if isinstance(value, list):
+            return any(applied(v) for v in value)
+        return False
+
+    # curations 列表只是记录本身，不代表聚合器实际接受了它。
+    if not applied({k: v for k, v in simulated.items() if k != 'curations'}):
+        _curation_error("核定内容不能作用于该目标或缺少真实证据")
+    return note, payload
+
+
+@app.get("/api/books/{book_id}/curations")
+def get_book_curations(book_id: str, status: Optional[str] = None, kind: Optional[str] = None):
+    if status is not None and status not in _CURATION_STATUSES:
+        _curation_error("核定状态无效", "invalid_curation_status")
+    if kind is not None and kind not in _CURATION_KINDS:
+        _curation_error("核定类型无效", "invalid_curation_kind")
+    snapshot = store.read_knowledge_snapshot(book_id)
+    if book_id == '__unassigned__' or not snapshot or not snapshot.get('book'):
+        _book_not_found()
+    records = snapshot['curations']
+    return {'book_id': book_id,
+            'curations': [r.to_dict() for r in records if (status is None or r.status == status)
+                          and (kind is None or r.kind == kind)],
+            'counts': {s: sum(r.status == s for r in records) for s in _CURATION_STATUSES}}
+
+
+@app.post("/api/books/{book_id}/curations")
+def post_book_curation(book_id: str, body: Any = Body(...)):
+    if not isinstance(body, dict):
+        _curation_error("请求内容必须是字典")
+    if set(body) - {'kind', 'target_key', 'page_ids', 'payload', 'note'}:
+        _curation_error("请求包含未知字段")
+    kind, target_key = body.get('kind'), body.get('target_key')
+    page_ids, payload, note = body.get('page_ids'), body.get('payload'), body.get('note', '')
+    if not isinstance(kind, str) or kind not in _CURATION_KINDS:
+        _curation_error("核定类型无效", "invalid_curation_kind")
+    if not _nonempty(target_key):
+        _curation_error("核定目标不能为空", "invalid_target_key")
+    if (not isinstance(page_ids, list) or not page_ids or any(not _nonempty(pid) for pid in page_ids)
+            or len(set(page_ids)) != len(page_ids)):
+        _curation_error("依赖页必须是非空且不重复的页面 ID 列表", "invalid_page_ids")
+    if not isinstance(payload, dict) or not isinstance(note, str):
+        _curation_error("核定内容必须是字典，说明必须是字符串")
+    snapshot = store.read_knowledge_snapshot(book_id)
+    if book_id == '__unassigned__' or not snapshot or not snapshot.get('book'):
+        _book_not_found()
+    note, payload = _curation_payload(snapshot, kind, target_key, page_ids, payload, note)
+    record = store.upsert_book_curation(book_id, kind, target_key, page_ids=page_ids, payload=payload,
+                                        note=note, expected_revision=snapshot['knowledge_revision'])
+    knowledge = book_knowledge.refresh_book_knowledge(book_id)
+    return {'ok': True, 'curation': record.to_dict(), 'knowledge': knowledge}
+
+
+@app.delete("/api/books/{book_id}/curations/{curation_id}")
+def delete_book_curation(book_id: str, curation_id: str):
+    if store.get_book(book_id) is None:
+        _book_not_found()
+    record = store.revoke_book_curation(book_id, curation_id)
+    if record is None:
+        _curation_error("核定记录不存在", "curation_not_found")
+    knowledge = book_knowledge.refresh_book_knowledge(book_id)
+    return {'ok': True, 'curation': record.to_dict(), 'knowledge': knowledge}
+
+
 @app.get("/api/books/{book_id}/knowledge")
 def get_book_knowledge(book_id: str):
     return _knowledge(book_id)
@@ -1121,6 +1372,272 @@ def export_book_knowledge(book_id: str, format: Literal["json", "csv"] = "json")
         return Response(book_export.knowledge_csv(payload), media_type="text/csv; charset=utf-8", headers=headers)
     return Response(json.dumps(payload, ensure_ascii=False, allow_nan=False).encode('utf-8'),
                     media_type="application/json", headers=headers)
+
+
+def _imports_root() -> Path:
+    path = getattr(store.PATHS, "imports_dir", store.PATHS.store_dir / "imports")
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _book_uploads_dir() -> Path:
+    path = CONFIG.paths.uploads_dir
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _suggest_book_title(filename: str) -> str:
+    return Path(filename.replace("\\", "/")).stem.strip() or "导入古籍"
+
+
+@app.post("/api/books/import/stage")
+async def stage_book_import(file: UploadFile = File(...)):
+    original_name = file.filename or ""
+    suffix = Path(original_name.replace("\\", "/")).suffix.lower()
+    if suffix not in (".pdf", ".zip"):
+        raise HTTPException(status_code=400, detail="仅支持上传 PDF 或 ZIP 文件")
+    if suffix == ".pdf":
+        status = book_import.pdf_backend_status()
+        if not status["ready"]:
+            raise HTTPException(status_code=503, detail=status["note"])
+    stage_id = "imp-" + uuid.uuid4().hex[:16]
+    root = _imports_root()
+    stage_dir = root / stage_id
+    dest = stage_dir / f"source{suffix}"
+    limit_mb = int(CONFIG.server.max_archive_upload_mb)
+    total = 0
+    try:
+        stage_dir.mkdir(parents=True, exist_ok=False)
+        with dest.open("wb") as out:
+            while True:
+                chunk = await file.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > limit_mb * 1024 * 1024:
+                    raise HTTPException(status_code=413, detail=f"上传文件超过 {limit_mb} MB 上限")
+                out.write(chunk)
+        if total == 0:
+            raise HTTPException(status_code=400, detail="上传文件为空")
+        if suffix == ".pdf":
+            info = await run_in_threadpool(book_import.inspect_pdf, dest)
+        else:
+            info = await run_in_threadpool(
+                book_import.inspect_zip, dest,
+                max_single_bytes=int(CONFIG.server.max_upload_mb) * 1024 * 1024,
+                max_total_bytes=max(int(CONFIG.server.max_archive_upload_mb) * 4,
+                                    int(CONFIG.server.max_upload_mb) * int(CONFIG.server.max_import_pages)) * 1024 * 1024)
+        await run_in_threadpool(
+            store.create_staged_import, source_kind=info["source_kind"], filename=original_name,
+            storage_path=str(dest), total_source_pages=info["total_source_pages"],
+            skipped_count=info["skipped_count"], stage_items=info["items"], job_id=stage_id)
+    except book_import.PdfBackendUnavailableError as exc:
+        book_import.cleanup_dir(stage_dir, allowed_root=root)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        book_import.cleanup_dir(stage_dir, allowed_root=root)
+        raise HTTPException(status_code=400, detail=f"导入文件预检失败：{exc}") from exc
+    except HTTPException:
+        book_import.cleanup_dir(stage_dir, allowed_root=root)
+        raise
+    except store.BookValidationError:
+        book_import.cleanup_dir(stage_dir, allowed_root=root)
+        raise
+    except Exception as exc:
+        book_import.cleanup_dir(stage_dir, allowed_root=root)
+        logger.exception("暂存导入文件失败")
+        raise HTTPException(status_code=500, detail="暂存导入文件失败，请检查服务器日志") from exc
+    return {"stage_id": stage_id, "source_kind": info["source_kind"], "filename": original_name,
+            "suggested_title": _suggest_book_title(original_name),
+            "total_source_pages": info["total_source_pages"], "skipped_count": info["skipped_count"],
+            "skipped_samples": info["skipped_samples"], "max_import_pages": int(CONFIG.server.max_import_pages),
+            "preview_items": info["items"][:60]}
+
+
+@app.post("/api/books/import/start")
+def start_book_import(payload: _BookImportStart):
+    dpi = int(CONFIG.server.import_pdf_dpi) if payload.dpi is None else payload.dpi
+    if dpi not in (150, 200, 300):
+        raise HTTPException(status_code=400, detail="PDF 清晰度仅支持 150、200 或 300 DPI")
+    manifest = store.get_staged_import_manifest(payload.stage_id)
+    if manifest is None:
+        raise HTTPException(status_code=404, detail="暂存导入批次不存在或已启动，请重新上传")
+    job = manifest["job"]
+    if not Path(job.storage_path).is_file():
+        raise HTTPException(status_code=404, detail="暂存归档文件已丢失，请重新上传")
+    if job.source_kind == "pdf":
+        status = book_import.pdf_backend_status()
+        if not status["ready"]:
+            raise HTTPException(status_code=503, detail=status["note"])
+    page_range = payload.page_range or ""
+    try:
+        pages = book_import.parse_page_range(page_range, job.total_source_pages,
+                                             max_pages=int(CONFIG.server.max_import_pages))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"页码范围无效：{exc}") from exc
+    selected = set(pages)
+    selected_items = sorted((item for item in manifest["items"] if item["source_page_no"] in selected),
+                            key=lambda item: item["source_page_no"])
+    target_book_id = (payload.book_id or "").strip()
+    if target_book_id:
+        if store.get_book(target_book_id) is None:
+            _book_not_found()
+    else:
+        title = (payload.title or "").strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="新建书籍时书名不能为空")
+        book = store.create_book(title, author=payload.author or "", dynasty=payload.dynasty or "",
+                                 description=payload.description or "")
+        target_book_id = book.book_id
+    activated = store.activate_import_job(payload.stage_id, book_id=target_book_id,
+                                          page_range=page_range.strip(), dpi=dpi, selected_items=selected_items)
+    return {"ok": True, "book": _book_summary(_knowledge(target_book_id)),
+            "job": activated["job"].to_dict(), "items": [item.to_dict() for item in activated["items"]]}
+
+
+@app.get("/api/books/{book_id}/imports")
+def list_book_imports(book_id: str):
+    if store.get_book(book_id) is None:
+        _book_not_found()
+    return {"book_id": book_id, "jobs": [job.to_dict() for job in store.list_book_imports(book_id)]}
+
+
+@app.get("/api/books/{book_id}/imports/{job_id}")
+def get_book_import(book_id: str, job_id: str):
+    if store.get_book(book_id) is None:
+        _book_not_found()
+    detail = store.get_import_job(job_id, book_id=book_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="导入批次不存在")
+    return {"job": detail["job"].to_dict(), "items": [item.to_dict() for item in detail["items"]]}
+
+
+async def _process_import_step(book_id: str, job_id: str, item_id: Optional[str] = None):
+    if store.get_book(book_id) is None:
+        _book_not_found()
+    _check_ocr_adapter()
+    claim = await run_in_threadpool(store.claim_next_import_item, job_id, book_id=book_id, item_id=item_id)
+    job = claim["job"]
+    if claim["done"]:
+        if job.status == "completed":
+            book_import.cleanup_dir(Path(job.storage_path).parent, allowed_root=_imports_root())
+        return {"ok": True, "done": True, "item": None, "job": job.to_dict(),
+                "page_result": None, "book_summary": _book_summary(_knowledge(book_id))}
+    if claim["already_succeeded"]:
+        return {"ok": True, "done": job.pending_count == 0, "already_succeeded": True,
+                "item": claim["item"].to_dict(), "job": job.to_dict(), "page_result": None,
+                "book_summary": _book_summary(_knowledge(book_id))}
+    item = claim["item"]
+    dest = None
+    try:
+        max_single_bytes = int(CONFIG.server.max_upload_mb) * 1024 * 1024
+        if job.source_kind == "pdf":
+            raw, suffix = await run_in_threadpool(book_import.render_pdf_page, Path(job.storage_path),
+                                                   item.source_page_no, dpi=job.dpi, max_bytes=max_single_bytes)
+        else:
+            raw, suffix = await run_in_threadpool(book_import.extract_zip_image, Path(job.storage_path),
+                                                   item.member_name, max_single_bytes=max_single_bytes)
+        _check_image_bytes(raw)
+        request_id = f"import:{job_id}:{item.item_index}"
+        signature = hashlib.sha256(json.dumps(
+            [book_id, job_id, item.item_index, hashlib.sha256(raw).hexdigest()],
+            ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+        receipt = await run_in_threadpool(store.get_upload_receipt, request_id, signature)
+        if receipt is not None:
+            response = receipt
+        else:
+            while True:
+                candidate = _book_uploads_dir() / f"{new_page_id()}{suffix}"
+                try:
+                    with candidate.open("xb") as out:
+                        dest = candidate
+                        out.write(raw)
+                    break
+                except FileExistsError:
+                    continue
+            pid = "upload-" + uuid.uuid4().hex
+            ocr = await run_in_threadpool(run_ocr, str(dest), pid)
+            if ocr.is_demo or not ocr.model_loaded:
+                raise HTTPException(status_code=503, detail="OCR 未能产生真实识别结果，请检查模型与运行环境")
+            ocr.notes.append(f"导入来源：{job.filename}，{item.source_label}，"
+                             f"{len(raw) / 1024:.0f} KB，识别模型 {rec_model_name()}。")
+            for attempt in range(3):
+                allocated_no = await run_in_threadpool(store.next_page_no, book_id)
+                try:
+                    response = await run_in_threadpool(
+                        _ingest, ocr, book_id=book_id, page_no=allocated_no,
+                        upload_request={"request_id": request_id, "signature": signature})
+                    break
+                except store.BookValidationError as exc:
+                    if exc.code != "page_no_conflict" or attempt == 2:
+                        raise
+            if response.get("_upload_replay"):
+                dest.unlink(missing_ok=True)
+                dest = None
+        page_id = response["page_id"]
+        page_meta = await run_in_threadpool(store.get_page_metadata, page_id)
+        final_page_no = page_meta["page_no"]
+        page_result_response = await run_in_threadpool(_upload_response, response)
+        page_result = json.loads(page_result_response.body)
+        finished = await run_in_threadpool(store.finish_import_item, job_id, item.item_id,
+                                           succeeded=True, page_id=page_id, target_page_no=final_page_no)
+    except book_import.PdfBackendUnavailableError as exc:
+        if dest is not None and not store.image_is_referenced(str(dest)):
+            dest.unlink(missing_ok=True)
+        await run_in_threadpool(store.finish_import_item, job_id, item.item_id, succeeded=False, error=str(exc))
+        raise HTTPException(status_code=503, detail=f"PDF 后端不可用：{exc}") from exc
+    except Exception as exc:
+        if dest is not None and not store.image_is_referenced(str(dest)):
+            dest.unlink(missing_ok=True)
+        if isinstance(exc, HTTPException):
+            err_msg = str(exc.detail)
+        elif isinstance(exc, (store.BookValidationError, ValueError)):
+            err_msg = str(exc)
+        else:
+            logger.exception("导入页面处理失败")
+            err_msg = f"导入页面处理失败：{type(exc).__name__}"
+        finished = await run_in_threadpool(store.finish_import_item, job_id, item.item_id,
+                                           succeeded=False, error=err_msg)
+        return {"ok": False, "done": finished["job"].pending_count == 0,
+                "item": finished["item"].to_dict(), "job": finished["job"].to_dict(),
+                "page_result": None, "book_summary": _book_summary(_knowledge(book_id)), "error": err_msg}
+
+
+    _refresh_books(book_id)
+    book_summary = _book_summary(_knowledge(book_id))
+    if finished["job"].status == "completed":
+        book_import.cleanup_dir(Path(finished["job"].storage_path).parent, allowed_root=_imports_root())
+    return {"ok": True, "done": finished["job"].pending_count == 0,
+            "item": finished["item"].to_dict(), "job": finished["job"].to_dict(),
+            "page_result": page_result, "book_summary": book_summary}
+
+
+@app.post("/api/books/{book_id}/imports/{job_id}/next")
+async def process_next_import_item(book_id: str, job_id: str):
+    return await _process_import_step(book_id, job_id)
+
+
+@app.post("/api/books/{book_id}/imports/{job_id}/items/{item_id}/process")
+async def process_import_item(book_id: str, job_id: str, item_id: str):
+    return await _process_import_step(book_id, job_id, item_id)
+
+
+@app.patch("/api/books/{book_id}/imports/{job_id}")
+def update_book_import(book_id: str, job_id: str, payload: _BookImportAction):
+    if store.get_book(book_id) is None:
+        _book_not_found()
+    res = store.update_import_job_action(job_id, payload.action, book_id=book_id)
+    return {"ok": True, "job": res["job"].to_dict(), "items": [item.to_dict() for item in res["items"]]}
+
+
+@app.delete("/api/books/{book_id}/imports/{job_id}")
+def delete_book_import(book_id: str, job_id: str):
+    if store.get_book(book_id) is None:
+        _book_not_found()
+    res = store.delete_import_job(job_id, book_id=book_id)
+    if not res["deleted"]:
+        raise HTTPException(status_code=404, detail="导入批次不存在")
+    return {"ok": True, **res}
 
 
 @app.get("/api/books/{book_id}")
@@ -1771,6 +2288,17 @@ app.delete("/api/pages/{page_id:path}")(delete_page)
 # ③ 图谱
 # ------------------------------------------------------------------
 
+@app.get("/api/pages/{page_id:path}/graph")
+def get_page_graph(page_id: str):
+    """按入库页返回带原图出处的图谱，与整书、全库使用同一聚合逻辑。"""
+    snapshot = store.read_knowledge_snapshot(page_id=page_id)
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="未找到该页面")
+    page = snapshot["pages"][0]["page"]
+    return {**aggregate_graph(snapshot), "page_id": page_id, "book_id": page["book_id"],
+            "page_no": page["page_no"], "scope": "page"}
+
+
 @app.get("/api/graph")
 def get_graph(page_id: Optional[str] = None, book_id: Optional[str] = None,
               scope: Optional[str] = None):
@@ -1817,6 +2345,13 @@ def _book_qa(question, snapshot, page_id, mode, history):
     """用同一书籍快照逐页核验图谱，并限制原文和向量候选。"""
     pages = [entry for entry in snapshot["pages"]
              if not page_id or entry["page"]["page_id"] == page_id]
+    if any((c.status if isinstance(c, BookCuration) else c.get("status")
+            if isinstance(c, dict) else None) == "active"
+           for c in snapshot.get("curations", [])):
+        knowledge = book_knowledge.build_book_knowledge(snapshot)
+        curated_answer = book_curated_answer(question, knowledge, pages)
+        if curated_answer and not curated_answer.refused and curated_answer.objects:
+            return curated_answer
     ids = {entry["page"]["page_id"] for entry in pages}
     blocks = [block for entry in pages for block in entry["blocks"]]
     graph_results = []

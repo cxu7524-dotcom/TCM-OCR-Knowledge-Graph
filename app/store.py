@@ -30,13 +30,13 @@ import secrets
 import sqlite3
 import threading
 from functools import wraps
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .config import CONFIG
 from .schemas import (
-    Answer, Block, Book, Entity, GraphData, OCRResult, Triple,
+    Answer, Block, Book, BookCuration, BookImportJob, BookImportItem, CURATION_KINDS, Entity, GraphData, OCRResult, Triple,
     source_hash_of,
 )
 
@@ -84,7 +84,7 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
-SCHEMA_VERSION = "6"
+SCHEMA_VERSION = "7"
 
 DDL = """
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -121,6 +121,48 @@ CREATE TABLE IF NOT EXISTS books (
     updated_at         TEXT NOT NULL DEFAULT '',
     knowledge_revision INTEGER NOT NULL DEFAULT 0
 );
+
+-- 书级人工核定记录：来源页、页哈希映射和内容以 JSON 文本保存。
+CREATE TABLE IF NOT EXISTS book_curations (
+    curation_id   TEXT PRIMARY KEY,
+    book_id       TEXT NOT NULL,
+    kind          TEXT NOT NULL,
+    target_key    TEXT NOT NULL,
+    page_ids      TEXT NOT NULL DEFAULT '[]',
+    source_hashes TEXT NOT NULL DEFAULT '{}',
+    payload       TEXT NOT NULL DEFAULT '{}',
+    note          TEXT DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'active',
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_curations_book ON book_curations(book_id, status);
+CREATE INDEX IF NOT EXISTS ix_curations_target ON book_curations(book_id, kind, target_key);
+-- 同一书、类型和目标最多有一条生效记录，历史记录不受限制。
+CREATE UNIQUE INDEX IF NOT EXISTS ux_curations_active
+    ON book_curations(book_id, kind, target_key) WHERE status = 'active';
+
+CREATE TABLE IF NOT EXISTS book_import_jobs (
+    job_id TEXT PRIMARY KEY, book_id TEXT NOT NULL DEFAULT '',
+    source_kind TEXT NOT NULL DEFAULT '', filename TEXT NOT NULL DEFAULT '',
+    storage_path TEXT NOT NULL DEFAULT '', page_range TEXT NOT NULL DEFAULT '',
+    dpi INTEGER NOT NULL DEFAULT 200, status TEXT NOT NULL DEFAULT 'staged',
+    total_source_pages INTEGER NOT NULL DEFAULT 0, selected_count INTEGER NOT NULL DEFAULT 0,
+    succeeded_count INTEGER NOT NULL DEFAULT 0, failed_count INTEGER NOT NULL DEFAULT 0,
+    pending_count INTEGER NOT NULL DEFAULT 0, skipped_count INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '', stage_manifest TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS ix_import_jobs_book ON book_import_jobs(book_id, updated_at);
+CREATE TABLE IF NOT EXISTS book_import_items (
+    item_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, book_id TEXT NOT NULL DEFAULT '',
+    item_index INTEGER NOT NULL DEFAULT 0, source_page_no INTEGER NOT NULL DEFAULT 0,
+    source_label TEXT NOT NULL DEFAULT '', member_name TEXT NOT NULL DEFAULT '',
+    target_page_no INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending',
+    page_id TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_import_items_job ON book_import_items(job_id, item_index);
 
 CREATE TABLE IF NOT EXISTS pages (
     page_id       TEXT PRIMARY KEY,
@@ -288,7 +330,18 @@ def _schema_is_current(conn: sqlite3.Connection) -> bool:
     version = conn.execute(
         "SELECT value FROM schema_meta WHERE key='version'"
     ).fetchone()
-    return version is not None and version[0] == SCHEMA_VERSION
+    if version is None or version[0] != SCHEMA_VERSION:
+        return False
+    # 缺少任何必需的表或索引时进入补建事务。
+    required = {("table", "book_curations"), ("index", "ix_curations_book"),
+                ("index", "ix_curations_target"), ("index", "ux_curations_active"),
+                ("table", "book_import_jobs"), ("table", "book_import_items"),
+                ("index", "ix_import_jobs_book"), ("index", "ix_import_items_job")}
+    present = {(row[0], row[1]) for row in conn.execute(
+        "SELECT type, name FROM sqlite_master WHERE tbl_name IN "
+        "('book_curations','book_import_jobs','book_import_items')"
+    )}
+    return required <= present
 
 
 def init_db() -> str:
@@ -509,7 +562,7 @@ def save_page(
             if previous is not None:
                 conn.rollback()
                 return {"upload_replay": previous}
-        current = conn.execute("SELECT book_id,page_no,identity_token,success_generation,image_path,content_version FROM pages WHERE page_id=?",
+        current = conn.execute("SELECT book_id,page_no,source_hash,identity_token,success_generation,image_path,content_version FROM pages WHERE page_id=?",
                                (ocr.page_id,)).fetchone()
         if collation is not None and current is None:
             raise CollationConflict(collation.get("base_version") or 0, 0, "页面已删除")
@@ -656,6 +709,11 @@ def save_page(
         if formula_extraction is not None:
             conn.execute("INSERT OR REPLACE INTO formula_extractions(page_id,payload) VALUES(?,?)",
                          (ocr.page_id, json.dumps(formula_extraction, ensure_ascii=False)))
+        if current:
+            stored = conn.execute("SELECT book_id,page_no,source_hash FROM pages WHERE page_id=?",
+                                  (ocr.page_id,)).fetchone()
+            if any(current[key] != stored[key] for key in ("book_id", "page_no", "source_hash")):
+                _stale_invalid_curations(conn, current["book_id"], stored["book_id"])
         _touch_books(conn, current["book_id"] if current else None, target_book)
         if upload_request:
             response = dict(upload_request["response"], ingest=stat)
@@ -778,6 +836,355 @@ class BookValidationError(ValueError):
         super().__init__(message)
 
 
+def _import_job(conn: sqlite3.Connection, job_id: str, book_id: Optional[str] = None):
+    row = conn.execute("SELECT * FROM book_import_jobs WHERE job_id=?", (job_id,)).fetchone()
+    if row is None or (book_id is not None and row["book_id"] != book_id):
+        raise BookValidationError("import_job_not_found", "导入批次不存在")
+    return BookImportJob.from_dict(dict(row))
+
+
+def _import_items(conn: sqlite3.Connection, job_id: str) -> List[BookImportItem]:
+    return [BookImportItem.from_dict(dict(row)) for row in conn.execute(
+        "SELECT * FROM book_import_items WHERE job_id=? ORDER BY item_index", (job_id,))]
+
+
+def _recompute_import_job_counts(conn: sqlite3.Connection, job_id: str) -> None:
+    counts = {row[0]: row[1] for row in conn.execute(
+        "SELECT status,COUNT(*) FROM book_import_items WHERE job_id=? GROUP BY status", (job_id,))}
+    conn.execute("UPDATE book_import_jobs SET succeeded_count=?,failed_count=?,pending_count=? WHERE job_id=?",
+                 (counts.get('succeeded', 0), counts.get('failed', 0),
+                  counts.get('pending', 0) + counts.get('processing', 0), job_id))
+
+
+def _recover_stale_import_items(conn: sqlite3.Connection, job_id: Optional[str] = None,
+                                timeout_seconds: int = 120) -> int:
+    cutoff = (datetime.now() - timedelta(seconds=timeout_seconds)).strftime("%Y-%m-%d %H:%M:%S")
+    where = "status='processing' AND updated_at<=?"
+    args: List[Any] = [cutoff]
+    if job_id is not None:
+        where += " AND job_id=?"
+        args.append(job_id)
+    affected = [row[0] for row in conn.execute(
+        "SELECT DISTINCT job_id FROM book_import_items WHERE " + where, args)]
+    count = conn.execute("UPDATE book_import_items SET status='pending',updated_at=? WHERE " + where,
+                         [_now(), *args]).rowcount
+    for affected_id in affected:
+        _recompute_import_job_counts(conn, affected_id)
+        conn.execute("UPDATE book_import_jobs SET status='paused',updated_at=? "
+                     "WHERE job_id=? AND status='running' AND NOT EXISTS "
+                     "(SELECT 1 FROM book_import_items WHERE job_id=? AND status='processing')",
+                     (_now(), affected_id, affected_id))
+    return count
+
+
+def _cleanup_import_path(storage_path: str) -> bool:
+    if not storage_path:
+        return False
+    from .book_import import cleanup_dir
+    return cleanup_dir(Path(storage_path).parent,
+                       allowed_root=getattr(PATHS, "imports_dir", PATHS.store_dir / "imports"))
+
+
+@_page_locked
+def create_staged_import(*, source_kind: str, filename: str, storage_path: str,
+                         total_source_pages: int, skipped_count: int = 0,
+                         stage_items: Optional[List[Dict[str, Any]]] = None,
+                         job_id: Optional[str] = None, stale_stage_hours: int = 24) -> BookImportJob:
+    init_db()
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        cutoff = (datetime.now() - timedelta(hours=stale_stage_hours)).strftime("%Y-%m-%d %H:%M:%S")
+        stale = conn.execute("SELECT job_id,storage_path FROM book_import_jobs "
+                             "WHERE status='staged' AND updated_at<=? AND NOT EXISTS "
+                             "(SELECT 1 FROM book_import_items WHERE job_id=book_import_jobs.job_id)",
+                             (cutoff,)).fetchall()
+        conn.executemany("DELETE FROM book_import_jobs WHERE job_id=?", [(row['job_id'],) for row in stale])
+        job_id = job_id or "imp-" + secrets.token_hex(8)
+        if conn.execute("SELECT 1 FROM book_import_jobs WHERE job_id=?", (job_id,)).fetchone():
+            raise BookValidationError("import_job_exists", "导入批次已存在")
+        now = _now()
+        conn.execute("INSERT INTO book_import_jobs "
+                     "(job_id,source_kind,filename,storage_path,total_source_pages,skipped_count,"
+                     "stage_manifest,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                     (job_id, source_kind, filename, storage_path, total_source_pages, skipped_count,
+                      json.dumps(stage_items or [], ensure_ascii=False), now, now))
+        job = _import_job(conn, job_id)
+        conn.commit()
+        for row in stale:
+            _cleanup_import_path(row['storage_path'])
+        return job
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_staged_import_manifest(job_id: str) -> Optional[Dict[str, Any]]:
+    init_db()
+    conn = connect()
+    try:
+        row = conn.execute("SELECT * FROM book_import_jobs WHERE job_id=? AND status='staged'", (job_id,)).fetchone()
+        if row is None:
+            return None
+        items = json.loads(row['stage_manifest'])
+        return {"job": BookImportJob.from_dict(dict(row)), "items": items}
+    finally:
+        conn.close()
+
+
+@_page_locked
+def activate_import_job(job_id: str, *, book_id: str, page_range: str, dpi: int,
+                        selected_items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    init_db()
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        job = _import_job(conn, job_id)
+        if job.status != 'staged':
+            raise BookValidationError("import_job_invalid_state", "导入批次状态不允许启动")
+        if not conn.execute("SELECT 1 FROM books WHERE book_id=?", (book_id,)).fetchone():
+            raise BookValidationError("book_not_found", "书籍不存在")
+        now = _now()
+        conn.executemany("INSERT INTO book_import_items "
+                         "(item_id,job_id,book_id,item_index,source_page_no,source_label,member_name,updated_at) "
+                         "VALUES (?,?,?,?,?,?,?,?)",
+                         [(f"{job_id}:{idx}", job_id, book_id, idx, item.get('source_page_no', 0),
+                           item.get('source_label', ''), item.get('member_name', ''), now)
+                          for idx, item in enumerate(selected_items, 1)])
+        conn.execute("UPDATE book_import_jobs SET book_id=?,page_range=?,dpi=?,status='ready',"
+                     "selected_count=?,succeeded_count=0,failed_count=0,pending_count=?,error='',updated_at=? "
+                     "WHERE job_id=?", (book_id, page_range, dpi, len(selected_items), len(selected_items), now, job_id))
+        result = {"job": _import_job(conn, job_id), "items": _import_items(conn, job_id)}
+        conn.commit()
+        return result
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@_page_locked
+def list_book_imports(book_id: str, *, timeout_seconds: int = 120) -> List[BookImportJob]:
+    init_db()
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        _recover_stale_import_items(conn, timeout_seconds=timeout_seconds)
+        jobs = [BookImportJob.from_dict(dict(row)) for row in conn.execute(
+            "SELECT * FROM book_import_jobs WHERE book_id=? AND status<>'staged' "
+            "ORDER BY updated_at DESC,created_at DESC", (book_id,))]
+        conn.commit()
+        return jobs
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@_page_locked
+def get_import_job(job_id: str, *, book_id: Optional[str] = None, include_items: bool = True,
+                   timeout_seconds: int = 120) -> Optional[Dict[str, Any]]:
+    init_db()
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        _recover_stale_import_items(conn, job_id, timeout_seconds)
+        row = conn.execute("SELECT * FROM book_import_jobs WHERE job_id=?", (job_id,)).fetchone()
+        result = None
+        if row is not None and (book_id is None or row['book_id'] == book_id):
+            result = {"job": BookImportJob.from_dict(dict(row)),
+                      "items": _import_items(conn, job_id) if include_items else []}
+        conn.commit()
+        return result
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@_page_locked
+def claim_next_import_item(job_id: str, *, book_id: Optional[str] = None, item_id: Optional[str] = None,
+                           timeout_seconds: int = 120) -> Dict[str, Any]:
+    init_db()
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        pre_status = _import_job(conn, job_id, book_id).status
+        recovered = _recover_stale_import_items(conn, job_id, timeout_seconds)
+        job = _import_job(conn, job_id, book_id)
+        recovered_running = pre_status == 'running' and recovered > 0
+        if job.status == 'cancelled':
+            raise BookValidationError("import_job_cancelled", "导入批次已取消")
+        if job.status == 'staged':
+            raise BookValidationError("import_job_invalid_state", "导入批次尚未启动")
+        if item_id is not None:
+            row = conn.execute("SELECT * FROM book_import_items WHERE job_id=? AND item_id=?", (job_id, item_id)).fetchone()
+            if row is None:
+                raise BookValidationError("import_item_not_found", "导入页条目不存在")
+            item = BookImportItem.from_dict(dict(row))
+            if item.status == 'succeeded':
+                conn.commit()
+                return {"job": job, "item": item, "already_succeeded": True, "done": False}
+            if item.status == 'processing':
+                raise BookValidationError("import_item_busy", "该页面正在识别中，请稍候")
+            if item.status == 'pending' and job.status == 'paused' and not recovered_running:
+                raise BookValidationError("import_job_paused", "导入批次已暂停，请先点击继续")
+            if item.status not in ('pending', 'failed'):
+                raise BookValidationError("import_job_invalid_state", "导入页状态不允许处理")
+        else:
+            if job.status == 'paused' and not recovered_running:
+                raise BookValidationError("import_job_paused", "导入批次已暂停，请先点击继续")
+            if conn.execute("SELECT 1 FROM book_import_items WHERE job_id=? AND status='processing'", (job_id,)).fetchone():
+                raise BookValidationError("import_item_busy", "当前已有页面正在识别中，请稍候")
+            row = conn.execute("SELECT * FROM book_import_items WHERE job_id=? AND status='pending' "
+                               "ORDER BY item_index LIMIT 1", (job_id,)).fetchone()
+            if row is None:
+                _recompute_import_job_counts(conn, job_id)
+                job = _import_job(conn, job_id)
+                conn.execute("UPDATE book_import_jobs SET status=?,updated_at=? WHERE job_id=?",
+                             ('completed_with_errors' if job.failed_count else 'completed', _now(), job_id))
+                result = {"job": _import_job(conn, job_id), "item": None, "already_succeeded": False, "done": True}
+                conn.commit()
+                return result
+            item = BookImportItem.from_dict(dict(row))
+        now = _now()
+        conn.execute("UPDATE book_import_items SET status='processing',error='',updated_at=? WHERE item_id=?", (now, item.item_id))
+        conn.execute("UPDATE book_import_jobs SET status='running',updated_at=? WHERE job_id=?", (now, job_id))
+        _recompute_import_job_counts(conn, job_id)
+        row = conn.execute("SELECT * FROM book_import_items WHERE item_id=?", (item.item_id,)).fetchone()
+        result = {"job": _import_job(conn, job_id), "item": BookImportItem.from_dict(dict(row)),
+                  "already_succeeded": False, "done": False}
+        conn.commit()
+        return result
+    except BookValidationError:
+        conn.commit()
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@_page_locked
+def finish_import_item(job_id: str, item_id: str, *, succeeded: bool, page_id: str = "",
+                       target_page_no: int = 0, error: str = "") -> Dict[str, Any]:
+    init_db()
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        job = _import_job(conn, job_id)
+        row = conn.execute("SELECT * FROM book_import_items WHERE job_id=? AND item_id=?", (job_id, item_id)).fetchone()
+        if row is None:
+            raise BookValidationError("import_item_not_found", "导入页条目不存在")
+        if row['status'] != 'processing':
+            raise BookValidationError("import_job_invalid_state", "导入页状态不允许完成")
+        now = _now()
+        conn.execute("UPDATE book_import_items SET status=?,page_id=?,target_page_no=?,error=?,updated_at=? "
+                     "WHERE item_id=?", ('succeeded' if succeeded else 'failed', page_id if succeeded else '',
+                                         target_page_no if succeeded else 0, '' if succeeded else error, now, item_id))
+        _recompute_import_job_counts(conn, job_id)
+        job = _import_job(conn, job_id)
+        if job.status not in ('paused', 'cancelled') and job.pending_count == 0:
+            status = 'completed_with_errors' if job.failed_count else 'completed'
+        else:
+            status = job.status
+        conn.execute("UPDATE book_import_jobs SET status=?,updated_at=? WHERE job_id=?", (status, now, job_id))
+        item = conn.execute("SELECT * FROM book_import_items WHERE item_id=?", (item_id,)).fetchone()
+        result = {"job": _import_job(conn, job_id), "item": BookImportItem.from_dict(dict(item))}
+        conn.commit()
+        return result
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@_page_locked
+def update_import_job_action(job_id: str, action: str, *, book_id: Optional[str] = None) -> Dict[str, Any]:
+    if action not in ('pause', 'resume', 'cancel', 'retry_failed'):
+        raise BookValidationError("invalid_import_action", "无效的导入操作")
+    init_db()
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        _recover_stale_import_items(conn, job_id)
+        job = _import_job(conn, job_id, book_id)
+        if job.status == 'staged':
+            raise BookValidationError("import_job_invalid_state", "导入批次尚未启动")
+        if job.status == 'cancelled':
+            raise BookValidationError("import_job_cancelled", "导入批次已取消")
+        now = _now()
+        if action == 'pause':
+            if job.status not in ('ready', 'running', 'paused'):
+                raise BookValidationError("import_job_invalid_state", "导入批次状态不允许暂停")
+            status = 'paused'
+        elif action == 'resume':
+            if job.status not in ('paused', 'ready', 'running'):
+                raise BookValidationError("import_job_invalid_state", "导入批次状态不允许继续")
+            _recompute_import_job_counts(conn, job_id)
+            job = _import_job(conn, job_id)
+            active = conn.execute("SELECT 1 FROM book_import_items WHERE job_id=? AND status='processing'", (job_id,)).fetchone()
+            status = ('running' if active else 'ready') if job.pending_count else (
+                'completed_with_errors' if job.failed_count else 'completed')
+        elif action == 'cancel':
+            skipped = conn.execute("UPDATE book_import_items SET status='skipped',updated_at=? "
+                                   "WHERE job_id=? AND status='pending'", (now, job_id)).rowcount
+            conn.execute("UPDATE book_import_jobs SET skipped_count=skipped_count+? WHERE job_id=?", (skipped, job_id))
+            _recompute_import_job_counts(conn, job_id)
+            status = 'cancelled'
+        else:
+            conn.execute("UPDATE book_import_items SET status='pending',error='',updated_at=? "
+                         "WHERE job_id=? AND status='failed'", (now, job_id))
+            _recompute_import_job_counts(conn, job_id)
+            job = _import_job(conn, job_id)
+            status = 'ready' if job.pending_count else ('completed_with_errors' if job.failed_count else 'completed')
+        conn.execute("UPDATE book_import_jobs SET status=?,updated_at=? WHERE job_id=?", (status, now, job_id))
+        result = {"job": _import_job(conn, job_id), "items": _import_items(conn, job_id)}
+        conn.commit()
+        if action == 'cancel':
+            _cleanup_import_path(job.storage_path)
+        return result
+    except BookValidationError:
+        conn.commit()
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+update_import_job = update_import_job_action
+
+
+@_page_locked
+def delete_import_job(job_id: str, *, book_id: Optional[str] = None) -> Dict[str, Any]:
+    init_db()
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM book_import_jobs WHERE job_id=?", (job_id,)).fetchone()
+        if row is None or (book_id is not None and row['book_id'] != book_id):
+            conn.commit()
+            return {"deleted": False, "job_id": job_id, "cleaned": False}
+        conn.execute("DELETE FROM book_import_items WHERE job_id=?", (job_id,))
+        conn.execute("DELETE FROM book_import_jobs WHERE job_id=?", (job_id,))
+        conn.commit()
+        return {"deleted": True, "job_id": job_id, "cleaned": _cleanup_import_path(row['storage_path'])}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def _upload_receipt(conn, request_id: str, signature: str):
     row = conn.execute("SELECT signature,page_id,response,deleted FROM upload_requests WHERE request_id=?",
                        (request_id,)).fetchone()
@@ -844,6 +1251,182 @@ def _touch_books(conn: sqlite3.Connection, *book_ids: Optional[str]) -> None:
                      (_now(), book_id))
 
 
+def _decode_book_curation(row: sqlite3.Row) -> BookCuration:
+    """解码数据库记录；也供持有快照事务的调用方使用。"""
+    data = dict(row)
+    for field in ("page_ids", "source_hashes", "payload"):
+        data[field] = json.loads(data[field])
+    return BookCuration.from_dict(data)
+
+
+def _list_book_curations(conn: sqlite3.Connection, book_id: str, *,
+                         status: Optional[str] = None,
+                         kind: Optional[str] = None) -> List[BookCuration]:
+    """在调用方的连接和事务中读取核定记录。"""
+    sql = "SELECT * FROM book_curations WHERE book_id=?"
+    args: List[Any] = [book_id]
+    if status is not None:
+        sql += " AND status=?"
+        args.append(status)
+    if kind is not None:
+        sql += " AND kind=?"
+        args.append(kind)
+    sql += " ORDER BY created_at, curation_id"
+    return [_decode_book_curation(row) for row in conn.execute(sql, args)]
+
+
+def _stale_invalid_curations(conn: sqlite3.Connection, *book_ids: Optional[str]) -> None:
+    """按事务内的当前页面事实失效核定；版本由页面操作的调用方更新。"""
+    for book_id in set(book_ids) - {None, ""}:
+        pages = {row["page_id"]: row for row in conn.execute(
+            "SELECT page_id,page_no,source_hash FROM pages WHERE book_id=?", (book_id,))}
+        for record in _list_book_curations(conn, book_id, status="active"):
+            invalid = any(pid not in pages or pages[pid]["source_hash"] != record.source_hashes.get(pid)
+                          for pid in record.page_ids)
+            if not invalid and record.kind == "continuation_link":
+                previous = pages.get(record.payload.get("previous_page_id"))
+                following = pages.get(record.payload.get("next_page_id"))
+                invalid = (previous is None or following is None or
+                           not isinstance(previous["page_no"], int) or
+                           not isinstance(following["page_no"], int) or
+                           following["page_no"] != previous["page_no"] + 1)
+            if invalid:
+                conn.execute("UPDATE book_curations SET status='stale',updated_at=? "
+                             "WHERE curation_id=? AND status='active'", (_now(), record.curation_id))
+
+
+@_page_locked
+def upsert_book_curation(book_id: str, kind: str, target_key: str, *,
+                         page_ids: List[str], payload: Dict[str, Any], note: str = "",
+                         curation_id: Optional[str] = None,
+                         expected_revision: Optional[int] = None) -> BookCuration:
+    """新增或更新同目标的生效核定，并记录事务内的页面来源哈希。"""
+    if not isinstance(kind, str) or kind not in CURATION_KINDS:
+        raise BookValidationError("invalid_curation_kind", "核定类型无效")
+    if not isinstance(target_key, str) or not target_key.strip():
+        raise BookValidationError("invalid_target_key", "核定目标不能为空")
+    if (not isinstance(page_ids, list) or not page_ids or
+            any(not isinstance(p, str) or not p.strip() for p in page_ids)):
+        raise BookValidationError("invalid_page_ids", "依赖页必须是非空页面 ID 列表")
+    if len(set(page_ids)) != len(page_ids):
+        raise BookValidationError("duplicate_page", "依赖页含重复 ID")
+    if not isinstance(payload, dict):
+        raise BookValidationError("invalid_payload", "核定内容必须是字典")
+    if not isinstance(note, str):
+        raise BookValidationError("invalid_metadata", "note 必须是字符串")
+    if curation_id is not None and (not isinstance(curation_id, str) or not curation_id.strip()):
+        raise BookValidationError("invalid_curation_id", "核定 ID 必须是非空字符串")
+    try:
+        payload_json = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise BookValidationError("invalid_payload", "核定内容必须可序列化为 JSON") from exc
+
+    init_db()
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        book_row = conn.execute("SELECT knowledge_revision FROM books WHERE book_id=?", (book_id,)).fetchone() if isinstance(book_id, str) else None
+        if book_row is None:
+            raise BookValidationError("book_not_found", "目标书籍不存在")
+        if expected_revision is not None and book_row["knowledge_revision"] != expected_revision:
+            raise BookValidationError("knowledge_revision_conflict", "书籍内容已变化，请重新载入后核定")
+        pages = {}
+        for page_id in page_ids:
+            row = conn.execute("SELECT page_id,page_no,source_hash FROM pages WHERE book_id=? AND page_id=?",
+                               (book_id, page_id)).fetchone()
+            if row is None:
+                raise BookValidationError("page_not_in_book", "页面不存在或不属于该书")
+            if not isinstance(row["source_hash"], str) or not row["source_hash"].strip():
+                raise BookValidationError("invalid_source_hash", "依赖页缺少可用的来源哈希")
+            pages[page_id] = row
+        if kind == "continuation_link":
+            previous = payload.get("previous_page_id")
+            following = payload.get("next_page_id")
+            if (not isinstance(previous, str) or not isinstance(following, str) or
+                    len(page_ids) != 2 or previous == following or
+                    set(page_ids) != {previous, following}):
+                raise BookValidationError("invalid_continuation_pages", "续接必须对应两个依赖页")
+            prev_no, next_no = pages[previous]["page_no"], pages[following]["page_no"]
+            if (not isinstance(prev_no, int) or isinstance(prev_no, bool) or prev_no <= 0 or
+                    not isinstance(next_no, int) or isinstance(next_no, bool) or next_no != prev_no + 1):
+                raise BookValidationError("invalid_continuation_pages", "续接页号必须是连续的正整数")
+        active = conn.execute("SELECT * FROM book_curations WHERE book_id=? AND kind=? "
+                              "AND target_key=? AND status='active'", (book_id, kind, target_key)).fetchone()
+        if curation_id is not None:
+            existing = conn.execute("SELECT * FROM book_curations WHERE curation_id=?", (curation_id,)).fetchone()
+            if existing is not None and (active is None or existing["curation_id"] != active["curation_id"]):
+                raise BookValidationError("curation_id_conflict", "核定 ID 已被其他记录使用")
+            if active is not None and curation_id != active["curation_id"]:
+                raise BookValidationError("curation_id_conflict", "目标已有不同 ID 的生效核定")
+        if active is not None:
+            record_id = active["curation_id"]
+        elif curation_id is not None:
+            record_id = curation_id
+        else:
+            while True:
+                record_id = "c-" + secrets.token_hex(8)
+                if not conn.execute("SELECT 1 FROM book_curations WHERE curation_id=?", (record_id,)).fetchone():
+                    break
+        now = _now()
+        ids_json = json.dumps(page_ids, ensure_ascii=False)
+        hashes_json = json.dumps({p: pages[p]["source_hash"] for p in page_ids}, ensure_ascii=False)
+        if active is None:
+            conn.execute("INSERT INTO book_curations "
+                         "(curation_id,book_id,kind,target_key,page_ids,source_hashes,payload,note,status,created_at,updated_at) "
+                         "VALUES (?,?,?,?,?,?,?,?,'active',?,?)",
+                         (record_id, book_id, kind, target_key, ids_json, hashes_json, payload_json, note, now, now))
+        else:
+            conn.execute("UPDATE book_curations SET page_ids=?,source_hashes=?,payload=?,note=?,updated_at=? "
+                         "WHERE curation_id=? AND status='active'",
+                         (ids_json, hashes_json, payload_json, note, now, record_id))
+        _touch_books(conn, book_id)
+        result = _decode_book_curation(conn.execute(
+            "SELECT * FROM book_curations WHERE curation_id=?", (record_id,)).fetchone())
+        conn.commit()
+        return result
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def list_book_curations(book_id: str, *, status: Optional[str] = None,
+                        kind: Optional[str] = None) -> List[BookCuration]:
+    init_db()
+    conn = connect()
+    try:
+        return _list_book_curations(conn, book_id, status=status, kind=kind)
+    finally:
+        conn.close()
+
+
+@_page_locked
+def revoke_book_curation(book_id: str, curation_id: str) -> Optional[BookCuration]:
+    init_db()
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM book_curations WHERE book_id=? AND curation_id=?",
+                           (book_id, curation_id)).fetchone()
+        if row is None:
+            conn.rollback()
+            return None
+        if row["status"] in ("active", "stale"):
+            conn.execute("UPDATE book_curations SET status='revoked',updated_at=? WHERE curation_id=?",
+                         (_now(), curation_id))
+            _touch_books(conn, book_id)
+            row = conn.execute("SELECT * FROM book_curations WHERE curation_id=?", (curation_id,)).fetchone()
+        result = _decode_book_curation(row)
+        conn.commit()
+        return result
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 @_page_locked
 def move_page(page_id: str, book_id: str, *, page_no: Optional[int] = None) -> Optional[Dict[str, Any]]:
     """调整页面归属，保留页面内容；页面不存在时返回 None。"""
@@ -858,6 +1441,7 @@ def move_page(page_id: str, book_id: str, *, page_no: Optional[int] = None) -> O
         target, number = _page_destination(conn, page_id, current, book_id, page_no)
         if (current["book_id"] or "", current["page_no"]) != (target, number):
             conn.execute("UPDATE pages SET book_id=?,page_no=? WHERE page_id=?", (target, number, page_id))
+            _stale_invalid_curations(conn, current["book_id"], target)
             _touch_books(conn, current["book_id"], target)
         conn.commit()
         return {"page_id": page_id, "book_id": target, "page_no": number,
@@ -974,11 +1558,13 @@ def update_book(book_id: str, *, title=None, description=None, author=None, dyna
                 conn.execute("UPDATE pages SET page_no=0 WHERE book_id=?", (book_id,))
                 conn.executemany("UPDATE pages SET page_no=? WHERE book_id=? AND page_id=?",
                                  [(row["page_no"], book_id, pid) for row, pid in zip(pages, page_order)])
-        if changes or order_changed:
+                _stale_invalid_curations(conn, book_id)
+        if changes:
             assignments = [f"{field}=?" for field in changes]
-            assignments.extend(["updated_at=?", "knowledge_revision=knowledge_revision+1"])
             conn.execute("UPDATE books SET " + ",".join(assignments) + " WHERE book_id=?",
-                         (*changes.values(), _now(), book_id))
+                         (*changes.values(), book_id))
+        if changes or order_changed:
+            _touch_books(conn, book_id)
         book = _book_row(conn, book_id)
         conn.commit()
         return book
@@ -1052,22 +1638,31 @@ def get_knowledge_revision(book_id: str) -> int | None:
         conn.close()
 
 
-def read_knowledge_snapshot(book_id: str | None = None) -> dict | None:
-    """在同一 SQLite 读事务中读取书籍、版本和页面事实。"""
+def read_knowledge_snapshot(book_id: str | None = None, *, page_id: str | None = None) -> dict | None:
+    """在同一 SQLite 读事务中读取相应范围的页面事实和校对记录。"""
     init_db()
     conn = connect()
     try:
         conn.execute("BEGIN")
         book_sql = ("SELECT b.*, (SELECT COUNT(*) FROM pages p WHERE p.book_id=b.book_id) "
                     "AS page_count FROM books b")
-        if book_id is None:
+        if page_id is not None:
+            row = conn.execute("SELECT * FROM pages WHERE page_id=?", (page_id,)).fetchone()
+            if row is None:
+                return None
+            owner = row["book_id"]
+            result = {"curations": _list_book_curations(conn, owner) if owner else []}
+            pages = [row]
+        elif book_id is None:
             rows = conn.execute(book_sql + " ORDER BY b.created_at DESC,b.book_id DESC").fetchall()
             result = {"books": [{"book": Book.from_dict(dict(row)),
                                  "knowledge_revision": int(row["knowledge_revision"])}
-                                for row in rows]}
+                                for row in rows],
+                      "curations": [_decode_book_curation(row) for row in conn.execute(
+                          "SELECT * FROM book_curations ORDER BY book_id,created_at,curation_id")]}
             pages = conn.execute("SELECT * FROM pages ORDER BY created_at DESC,page_id DESC").fetchall()
         elif book_id == "__unassigned__":
-            result = {}
+            result = {"curations": []}
             pages = conn.execute("SELECT * FROM pages WHERE book_id IS NULL OR book_id='' "
                                  "ORDER BY created_at DESC,page_id DESC").fetchall()
         else:
@@ -1075,7 +1670,8 @@ def read_knowledge_snapshot(book_id: str | None = None) -> dict | None:
             if row is None:
                 return None
             result = {"book": Book.from_dict(dict(row)),
-                      "knowledge_revision": int(row["knowledge_revision"])}
+                      "knowledge_revision": int(row["knowledge_revision"]),
+                      "curations": _list_book_curations(conn, book_id)}
             pages = conn.execute("SELECT * FROM pages WHERE book_id=? "
                                  "ORDER BY page_no,created_at,page_id", (book_id,)).fetchall()
         result["pages"] = []
@@ -1105,7 +1701,7 @@ def read_knowledge_snapshot(book_id: str | None = None) -> dict | None:
                 "entities": _decode_entities(conn.execute("SELECT * FROM entities WHERE page_id=? ORDER BY id", (page_id,)), page_id),
                 "triples": _decode_triples(conn.execute("SELECT * FROM triples WHERE page_id=? ORDER BY id", (page_id,)), page_id),
                 "formula_extraction": formula,
-                "unresolved": _decode_unresolved(conn.execute("SELECT * FROM unresolved WHERE page_id=? ORDER BY reading_order,id", (page_id,)), page_id),
+                "unresolved": _decode_unresolved(conn.execute("SELECT * FROM unresolved WHERE page_id=? ORDER BY reading_order,id", (page_id,)), page_id, include_fingerprint=True),
             })
         return result
     finally:
@@ -1321,10 +1917,11 @@ def get_entities(page_id: str) -> List[Entity]:
 
 
 
-def _decode_unresolved(rows, page_id=None):
+def _decode_unresolved(rows, page_id=None, *, include_fingerprint=False):
     out: List[Dict[str, Any]] = []
     for r in rows:
         d = dict(r)
+        fingerprint = d.get("fingerprint")
         try:
             d.update(json.loads(d.get("llm_metadata") or "{}"))
         except (json.JSONDecodeError, TypeError, ValueError):
@@ -1333,7 +1930,10 @@ def _decode_unresolved(rows, page_id=None):
             d["bbox"] = json.loads(d.get("bbox") or "[0,0,0,0]")
         except json.JSONDecodeError:
             d["bbox"] = [0, 0, 0, 0]
-        out.append(_norm_audit(d, d.get("page_id") or page_id or ""))
+        decoded = _norm_audit(d, d.get("page_id") or page_id or "")
+        if include_fingerprint:
+            decoded["fingerprint"] = fingerprint
+        out.append(decoded)
     return out
 
 def get_unresolved(page_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -1442,6 +2042,7 @@ def delete_page(page_id: str) -> Dict[str, Any]:
             conn.rollback()
             return {"page_id": page_id, "book_id": "", "deleted": False,
                     "db": {}, "snapshot": False, "image": "", "cleanup_errors": []}
+        _stale_invalid_curations(conn, result["book_id"])
         _touch_books(conn, result["book_id"])
         conn.commit()
         _cleanup_page(result, conn)
@@ -1473,9 +2074,17 @@ def delete_book(book_id: str, *, delete_pages: bool = False) -> Dict[str, Any]:
         else:
             result["detached_pages"] = conn.execute(
                 "UPDATE pages SET book_id='',page_no=0 WHERE book_id=?", (book_id,)).rowcount
+        import_paths = [row[0] for row in conn.execute(
+            "SELECT storage_path FROM book_import_jobs WHERE book_id=?", (book_id,))]
+        conn.execute("DELETE FROM book_import_items WHERE job_id IN "
+                     "(SELECT job_id FROM book_import_jobs WHERE book_id=?)", (book_id,))
+        conn.execute("DELETE FROM book_import_jobs WHERE book_id=?", (book_id,))
+        conn.execute("DELETE FROM book_curations WHERE book_id=?", (book_id,))
         conn.execute("DELETE FROM books WHERE book_id=?", (book_id,))
         conn.commit()
         result["deleted"] = True
+        for storage_path in import_paths:
+            _cleanup_import_path(storage_path)
         for page in result["pages"]:
             _cleanup_page(page, conn)
             result["cleanup_errors"].extend(page["cleanup_errors"])

@@ -6,7 +6,9 @@ from copy import deepcopy
 
 from app.schemas import align_norm
 from ocr.normalize import find_normalized_spans
-from graph.book_aggregate import ProvenanceResolver, aggregate_formulas, _identifier, _record, _trusted
+from graph.book_aggregate import (ProvenanceResolver, aggregate_formulas, aggregate_unresolved,
+                                  _audit_evidence, _identifier, _record, _trusted, prepare_curations,
+                                  _annotate_conflict, _conflict_row_identity)
 
 
 def _source(record):
@@ -88,22 +90,54 @@ def aggregate_graph(snapshot: dict, formulas=None, resolver: ProvenanceResolver 
                           'weight': 0, 'scope': key[2], 'page_ids': [], 'page_nos': [], 'evidences': []}
         return nodes[key]
 
-    def add(head, ht, tail, tt, relation, qualifier, scope, pid, evidence, record, entry_id='', processing=''):
+    def add(head, ht, tail, tt, relation, qualifier, scope, pid, evidence, record, entry_id='', processing='',
+            fields=(), head_fields=(), tail_fields=()):
         a, b = node(head, ht, scope), node(tail, tt, scope)
         key = (a['id'], b['id'], relation, align_norm(qualifier), scope, align_norm(processing))
         link = links.setdefault(key, {'source': a['id'], 'target': b['id'], 'relation': relation,
             'qualifier': qualifier, 'processing': processing, 'entry_id': entry_id, 'scope': scope, 'weight': 0,
             'page_ids': [], 'page_nos': [], 'evidences': [], 'records': [], 'evidence_refs': []})
         link['weight'] += 1
+        if record.get('curated'):
+            link['curated'] = True
+            ids = link.setdefault('curation_ids', [])
+            if record.get('curation_id') and record['curation_id'] not in ids:
+                ids.append(record['curation_id'])
+            for n in (a, b):
+                n['curated'] = True
+                node_ids = n.setdefault('curation_ids', [])
+                if record.get('curation_id') and record['curation_id'] not in node_ids:
+                    node_ids.append(record['curation_id'])
+        def mark(target, sources, include_raw=False):
+            for field in sources:
+                if not isinstance(field, dict) or not field.get('curated'):
+                    continue
+                target['curated'] = True
+                ids = target.setdefault('curation_ids', [])
+                cid = field.get('curation_id')
+                if cid and cid not in ids:
+                    ids.append(cid)
+                raw = field.get('raw_ocr_value')
+                if include_raw and isinstance(raw, str) and raw:
+                    values = target.setdefault('raw_ocr_values', [])
+                    if raw not in values:
+                        values.append(raw)
+        continuation_id = record.get('continuation_curation_id')
+        continuation = {'curated': True, 'curation_id': continuation_id} if continuation_id else {}
+        mark(link, (*fields, continuation), True)
+        mark(a, (*head_fields, continuation), True)
+        mark(b, (*tail_fields, continuation), True)
         for ev in evidence:
             if ev not in link['evidences']:
                 link['evidences'].append(deepcopy(ev))
         link['records'].append(deepcopy(record))
-        if pid not in link['page_ids']:
-            link['page_ids'].append(pid)
-        page_no = pages[pid]['page'].get('page_no')
-        if page_no is not None and page_no not in link['page_nos']:
-            link['page_nos'].append(page_no)
+        provenance_pages = list(dict.fromkeys([pid] + [e.get('page_id') for e in evidence if e.get('page_id') in pages]))
+        for source_pid in provenance_pages:
+            if source_pid not in link['page_ids']:
+                link['page_ids'].append(source_pid)
+            page_no = pages[source_pid]['page'].get('page_no')
+            if page_no is not None and page_no not in link['page_nos']:
+                link['page_nos'].append(page_no)
         for ev in evidence:
             ref = ev.get('block_ref')
             if ref and ref not in link['evidence_refs']:
@@ -114,10 +148,12 @@ def aggregate_graph(snapshot: dict, formulas=None, resolver: ProvenanceResolver 
             for ev in evidence:
                 if ev not in n['evidences']:
                     n['evidences'].append(deepcopy(ev))
-            if pid not in n['page_ids']:
-                n['page_ids'].append(pid)
-            if page_no is not None and page_no not in n['page_nos']:
-                n['page_nos'].append(page_no)
+            for source_pid in provenance_pages:
+                if source_pid not in n['page_ids']:
+                    n['page_ids'].append(source_pid)
+                page_no = pages[source_pid]['page'].get('page_no')
+                if page_no is not None and page_no not in n['page_nos']:
+                    n['page_nos'].append(page_no)
 
     # 词表节点也包括没有关系的实体。
     for entity in entities:
@@ -139,27 +175,43 @@ def aggregate_graph(snapshot: dict, formulas=None, resolver: ProvenanceResolver 
                 continue
             doses = {}
             for row in entry.get('composition', []):
+                row_pid = row.get('source_page_id', pid)
+                row_item = pages.get(row_pid)
+                if not row_item:
+                    continue
+                blocks = [b for b in row_item.get('blocks', []) if b.page_id == row_pid]
                 herb, dose, processing = (row.get(k, {}) for k in ('herb', 'dose', 'processing'))
                 if not _trusted(herb, blocks):
                     continue
                 qualifier = row.get('qualifier', '')
                 qev = row.get('qualifier_evidences', [])
                 ev = name.get('evidences', []) + herb.get('evidences', []) + qev
-                add(name['value'], '方剂', herb['value'], '药材', '组成', qualifier, scope, pid, ev, row, eid,
-                    processing.get('value', '') if _trusted(processing, blocks) else '')
+                add(name['value'], '方剂', herb['value'], '药材', '组成', qualifier, scope, row_pid, ev, row, eid,
+                    processing.get('value', '') if _trusted(processing, blocks) else '',
+                    fields=(name, herb, processing, row.get('qualifier_field', {})), head_fields=(name,), tail_fields=(herb,))
                 if processing.get('value') and _trusted(processing, blocks):
                     add(herb['value'], '药材', processing['value'], '炮制', '炮制', qualifier, scope,
-                        pid, herb.get('evidences', []) + processing.get('evidences', []) + qev, row, eid)
+                        row_pid, herb.get('evidences', []) + processing.get('evidences', []) + qev, row, eid,
+                        fields=(herb, processing, row.get('qualifier_field', {})), head_fields=(herb,), tail_fields=(processing,))
                 if dose.get('value') and _trusted(dose, blocks):
                     add(herb['value'], '药材', dose['value'], '剂量', '剂量', qualifier, scope,
-                        pid, herb.get('evidences', []) + dose.get('evidences', []) + qev, row, eid,
-                        processing.get('value', '') if _trusted(processing, blocks) else '')
+                        row_pid, herb.get('evidences', []) + dose.get('evidences', []) + qev, row, eid,
+                        processing.get('value', '') if _trusted(processing, blocks) else '',
+                        fields=(herb, dose, processing, row.get('qualifier_field', {})), head_fields=(herb,), tail_fields=(dose,))
                     # 有条件或炮制时，也必须有可核验的直接字段证据。
-                    qfield = {'value': qualifier, 'status': '已识别', 'source': {'sources': qev}, 'evidences': qev}
+                    qfield = row.get('qualifier_field') or {'value': qualifier, 'status': '已识别', 'source': {'sources': qev}, 'evidences': qev}
                     if ((not qualifier or _trusted(qfield, blocks)) and
                             (not processing.get('value') or _trusted(processing, blocks))):
                         key = (align_norm(herb['value']), align_norm(processing.get('value', '')), align_norm(qualifier))
                         doses.setdefault(key, []).append(row)
+            for fact in entry.get('facts', []):
+                evidence = fact.get('evidences', [])
+                fact_pid = next((e.get('page_id') for e in evidence if e.get('page_id') in pages), pid)
+                if evidence and (fact_pid != pid or name.get('curated')):
+                    add(name['value'], '方剂', fact['value'], fact['relation'], fact['relation'],
+                        fact.get('qualifier', ''), scope, fact_pid,
+                        name.get('evidences', []) + fact.get('subject_evidences', []) + evidence + fact.get('condition_evidences', []), fact, eid,
+                        fields=(name,), head_fields=(name,))
             for (herb, processing, qualifier), rows in doses.items():
                 if len({align_norm(r['dose']['value']) for r in rows}) > 1:
                     conflicts.append({'type': 'dose_conflict', 'entry_id': eid, 'page_id': pid,
@@ -218,6 +270,23 @@ def aggregate_graph(snapshot: dict, formulas=None, resolver: ProvenanceResolver 
             if relation == '剂量' and eid:
                 triple_doses.setdefault((pid, eid, align_norm(head), align_norm(rec.get('qualifier', ''))), []).append((rec, ev))
 
+    # 人工只确定主体；关系、客体和证据均取自原审计行。
+    for audit in aggregate_unresolved(snapshot, resolver):
+        if audit.get('curation_status') != '已核定':
+            continue
+        pid = audit['page_id']
+        evidence = _audit_evidence(audit, resolver)
+        if not evidence or pid not in pages:
+            continue
+        relation = audit['relation']
+        tail_type = {'组成': '药材', '剂量': '剂量', '炮制': '炮制',
+                     '别名': '药材', '见于': '出处页'}.get(relation, relation)
+        scope = _identifier(pid, 'curated_unresolved', audit['target_key'])
+        record = deepcopy(audit)
+        record.update(curated=True, subject_is_curated=True)
+        add(audit['subject_name'], audit['subject_type'], audit['tail'], tail_type,
+            relation, '', scope, pid, evidence, record)
+
     # 仅比较明确同页同方条、且药味、剂量及条件均有原文支持的三元组。
     def supported(value, evidences, pid):
         if not value:
@@ -255,6 +324,22 @@ def aggregate_graph(snapshot: dict, formulas=None, resolver: ProvenanceResolver 
                 'tails': ' / '.join(sorted({rec['tail'] for rec, _ in confirmed})),
                 'rows': [deepcopy(rec) for rec, _ in confirmed],
                 'evidences': [deepcopy(e) for _, evidences in confirmed for e in evidences]})
+
+    curations = prepare_curations(snapshot)
+    for conflict in conflicts:
+        pid = conflict['page_id']
+        rows = conflict.get('rows', [])
+        evidence = conflict.get('evidences', [])
+        page_ids = [pid] + [row.get('source_page_id') for row in rows] + [e.get('page_id') for e in evidence]
+        if rows and isinstance(rows[0].get('herb'), dict):
+            row_identity = [_conflict_row_identity(row) for row in rows]
+        else:
+            row_identity = [[(e.get('page_id'), e.get('block_ref'), e.get('block_raw_range'), e.get('quote'))
+                             for e in evidence],
+                            [(row.get('head'), row.get('tail'), row.get('qualifier')) for row in rows]]
+        identity = [conflict['type'], conflict['head'], conflict['processing'], conflict['qualifier'], row_identity]
+        _annotate_conflict(conflict, curations, pages.get(pid, {}).get('page', {}).get('book_id'),
+                           [conflict['entry_id']], page_ids, identity)
 
     for link in links.values():
         link['is_demo'] = all(bool(e.get('page_is_demo') or e.get('record_is_demo') or e.get('is_demo'))
