@@ -17,6 +17,8 @@ qa/kb.py —— 知识库（语料）加载与段落切分
 from __future__ import annotations
 
 import re
+import hashlib
+import json
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
@@ -38,6 +40,7 @@ class Passage:
     text: str                     # 原文（繁体/异体原样）
     embed_text: str               # 归一后的简体文本，仅用于向量化
     blocks: List[Block] = field(default_factory=list)
+    page_no: Optional[int] = None
 
     @property
     def line_ids(self) -> List[str]:
@@ -51,6 +54,8 @@ class Passage:
         """人读的出处标签：书 / 页 / 行范围。"""
         lines = self.line_ids
         span = lines[0] if len(lines) <= 1 else f"{lines[0]}–{lines[-1]}"
+        if self.page_no is not None:
+            return f"《{self.book}》 · 第 {self.page_no} 页 · {span}"
         return f"{self.book} · {self.page_id} · {span}"
 
     def to_meta(self) -> dict:
@@ -88,30 +93,20 @@ def book_of(page_id: str) -> str:
 
 
 def corpus_signature() -> str:
-    """语料指纹：页数/块数/内容版本/最新时间。变化即认为索引需要重建。
-
-    content_version 是人工校勘每个页面确认时自增的版本号：只改文字、不改块数时
-    页数与块数都不变，只有它能告诉索引「正文已经变了，必须重建」。
-    """
+    """纳入 OCR 重跑、人工校勘与页面身份，正文变动即可刷新索引。"""
     try:
-        pages = store.list_pages() or []
-        latest = max((str(p.get("created_at") or "") for p in pages), default="")
-        n_blocks = 0
-        content_version_sum = 0
+        store.init_db()
+        conn = store.connect()
         try:
-            conn = store.connect()
-            try:
-                n_blocks = int(conn.execute("SELECT COUNT(*) FROM blocks").fetchone()[0])
-                try:
-                    content_version_sum = int(conn.execute(
-                        "SELECT COALESCE(SUM(content_version),0) FROM pages").fetchone()[0] or 0)
-                except Exception:
-                    content_version_sum = 0
-            finally:
-                conn.close()
-        except Exception:
-            n_blocks = 0
-        return f"{len(pages)}p-{n_blocks}b-{content_version_sum}v-{latest}"
+            conn.execute("BEGIN")
+            n_blocks = int(conn.execute("SELECT COUNT(*) FROM blocks").fetchone()[0])
+            versions = [tuple(row) for row in conn.execute(
+                "SELECT page_id, identity_token, success_generation, content_version, created_at "
+                "FROM pages ORDER BY page_id")]
+        finally:
+            conn.close()
+        digest = hashlib.sha256(json.dumps(versions, ensure_ascii=False).encode("utf-8")).hexdigest()
+        return f"{len(versions)}p-{n_blocks}b-{digest}"
     except Exception:
         return "0p-0b-0v-"
 

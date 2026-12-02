@@ -33,6 +33,7 @@ EMPTY_BBOX: BBox = [0.0, 0.0, 0.0, 0.0]
 
 BLOCK_KINDS = ("paragraph", "table_cell", "title", "dose", "small_column_evidence")
 ENTITY_TYPES = ("药材", "性味", "归经", "功效", "主治", "禁忌", "方剂", "剂量")
+CURATION_KINDS = ("continuation_link", "formula_field_edit", "unresolved_resolve", "conflict_note")
 
 # 双轨小字（阶段七）：状态枚举 + 无证据的三种状态。
 # 语义以状态为准；dual_track_run 只表示「本次是否尝试运行」，不参与展示判断。
@@ -94,6 +95,76 @@ class _Record:
             if not self.source_hash:
                 problems.append("缺 source_hash")
         return problems
+
+
+@dataclass
+class Book(_Record):
+    book_id: str = ""
+    title: str = ""
+    description: str = ""
+    author: str = ""
+    dynasty: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+    page_count: int = 0
+
+
+@dataclass
+class BookCuration(_Record):
+    """书级人工核定记录及其来源。"""
+
+    curation_id: str = ""
+    book_id: str = ""
+    kind: str = ""
+    target_key: str = ""
+    page_ids: List[str] = field(default_factory=list)
+    source_hashes: Dict[str, str] = field(default_factory=dict)  # page_id 到 source_hash
+    payload: Dict[str, Any] = field(default_factory=dict)
+    note: str = ""
+    status: str = "active"
+    created_at: str = ""
+    updated_at: str = ""
+
+
+IMPORT_JOB_STATUSES = ("staged", "ready", "running", "paused", "completed", "completed_with_errors", "cancelled")
+IMPORT_ITEM_STATUSES = ("pending", "processing", "succeeded", "failed", "skipped")
+
+
+@dataclass
+class BookImportJob(_Record):
+    job_id: str = ""
+    book_id: str = ""
+    source_kind: str = ""
+    filename: str = ""
+    storage_path: str = ""
+    page_range: str = ""
+    dpi: int = 200
+    status: str = "staged"
+    total_source_pages: int = 0
+    selected_count: int = 0
+    succeeded_count: int = 0
+    failed_count: int = 0
+    pending_count: int = 0
+    skipped_count: int = 0
+    error: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+
+
+@dataclass
+class BookImportItem(_Record):
+    item_id: str = ""
+    job_id: str = ""
+    book_id: str = ""
+    item_index: int = 0
+    source_page_no: int = 0
+    source_label: str = ""
+    member_name: str = ""
+    target_page_no: int = 0
+    status: str = "pending"
+    page_id: str = ""
+    error: str = ""
+    updated_at: str = ""
 
 
 @dataclass

@@ -364,3 +364,130 @@ def graph_answer(question: str, blocks: List[Block],
         question, evidences, blocks, trace_extra=trace, is_demo=is_demo,
         answer_text=_answer_text(intent, term, objects, pid), objects=objects,
     )
+
+
+# 书级核定图谱单独入口，不改变单页题型识别或拒答语义。
+def book_curated_answer(question: str, knowledge: dict, pages: list) -> Optional[Answer]:
+    import math
+
+    intent, term = detect_intent(question)
+    if not intent:
+        q = _clean_question(question)
+        match = re.fullmatch(
+            rf"(?P<term>{_TERM}?)(?:由|是由)?(?:哪些|什么|哪几味|哪几种)(?:药材|药物|中药|药|药味)?(?:组成|构成|配成)", q)
+        if not match:
+            match = re.fullmatch(rf"(?P<term>{_TERM}?)(?:的)?(?:组成|成分|药物组成)(?:是|有|为)?(?:哪些|什么)?", q)
+        if match and not any(x in q for x in _BAD_SUBJECT):
+            intent, term = "formula_composition", _clean_term(match.group("term"))
+    if not intent or not term:
+        return None
+
+    nodes = {n.get("id"): n for n in knowledge.get("graph", {}).get("nodes", [])}
+    entries = {e.get("entry_id"): e for group in knowledge.get("formulas", [])
+               for e in group.get("entries", [])}
+    book_id = knowledge.get("book", {}).get("book_id")
+    page_map = {p["page"]["page_id"]: p for p in pages
+                if book_id and p["page"].get("book_id") == book_id}
+    block_map = {}
+    for pid, entry in page_map.items():
+        for block in entry["blocks"]:
+            if block.page_id == pid and block.block_ref:
+                block_map.setdefault((pid, block.block_ref), []).append(block)
+
+    def box_ok(box):
+        return (isinstance(box, (list, tuple)) and len(box) == 4
+                and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                        and math.isfinite(x) for x in box)
+                and box[0] < box[2] and box[1] < box[3])
+
+    def checked(ev):
+        if not isinstance(ev, dict):
+            return None
+        pid, ref = ev.get("page_id"), ev.get("block_ref")
+        matches = block_map.get((pid, ref), [])
+        if len(matches) != 1 or pid not in page_map:
+            return None
+        b = matches[0]
+        box, quote = ev.get("bbox"), ev.get("quote")
+        if (not ref or not b.line_id or ev.get("line_id") != b.line_id
+                or not b.source_hash or ev.get("source_hash") != b.source_hash
+                or not box_ok(box) or not box_ok(b.bbox)
+                or not (b.bbox[0] <= box[0] < box[2] <= b.bbox[2]
+                        and b.bbox[1] <= box[1] < box[3] <= b.bbox[3])
+                or not isinstance(quote, str) or not quote or quote not in b.text):
+            return None
+        span = ev.get("block_raw_range")
+        if span is not None:
+            if (not isinstance(span, (list, tuple)) or len(span) != 2
+                    or any(type(x) is not int for x in span)
+                    or not 0 <= span[0] < span[1] <= len(b.text)
+                    or quote != b.text[span[0]:span[1]]):
+                return None
+        return b
+
+    objects, evidences, seen = [], [], set()
+    for link in knowledge.get("graph", {}).get("links", []):
+        if not link.get("curated"):
+            continue
+        head, tail = nodes.get(link.get("source"), {}), nodes.get(link.get("target"), {})
+        h, t, typ, rel = head.get("label", ""), tail.get("label", ""), head.get("type", ""), link.get("relation")
+        if not h or not t:
+            continue
+        if intent == "formula_composition":
+            matched = rel == "组成" and typ == "方剂" and _norm(h) == _norm(term)
+        elif intent == INTENT_CONTRA:
+            matched = rel == "禁忌" and typ in ("药材", "方剂") and _norm(h) == _norm(term)
+        else:
+            wanted = "药材" if intent == INTENT_HERBS else "方剂"
+            matched = rel == "主治" and typ == wanted and _norm(term) in _norm(t)
+        if not matched:
+            continue
+        entry = entries.get(link.get("entry_id"), {})
+        name_curated = bool(entry.get("name", {}).get("curated"))
+        for record in link.get("records", []):
+            if not isinstance(record, dict):
+                continue
+            fields = [record.get(k, {}) for k in ("herb", "processing", "qualifier_field")]
+            if not (record.get("curated") or record.get("continuation_curation_id")
+                    or name_curated or any(isinstance(f, dict) and f.get("curated") for f in fields)):
+                continue
+            herb = record.get("herb") if isinstance(record.get("herb"), dict) else {}
+            candidates = herb.get("evidences", []) if rel == "组成" and herb else record.get("evidences", [])
+            values = [t, herb.get("raw_ocr_value", "")]
+            verified = [(ev, checked(ev)) for ev in candidates]
+            if not verified or any(block is None for _, block in verified):
+                continue
+            quoted = _norm("".join(ev["quote"] for ev, _ in verified))
+            if not any(_norm(v) and _norm(v) in quoted for v in values if isinstance(v, str)):
+                continue
+            first_ev, found = verified[0]
+            pid = found.page_id
+            objects.append({"kind": intent, "head": h, "relation": rel, "tail": t,
+                            "subject_type": typ, "page_id": pid, "relation_line": found.line_id,
+                            "relation_quote": first_ev["quote"], "relation_bbox": list(first_ev["bbox"]),
+                            "subject_line": "", "subject_quote": "", "support": "curated",
+                            "curated": True, "entry_id": link.get("entry_id", "")})
+            for ev, block in verified:
+                key = (block.page_id, block.block_ref, tuple(ev["bbox"]), ev["quote"])
+                if key not in seen:
+                    seen.add(key)
+                    evidence = _ev(block, "relation", 100.0,
+                                   page_map[block.page_id]["page"].get("is_demo", False))
+                    evidence.bbox = list(ev["bbox"])
+                    evidence.quote = ev["quote"]
+                    evidences.append(evidence)
+            if len(objects) >= MAX_OBJECTS:
+                break
+        if len(objects) >= MAX_OBJECTS:
+            break
+    if not objects:
+        return None
+    lines = ["【书级图谱】以下关系包含人工核定；主体归属或字段按核定结果展示，原文证据如下："]
+    for i, obj in enumerate(objects, 1):
+        lines.append(f"[{i}] {obj['head']}（{obj['subject_type']}）—{obj['relation']}→ {obj['tail']}")
+        lines.append(f"    原文 {obj['page_id']} / {obj['relation_line']}：「{obj['relation_quote']}」")
+    lines.append("以上仅供查阅原文，不构成诊疗或用药建议。")
+    blocks = [b for entry in pages for b in entry["blocks"]]
+    return generate_answer(question, evidences, blocks, answer_text="\n".join(lines),
+                           objects=objects, trace_extra=["书级图谱：仅使用已生效的人工核定关系，并逐块复核原文出处"],
+                           is_demo=bool(pages) and all(p["page"].get("is_demo") for p in pages))

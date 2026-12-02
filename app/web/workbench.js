@@ -77,19 +77,25 @@ const VIEW_IDS = { recognize: "viewRecognize", smartqa: "viewSmartQA", graph: "v
 const VIEW_NAMES = { recognize: "古籍识别", smartqa: "智能问答", graph: "知识图谱", chat: "聊天室" };
 const EMPTY_PAGE = { id: "", blocks: [], tables: [], entities: [], triples: [], unresolved: [] };
 const S = {
+  healthData: null,
   view: "recognize", page: EMPTY_PAGE, pages: [], pageId: "", cachedPages: new Map(),
+  bookId: "", books: [], bookDetail: null, catalogTicket: 0, booksTicket: 0, catalogLoading: true,
   selection: 0, pageStatus: "", structTab: "text", entFilter: "", selectedLines: [],
   zoom: 100, qaOpen: true, returnOrigin: null, showBoxes: true, showTags: true,
-  kgScope: "cur", kgNodes: [], kgLinks: [], kgSelected: null, kgFocus: null, kgTransform: { x: 0, y: 0, k: 1 }
+  kgScope: "cur", kgPageId: null, kgBookId: null, graphPages: new Map()
 };
 const UPLOAD_HINT = "拖拽或点击上传（PNG / JPG / BMP / WebP / TIFF）";
+const rerunningPages = new Set();
 
 async function api(path, options) {
   const response = await fetch(path, { cache: "no-store", ...options });
   const data = await response.json().catch(() => null);
   if (!response.ok) {
     const detail = data?.detail || data?.error?.message || data?.message;
-    throw new Error(typeof detail === "string" ? detail : "请求失败（HTTP " + response.status + "）");
+    const error = new Error(typeof detail === "string" ? detail : "请求失败（HTTP " + response.status + "）");
+    error.status = response.status;
+    error.code = data?.code;
+    throw error;
   }
   if (!data) throw new Error("服务返回了无法读取的数据");
   return data;
@@ -124,7 +130,10 @@ function switchView(view, updateUrl = true) {
   $("btnToggleQA").hidden = view !== "recognize";
   closeLibrary();
   if (view === "graph") requestAnimationFrame(() => { if (S.view === "graph") loadGraph(); });
-  if (view === "smartqa") renderSmartQA();
+  if (view === "smartqa") {
+    renderSmartQA();
+    refreshSmartQaPages();
+  }
   if (view === "chat") refreshChat();
   if (updateUrl) syncAddress();
 }
@@ -164,28 +173,37 @@ document.querySelectorAll(".nav-btn").forEach(btn => {
 });
 
 const displayName = page => page.is_demo ? page.page_id + " · 示例" : page.page_id;
+const pageLabel = p => S.bookId && p.page_no ? "第 " + p.page_no + " 页" : "散页";
 
 function renderLibrary() {
-  $("curPageShort").textContent = S.pageId || "未选页";
-  $("libraryCount").textContent = "共 " + S.pages.length + " 页";
+  const listedBook = S.books.find(b => b.book_id === S.bookId);
+  const title = listedBook?.title || S.bookDetail?.book?.title || (S.bookId ? "当前书籍" : "未归属散页");
+  $("curPageShort").textContent = title;
+  const books = S.bookId && !listedBook ? [...S.books, {book_id: S.bookId, title}] : S.books;
+  const options = '<option value="">未归属散页</option>' + books.map(b =>
+    '<option value="' + esc(b.book_id) + '">' + esc(b.title) + '</option>').join("");
+  for (const id of ["topBookSelect", "scanBookSelect"]) { $(id).innerHTML = options; $(id).value = S.bookId; }
+  $("editBook").disabled = !S.bookId;
+  $("libraryCount").textContent = S.catalogLoading ? "正在读取书页…" : "共 " + S.pages.length + " 页";
+  const emptyMessage = S.catalogLoading ? "正在读取已入库书页…" : "古籍库暂无入库页面";
   const search = $("librarySearch").value.trim().toLowerCase();
   const matches = S.pages.filter(p => [p.page_id, p.image_path, displayName(p)]
     .some(value => String(value || "").toLowerCase().includes(search)));
   $("libList").innerHTML = matches.map(p => '<button type="button" class="lib-item ' +
     (p.page_id === S.pageId ? "cur" : "") + '" data-page="' + esc(p.page_id) + '">' +
-    '<span class="lib-item-top">' + esc(displayName(p)) + '</span><span class="lib-item-desc">' +
+    '<span class="lib-item-top">' + esc(pageLabel(p) + " · " + displayName(p)) + '</span><span class="lib-item-desc">' +
     esc(p.engine || "") + "</span></button>").join("") ||
-    '<p class="local-note">' + (search ? "没有匹配的古籍页" : "古籍库暂无入库页面") + "</p>";
+    '<p class="local-note">' + (search && !S.catalogLoading ? "没有匹配的古籍页" : emptyMessage) + "</p>";
 
-  $("scanFilmstrip").innerHTML = S.pages.slice(0, 8).map(p => {
-    const url = p.image_url ?? storedUploadUrl(p.image_path);
-    const thumbnail = url && !/\.tiff?$/i.test(url)
+  $("scanFilmstrip").innerHTML = S.pages.map(p => {
+    const url = p.image_url || "";
+    const thumbnail = url && !p.is_demo && !/\.tiff?$/i.test(p.image_path || "")
       ? '<img alt="" loading="lazy" src="' + esc(url) + '">' : "";
     return '<button type="button" class="thumb-card ' + (p.page_id === S.pageId ? "cur" : "") +
       '" data-page="' + esc(p.page_id) + '">' + thumbnail + '<span class="thumb-meta"><b>' +
-      esc(p.page_id) + "</b><span>" + esc(p.is_demo ? "项目示例" : p.engine || "入库页") +
+      esc(pageLabel(p)) + "</b><span>" + esc(p.page_id) +
       "</span></span></button>";
-  }).join("") || '<p class="local-note">上传扫描页或加载项目示例。</p>';
+  }).join("") || '<p class="local-note">' + (S.catalogLoading ? emptyMessage : "上传扫描页或加载项目示例。") + '</p>';
 }
 $("librarySearch").oninput = renderLibrary;
 
@@ -199,13 +217,124 @@ function choosePage(event) {
 }
 $("libList").onclick = choosePage;
 $("scanFilmstrip").onclick = choosePage;
+$("scanFilmstrip").addEventListener("error", e => {
+  if (e.target.tagName === "IMG") e.target.remove();
+}, true);
 
-async function loadCatalog() {
-  const data = await api("/api/pages");
-  S.pages = data.pages || [];
-  renderLibrary();
-  return data.current_page_id;
+// Public entry points for future queue and whole-book features. Refresh never changes selection.
+async function refreshBooks() {
+  const ticket = ++S.booksTicket;
+  const data = await api("/api/books");
+  if (ticket === S.booksTicket) { S.books = data.books || []; renderLibrary(); }
+  return data;
 }
+async function refreshCurrentBook() {
+  const bookId = S.bookId, ticket = ++S.catalogTicket;
+  const data = bookId ? await api("/api/books/" + encodeURIComponent(bookId))
+    : await api(query("/api/pages", { book_id: "__unassigned__" }));
+  if (ticket !== S.catalogTicket || bookId !== S.bookId) return false;
+  S.bookDetail = bookId ? data : null;
+  S.pages = data.pages || [];
+  for (const page of S.pages) S.graphPages.set(page.page_id, page);
+  renderPage();
+  return true;
+}
+function setBookContext(bookId, pages = []) {
+  S.bookId = bookId || "";
+  S.bookDetail = null;
+  S.pages = pages;
+  const ticket = ++S.catalogTicket;
+  window.dispatchEvent(new CustomEvent("workbench:book-selected", { detail: { bookId: S.bookId } }));
+  renderLibrary();
+  return ticket;
+}
+
+let citationNavigation = 0;
+async function switchBook(bookId, { selectFirst = true, navigation = null } = {}) {
+  if (navigation === null) { ++citationNavigation; S.returnOrigin = null; }
+  const ticket = setBookContext(bookId);
+  // Clear the old page immediately, so a pending selection cannot restore it.
+  if (selectFirst) await selectPage("");
+  if (ticket !== S.catalogTicket || S.bookId !== (bookId || "")) return false;
+  const ok = await refreshCurrentBook();
+  if (ok && selectFirst && ticket + 1 === S.catalogTicket && !S.pageId) await selectPage(S.pages[0]?.page_id || "");
+  return ok;
+}
+window.workbenchBooks = { refreshBooks, refreshCurrentBook, switchBook };
+for (const id of ["topBookSelect", "scanBookSelect"]) $(id).onchange = e => {
+  switchBook(e.target.value).catch(error => toast("切换书籍失败：" + error.message));
+};
+
+let editingBookId = "", orderDraft = [], orderPageNumbers = [];
+function renderBookOrder() {
+  $("bookOrder").innerHTML = orderDraft.map((p, i) => '<li><span>' + esc("第 " + orderPageNumbers[i] + " 页 · " + p.page_id) +
+    '</span><button class="btn xs" type="button" data-move="-1" data-index="' + i + '" ' + (i === 0 ? 'disabled' : '') +
+    '>上移</button><button class="btn xs" type="button" data-move="1" data-index="' + i + '" ' + (i === orderDraft.length - 1 ? 'disabled' : '') + '>下移</button></li>').join("") || '<li>暂无书页</li>';
+}
+$("bookOrder").onclick = e => {
+  const btn = e.target.closest("[data-move]"); if (!btn) return;
+  const i = Number(btn.dataset.index), j = i + Number(btn.dataset.move);
+  [orderDraft[i], orderDraft[j]] = [orderDraft[j], orderDraft[i]]; renderBookOrder();
+};
+function openBookEditor(create) {
+  const book = create ? {} : S.bookDetail?.book;
+  if (!book) return toast("书籍详情尚未加载，请重试。");
+  editingBookId = create ? "" : S.bookId;
+  $("bookDialogTitle").textContent = create ? "新建书籍" : "管理书籍";
+  for (const [id, field] of [["bookTitle", "title"], ["bookAuthor", "author"], ["bookDynasty", "dynasty"], ["bookDescription", "description"]]) $(id).value = book[field] || "";
+  $("bookOrderArea").hidden = create;
+  $("bookDeleteKeep").hidden = $("bookDeleteAll").hidden = create;
+  $("bookFormError").textContent = "";
+  orderDraft = S.pages.slice(); orderPageNumbers = S.pages.map(p => p.page_no);
+  renderBookOrder(); $("bookDialog").showModal();
+}
+$("topNewBook").onclick = $("scanNewBook").onclick = () => { closeLibrary(); openBookEditor(true); };
+$("editBook").onclick = () => openBookEditor(false);
+$("bookCancel").onclick = () => $("bookDialog").close();
+$("bookForm").onsubmit = async e => {
+  e.preventDefault();
+  const title = $("bookTitle").value.trim();
+  if (!title) { $("bookFormError").textContent = "请输入书名。"; return; }
+  const body = { title, author: $("bookAuthor").value, dynasty: $("bookDynasty").value, description: $("bookDescription").value };
+  if (editingBookId) body.page_order = orderDraft.map(p => p.page_id);
+  const id = editingBookId;
+  const submit = e.submitter; if (submit) submit.disabled = true;
+  try {
+    await api(id ? "/api/books/" + encodeURIComponent(id) : "/api/books", { method: id ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    $("bookDialog").close();
+    if (id) window.dispatchEvent(new CustomEvent("workbench:book-changed", { detail: { bookId: id } }));
+    try {
+      await refreshBooks();
+      if (id && S.bookId === id) await refreshCurrentBook();
+      toast(id ? "书籍已保存。" : "书籍已创建，可从书籍列表选择。");
+    } catch (error) { toast("书籍已保存，但列表刷新失败：" + error.message); }
+  } catch (error) { $("bookFormError").textContent = "保存失败：" + error.message; }
+  finally { if (submit) submit.disabled = false; }
+};
+async function deleteBook(deletePages) {
+  const id = editingBookId;
+  if (!id || !confirm(deletePages ? "确认删除此书及全部书页？页面识别数据也将删除，无法撤销。" : "确认删除此书？书页将保留为未归属散页。")) return;
+  const selection = S.selection, previousPage = S.pageId;
+  $("bookDeleteKeep").disabled = $("bookDeleteAll").disabled = true;
+  try {
+    await api("/api/books/" + encodeURIComponent(id) + "?delete_pages=" + deletePages, { method: "DELETE" });
+    $("bookDialog").close();
+    window.dispatchEvent(new CustomEvent("workbench:book-changed", { detail: { bookId: id, deleted: true } }));
+    if (deletePages) for (const p of orderDraft) S.cachedPages.delete(p.page_id);
+    await refreshBooks().catch(error => toast("书籍已删除，但列表刷新失败：" + error.message));
+    if (S.bookId === id && S.selection === selection) {
+      if (deletePages) await switchBook("");
+      else {
+        await switchBook("", { selectFirst: false });
+        if (S.selection === selection && S.pageId === previousPage) renderPage();
+      }
+    }
+    toast(deletePages ? "书籍及书页已删除。" : "书籍已删除，书页已保留为散页。");
+  } catch (error) { $("bookFormError").textContent = "删除失败：" + error.message; }
+  finally { $("bookDeleteKeep").disabled = $("bookDeleteAll").disabled = false; }
+}
+$("bookDeleteKeep").onclick = () => deleteBook(false);
+$("bookDeleteAll").onclick = () => deleteBook(true);
 
 function validBox(bbox) {
   return Array.isArray(bbox) && bbox.length === 4 && bbox.every(Number.isFinite)
@@ -218,7 +347,7 @@ function normalizePage(id, result) {
     ...page, id, result,
     width: page.width > 0 ? page.width : 720,
     height: page.height > 0 ? page.height : 1000,
-    imageUrl: result.image?.url ?? storedUploadUrl(page.image_path), is_demo: Boolean(result.is_demo),
+    imageUrl: result.image_url || result.image?.url || "", is_demo: Boolean(result.is_demo),
     blocks: (result.blocks || page.blocks || []).map((b, i) => ({
       ...b, line_id: String(b.line_id || ""), text: String(b.text || ""),
       text_norm: String(b.text_norm || ""), reading_order: b.reading_order ?? i + 1
@@ -240,7 +369,8 @@ async function readPage(id) {
   return S.cachedPages.get(id);
 }
 
-async function selectPage(id, { lineIds = [], source = null } = {}) {
+async function selectPage(id, { lineIds = [], source = null, navigation = null } = {}) {
+  if (navigation === null) ++citationNavigation;
   const ticket = ++S.selection;
   S.pageId = id;
   S.page = EMPTY_PAGE;
@@ -270,7 +400,8 @@ async function selectPage(id, { lineIds = [], source = null } = {}) {
 
 function renderPage() {
   const p = curPage();
-  $("scanTitle").textContent = S.pageId ? displayName(p.id ? p : { page_id: S.pageId }) : "古籍扫描原图";
+  const listedPage = S.pages.find(item => item.page_id === S.pageId);
+  $("scanTitle").textContent = S.pageId ? (listedPage ? pageLabel(listedPage) + " · " : "") + displayName(p.id ? p : { page_id: S.pageId }) : "古籍扫描原图";
   $("pageStatLine").textContent = p.id
     ? p.blocks.length + " 行 · " + p.tables.length + " 张表 · " + p.triples.length + " 条关系" : "";
   $("cntText").textContent = p.blocks.length;
@@ -282,6 +413,7 @@ function renderPage() {
   $("btnStructureExport").disabled = !p.id;
   $("btnTableExport").disabled = !p.tables.length;
   $("btnRemovePage").hidden = !p.id;
+  $("btnRerunPage").disabled = !p.id || rerunningPages.has(p.id);
   $("footQuote").textContent = p.id
     ? (p.result.badge || "点击文字框或结果条目核对出处") : S.pageStatus;
   $("footMeta").textContent = "—";
@@ -422,50 +554,158 @@ $("lineList").onclick = e => {
 };
 $("lineSearch").oninput = renderTextTab;
 
-let uploadPending = false;
-async function ingest(file) {
-  if (uploadPending) return;
-  uploadPending = true;
-  closeLibrary();
-  switchView("recognize");
-  $("uprog").classList.add("show");
-  $("uprogText").textContent = file ? "正在上传并识别 " + file.name + "…" : "正在加载项目示例…";
-  $("btnLoadSample").disabled = true;
-  $("fileInput").disabled = true;
-  try {
-    const data = new FormData();
-    if (file) data.append("file", file);
-    else data.append("demo", "1");
-    const result = await api("/api/pages", { method: "POST", body: data });
-    const id = result.page_id;
-    if (!id) throw new Error("服务未返回入库页号");
-    S.cachedPages.delete(id);
-    S.returnOrigin = null;
-    await loadCatalog().catch(error => {
-      S.pages = [{ page_id: id, is_demo: !file }, ...S.pages.filter(p => p.page_id !== id)];
-      toast("已入库，古籍库列表刷新失败：" + error.message);
-    });
-    const selected = await selectPage(id);
-    $("uprogText").textContent = selected ? (file ? "识别完成，已加入古籍库。" : "已加载项目示例。")
-      : "页面已入库，可从古籍库重新打开。";
-  } catch (error) {
-    $("uprogText").textContent = "处理失败：" + error.message;
-    toast($("uprogText").textContent);
-  } finally {
-    uploadPending = false;
-    $("uprog").classList.remove("show");
-    $("btnLoadSample").disabled = false;
-    $("fileInput").disabled = false;
-    $("fileInput").value = "";
-  }
+const recognitionQueue = [];
+let queueRunning = false;
+let enqueueChain = Promise.resolve();
+function newRequestId() {
+  if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
+  if (!globalThis.crypto?.getRandomValues) throw new Error("浏览器不支持安全生成请求 ID");
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
 }
-$("btnLoadSample").onclick = () => ingest();
+function renderRecognitionQueue() {
+  const editedNumbers = new Map(Array.from($("recognitionQueueList").querySelectorAll("[data-queue-item]"))
+    .map(row => [row.dataset.queueItem, row.querySelector("[data-page-number]")?.value]));
+  $("recognitionQueueStatus").textContent = recognitionQueue.length ? "共 " + recognitionQueue.length + " 项" : "队列为空";
+  $("recognitionQueueList").innerHTML = recognitionQueue.map(item => {
+    const labels = { waiting: "等待", running: "识别中", success: "成功", failed: "失败" };
+    const summary = item.result?.page_summary, bookSummary = item.result?.book_summary;
+    const counts = summary ? "；本页 " + summary.block_count + " 行、" + summary.entity_count + " 实体、" + summary.triple_count + " 关系、" + summary.formula_count + " 方条" : "";
+    const total = bookSummary ? "；全书 " + bookSummary.page_count + " 页、" + bookSummary.formula_count + " 方剂、" + bookSummary.node_count + " 节点、" + bookSummary.edge_count + " 关系" : "";
+    const conflict = item.conflict && item.bookId ? '<label>新页号 <input type="number" min="1" step="1" data-page-number value="' + esc(editedNumbers.get(item.requestKey) ?? item.pageNo) + '"></label> ' : "";
+    return '<li id="queue-item-' + esc(item.requestKey) + '" data-queue-item="' + esc(item.requestKey) + '" data-status="' + item.status + '" data-book-id="' + esc(item.bookId) + '" data-page-no="' + esc(item.pageNo) + '">' +
+      '<span>' + esc(item.name + ' → ' + item.target + '，预期第 ' + item.pageNo + ' 页：' + labels[item.status] + counts + total) + '</span>' +
+      (item.error ? '<div role="status">' + esc(item.error) + '</div>' : '') +
+      (item.status === "failed" ? '<div>' + conflict + '<button type="button" class="btn xs" data-retry="' + esc(item.requestKey) + '">重试</button></div>' : '') + '</li>';
+  }).join("");
+  $("uprog").classList.toggle("show", queueRunning);
+}
+// Future book knowledge views can subscribe to this event with the affected book ID.
+async function notifyBookChanged(bookId, pageId) {
+  window.dispatchEvent(new CustomEvent("workbench:book-changed", { detail: { bookId: bookId || "", pageId } }));
+  await Promise.all([
+    refreshBooks().catch(error => toast("书籍列表刷新失败：" + error.message)),
+    (async () => {
+      if (S.bookId === bookId) await refreshCurrentBook();
+      else await api(bookId ? "/api/books/" + encodeURIComponent(bookId) : query("/api/pages", { book_id: "__unassigned__" }));
+    })().catch(error => toast("目标页面列表刷新失败：" + error.message))
+  ]);
+}
+window.workbenchBooks.notifyBookChanged = notifyBookChanged;
+function enqueueRecognition(files, demo = false) {
+  const bookId = S.bookId, target = S.books.find(b => b.book_id === bookId)?.title || (bookId || "未归属散页");
+  const detail = S.bookDetail, selection = S.selection, existingPage = S.pageId;
+  enqueueChain = enqueueChain.then(async () => {
+    let next = 0n;
+    if (bookId) {
+      const book = detail || await api("/api/books/" + encodeURIComponent(bookId));
+      if (!Number.isSafeInteger(book.next_page_no) || book.next_page_no < 1) throw new Error("无法取得安全的下一页号，请刷新书籍后重试");
+      next = BigInt(book.next_page_no);
+      for (const item of recognitionQueue) if (item.bookId === bookId && BigInt(item.pageNo) >= next) next = BigInt(item.pageNo) + 1n;
+    }
+    const entries = demo ? [null] : files;
+    if (bookId && next + BigInt(entries.length) - 1n > 9223372036854775807n) throw new Error("书页页号已超出范围");
+    const pending = [];
+    for (const file of entries) {
+      const requestId = newRequestId();
+      pending.push({ requestKey: requestId, requestId, file, demo, name: file?.name || "项目示例", bookId, target, pageNo: String(next), status: "waiting", selection, existingPage });
+      if (bookId) next++;
+    }
+    recognitionQueue.push(...pending);
+    renderRecognitionQueue();
+    processRecognitionQueue();
+  }).catch(error => toast("加入队列失败：" + error.message));
+}
+async function processRecognitionQueue() {
+  if (queueRunning) return;
+  queueRunning = true;
+  let item;
+  while ((item = recognitionQueue.find(entry => entry.status === "waiting"))) {
+    item.status = "running"; item.error = ""; item.conflict = false;
+    renderRecognitionQueue();
+    try {
+      const data = new FormData();
+      if (item.demo) data.append("demo", "1"); else data.append("file", item.file);
+      data.append("page_no", item.pageNo);
+      data.append("request_id", item.requestId);
+      const path = item.bookId ? "/api/books/" + encodeURIComponent(item.bookId) + "/pages" : "/api/pages";
+      const result = await api(path, { method: "POST", body: data });
+      if (!result.page_id) throw new Error("服务未返回页面 ID");
+      item.result = result; item.status = "success";
+      S.cachedPages.delete(result.page_id);
+      await notifyBookChanged(item.bookId, result.page_id);
+      if (!item.existingPage && S.bookId === item.bookId && S.selection === item.selection) {
+        S.returnOrigin = null;
+        await selectPage(result.page_id);
+      }
+    } catch (error) {
+      item.status = "failed";
+      item.conflict = error.status === 409;
+      item.error = (item.conflict ? "目标冲突（" + item.target + "，第 " + item.pageNo + " 页）：" : "识别失败：") + error.message;
+    }
+    renderRecognitionQueue();
+  }
+  queueRunning = false;
+  renderRecognitionQueue();
+}
+$("recognitionQueueList").onclick = e => {
+  const button = e.target.closest("[data-retry]");
+  if (!button) return;
+  const item = recognitionQueue.find(entry => entry.requestKey === button.dataset.retry);
+  if (!item || item.status !== "failed") return;
+  const input = button.parentElement.querySelector("[data-page-number]");
+  if (input && input.value !== item.pageNo) {
+    const value = input.value;
+    if (!/^[1-9]\d*$/.test(value) || BigInt(value) > 9223372036854775807n) return toast("请输入有效的正整数页号");
+    if (recognitionQueue.some(other => other !== item && other.bookId === item.bookId && other.pageNo === value)) return toast("该页号已被本队列中的另一项保留");
+    try { item.requestId = newRequestId(); } catch (error) { return toast(error.message); }
+    item.pageNo = value;
+  }
+  item.status = "waiting";
+  renderRecognitionQueue();
+  processRecognitionQueue();
+};
+$("btnLoadSample").onclick = () => { closeLibrary(); enqueueRecognition([], true); };
+$("btnRerunPage").onclick = async () => {
+  const id = S.pageId, selection = S.selection;
+  if (!id || rerunningPages.has(id)) return;
+  rerunningPages.add(id);
+  renderPage();
+  try {
+    const result = await api("/api/pages/" + encodeURIComponent(id) + "/rerun", { method: "POST" });
+    // Prevent an older in-flight page read from restoring pre-rerun facts.
+    const reloadSelection = S.pageId === id && S.selection === selection ? ++S.selection : null;
+    S.cachedPages.delete(id);
+    let bookId = result.ingest?.book_id;
+    if (bookId == null) {
+      const catalog = await api("/api/pages");
+      const metadata = (catalog.pages || []).find(page => page.page_id === id);
+      if (!metadata) throw new Error("重跑已完成，但无法获取页面最新归属");
+      bookId = metadata.book_id || "";
+    }
+    bookId = bookId || "";
+    await notifyBookChanged(bookId, id);
+    if (reloadSelection !== null && S.pageId === id && S.selection === reloadSelection && S.bookId === bookId) {
+      const page = await readPage(id);
+      if (S.pageId === id && S.selection === reloadSelection && S.bookId === bookId) {
+        S.page = page;
+        S.pageStatus = "";
+        renderPage();
+      }
+    }
+    toast("重跑识别完成");
+  } catch (error) {
+    toast("重跑识别或结果刷新失败：" + error.message);
+  } finally {
+    rerunningPages.delete(id);
+    renderPage();
+  }
+};
 $("btnPopUpload").onclick = () => {
   closeLibrary();
   switchView("recognize");
   $("fileInput").click();
 };
-$("dropzone").onclick = e => { if (e.target !== $("fileInput")) $("fileInput").click(); };
+$("dropzone").onclick = e => { if (e.target.closest("#dropzoneImportBook")) return; if (e.target !== $("fileInput")) $("fileInput").click(); };
 $("dropzone").onkeydown = e => {
   if (e.target === $("dropzone") && ["Enter", " "].includes(e.key)) {
     e.preventDefault();
@@ -477,9 +717,18 @@ $("dropzone").ondragleave = () => $("dropzone").classList.remove("drag");
 $("dropzone").ondrop = e => {
   e.preventDefault();
   $("dropzone").classList.remove("drag");
-  if (e.dataTransfer.files[0]) ingest(e.dataTransfer.files[0]);
+  const files = Array.from(e.dataTransfer.files);
+  if (files.length === 1 && /\.(pdf|zip)$/i.test(files[0].name) && window.openBookImportWithFile) {
+    window.openBookImportWithFile(files[0]);
+    return;
+  }
+  if (files.length) enqueueRecognition(files);
 };
-$("fileInput").onchange = e => { if (e.target.files[0]) ingest(e.target.files[0]); };
+$("fileInput").onchange = e => {
+  const files = Array.from(e.target.files);
+  e.target.value = "";
+  if (files.length) enqueueRecognition(files);
+};
 
 $("btnRemovePage").onclick = async () => {
   const id = curPage().id;
@@ -488,7 +737,9 @@ $("btnRemovePage").onclick = async () => {
   try {
     await api("/api/pages/" + encodeURIComponent(id), { method: "DELETE" });
     S.cachedPages.delete(id);
+    window.dispatchEvent(new CustomEvent("workbench:book-changed", { detail: { bookId: S.bookId, pageId: id } }));
     S.pages = S.pages.filter(p => p.page_id !== id);
+    await Promise.all([refreshBooks(), refreshCurrentBook()]);
     S.returnOrigin = null;
     renderLibrary();
     if (S.pageId === id) await selectPage(S.pages[0]?.page_id || "");
@@ -616,7 +867,7 @@ $("entFilterPills").onclick = e => {
     renderEntityTab();
   }
 };
-$("btnJumpGraph").onclick = () => switchView("graph");
+$("btnJumpGraph").onclick = () => showGraphScope("cur", S.pageId);
 
 function renderAuditTab() {
   const p = curPage();
@@ -710,13 +961,21 @@ function sourceLines(page, source) {
 
 async function jumpToCitation(source) {
   if (!source?.page_id) return toast("这条引用没有可跳转的页号。");
+  const navigation = ++citationNavigation;
+  const targetBook = Object.hasOwn(source, "book_id") ? (source.book_id || "") : S.bookId;
   const crossView = S.view !== "recognize";
-  const crossPage = S.pageId !== source.page_id;
-  if (crossView || crossPage) {
-    const origin = { view: S.view, id: S.pageId, lines: S.selectedLines };
+  const crossPage = S.pageId !== source.page_id || S.bookId !== targetBook;
+  if (crossView || crossPage || !$("bookKnowledge").hidden) {
+    const origin = { view: S.view, id: S.pageId, bookId: S.bookId, lines: [...S.selectedLines], knowledge: S.view === "recognize" && !$("bookKnowledge").hidden, kgScope: S.kgScope, knowledgeFilter: $("knowledgeFilter").value };
     S.returnOrigin = origin;
+    if (!$("bookKnowledge").hidden) $("modePage").click();
     switchView("recognize");
-    if (!await selectPage(source.page_id, { source })) {
+    if (S.bookId !== targetBook) {
+      const ok = await switchBook(targetBook, { selectFirst: false, navigation });
+      if (navigation !== citationNavigation) return;
+      if (!ok) { S.returnOrigin = null; updateJumpBanner(); return; }
+    }
+    if (!await selectPage(source.page_id, { source, navigation })) {
       if (S.returnOrigin === origin) {
         S.returnOrigin = null;
         updateJumpBanner();
@@ -724,10 +983,21 @@ async function jumpToCitation(source) {
       return;
     }
   } else {
-    if (!curPage().id && !await selectPage(source.page_id, { source })) return;
+    if (!curPage().id && !await selectPage(source.page_id, { source, navigation })) return;
     highlightLines(sourceLines(curPage(), source));
   }
-  if (!S.selectedLines.length) toast("已打开出处页，该引用暂无可定位的 OCR 行。");
+  if (navigation !== citationNavigation) return;
+  const previousBox = $("citationBbox");
+  if (previousBox) previousBox.remove();
+  if (validBox(source.bbox) && curPage().width && curPage().height) {
+    const [x1, y1, x2, y2] = source.bbox, box = document.createElement("div");
+    box.id = "citationBbox"; box.className = "bbox sel";
+    box.style.cssText = `pointer-events:none;left:${x1 / curPage().width * 100}%;top:${y1 / curPage().height * 100}%;width:${(x2-x1) / curPage().width * 100}%;height:${(y2-y1) / curPage().height * 100}%;z-index:5`;
+    $("bboxLayer").appendChild(box);
+    $("scanStage").classList.remove("hide-boxes");
+    if (!S.selectedLines.length) box.scrollIntoView({ block: "center", inline: "center" });
+  }
+  if (!S.selectedLines.length && !validBox(source.bbox)) toast("已打开出处页，该引用暂无可定位的 OCR 行。");
   updateJumpBanner();
 }
 
@@ -737,15 +1007,24 @@ function updateJumpBanner() {
   $("jumpBanner").classList.toggle("show", ready);
   if (!ready) return;
   $("jumpText").textContent = "出处页 · " + curPage().id +
-    (S.selectedLines.length ? " · " + S.selectedLines.join("、") : " · 暂无匹配行");
-  $("btnReturnOrigin").textContent = origin.view === "recognize" ? "返回原页" : "返回" + VIEW_NAMES[origin.view];
+    (S.selectedLines.length ? " · " + S.selectedLines.join("、") : ($("citationBbox") ? " · 已高亮出处坐标" : " · 暂无匹配行"));
+  $("btnReturnOrigin").textContent = origin.knowledge ? "返回全书知识库" : origin.view === "recognize" ? "返回原页" : "返回" + VIEW_NAMES[origin.view];
 }
 $("btnReturnOrigin").onclick = async () => {
   const origin = S.returnOrigin;
   if (!origin) return;
+  const navigation = ++citationNavigation;
   S.returnOrigin = null;
-  await selectPage(origin.id, { lineIds: origin.lines });
+  if (S.bookId !== origin.bookId) {
+    const ok = await switchBook(origin.bookId, { selectFirst: false, navigation });
+    if (!ok || navigation !== citationNavigation) return;
+  }
+  await selectPage(origin.id, { lineIds: origin.lines, navigation });
+  if (navigation !== citationNavigation) return;
+  S.kgScope = origin.kgScope;
+  $("knowledgeFilter").value = origin.knowledgeFilter;
   switchView(origin.view);
+  if (origin.knowledge) $("modeBook").click();
 };
 
 async function boot() {
@@ -763,19 +1042,47 @@ async function boot() {
   fbInit();
 
   api("/api/health").then(data => {
+    S.healthData = data;
     $("engineStatus").textContent = "服务已连接 · OCR " +
       (data.modules?.ocr?.rec_model_name || data.modules?.ocr?.backend || "已配置");
   }).catch(() => { $("engineStatus").textContent = "服务状态读取失败"; });
 
+  const initialView = S.view, requested = params.get("page");
+  const selection = S.selection, bookTicket = S.catalogTicket;
+  const canInitialize = () => selection === S.selection && bookTicket === S.catalogTicket;
+  renderLibrary();
+  refreshBooks().catch(error => toast("书籍目录读取失败：" + error.message));
   try {
-    const current = await loadCatalog();
-    const id = params.get("page") || (S.pages.some(p => p.page_id === current) ? current : S.pages[0]?.page_id);
-    if (!S.selection) await selectPage(id || "");
+    const catalog = await api("/api/pages");
+    const pages = catalog.pages || [];
+    const byId = new Map(pages.map(page => [page.page_id, page]));
+    S.catalogLoading = false;
+    for (const [id, page] of byId) {
+      if (!S.graphPages.has(id)) S.graphPages.set(id, page);
+    }
+    if (canInitialize()) {
+      const page = byId.get(requested) || byId.get(catalog.current_page_id) ||
+        pages.find(item => !item.is_demo && item.image_url) || pages[0];
+      const bookId = page?.book_id || "";
+      const shelf = pages.filter(item => (item.book_id || "") === bookId);
+      if (bookId) shelf.sort((a, b) => a.page_no - b.page_no || a.page_id.localeCompare(b.page_id));
+      setBookContext(bookId, shelf);
+      selectPage(page?.page_id || "");
+      if (bookId) refreshCurrentBook().catch(() => {});
+    } else {
+      renderLibrary();
+    }
   } catch (error) {
-    S.pageStatus = "古籍库读取失败：" + error.message;
-    renderPage();
-    if (params.get("page")) await selectPage(params.get("page"));
+    S.catalogLoading = false;
+    if (canInitialize()) {
+      S.pageStatus = "古籍库读取失败：" + error.message;
+      renderPage();
+      if (requested) selectPage(requested);
+    } else {
+      renderLibrary();
+    }
   }
-  switchView(view);
+  if (S.view === "graph") loadGraph();
+  else if (S.view === initialView) switchView(view);
 }
 

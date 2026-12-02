@@ -625,6 +625,7 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
       <div class="actions">
         <button class="btn ghost" id="btnReload" type="button" title="丢弃本地未保存改动并重新读取">重新载入</button>
         <button class="btn" id="btnDraft" type="button" title="保存草稿（Ctrl+S）：草稿不进检索，也不会改图谱">保存草稿</button>
+        <button class="btn" id="btnExportStaleDraft" type="button" hidden>导出旧草稿</button>
         <button class="btn primary" id="btnConfirm" type="button" title="用校勘后的文本重新抽取并更新本页图谱与检索">确认并更新知识库</button>
       </div>
     </div>
@@ -1110,13 +1111,14 @@ async function boot() {
 
 function applyState(state) {
   const draft = state.draft || null;
+  S.staleDraft = draft && draft.base_version !== state.content_version ? draft : null;
   const draftMap = {};
   const draftReason = {};
   S.filtered = (state.filtered_blocks || []).map(b => ({ ...b, filtered: true }));
   S.reviews = state.reviews || {};
   S.legacyMarks = {};
   if (draft && draft.payload) {
-    (draft.payload.changes || []).forEach(c => {
+    (S.staleDraft ? [] : draft.payload.changes || []).forEach(c => {
       draftMap[c.block_ref] = c.text != null ? c.text : (c.after || "");
       draftReason[c.block_ref] = c.reason || "";
     });
@@ -1150,8 +1152,9 @@ function renderHeader() {
   $("pMeta").textContent = meta.join(" · ");
 
   const badge = $("verBadge");
-  badge.textContent = d.content_version > 1 ? ("修订版 v" + d.content_version) : "原始识别 v1";
-  badge.classList.toggle("edited", d.content_version > 1);
+  badge.textContent = (d.confirmed ? "校勘版 v" : "识别版 v") + d.content_version;
+  badge.classList.toggle("edited", d.confirmed);
+  $("btnExportStaleDraft").hidden = !S.staleDraft;
 
   const extraction = d.extraction || {};
   const extractBadge = $("extractBadge");
@@ -1184,19 +1187,20 @@ function updateChangeSummary() {
   if (local.length) bits.push("其中 " + local.length + " 处未保存");
   $("crumbChange").innerHTML = bits.length ? bits.join("，") : "未改动";
   const stateBits = [];
-  if (S.draftVersion) stateBits.push("草稿 v" + S.draftVersion + " 已保存");
+  if (S.staleDraft) stateBits.push("已保留旧底稿的草稿，请先导出并核对");
+  else if (S.draftVersion) stateBits.push("草稿 v" + S.draftVersion + " 已保存");
   if (pendingMarks) stateBits.push("待核 " + pendingMarks + " 项");
   stateBits.push(S.dirty ? "● 有未保存修改" : "○ 已同步");
   $("crumbState").textContent = stateBits.join(" · ");
   $("crumbState").classList.toggle("dirty", S.dirty);
   // 确认的判据是「与已确认文本不同」——恢复草稿后也应当能直接确认
   const extraction = S.data?.extraction;
-  const canConfirm = extraction?.editable !== false;
+  const canConfirm = extraction?.editable !== false && !S.staleDraft;
   $("btnConfirm").disabled = !canConfirm || S.busy || S.reviewBusy || S.preview || pending.length === 0;
   $("btnConfirm").title = extraction?.note || "";
   $("btnPreview").disabled = !canConfirm || S.busy || S.preview;
   $("btnPreview").title = extraction?.note || "";
-  $("btnDraft").disabled = S.busy || local.length === 0;
+  $("btnDraft").disabled = S.busy || Boolean(S.staleDraft) || local.length === 0;
   $("cAll").textContent = S.blocks.length;
   $("cLow").textContent = S.blocks.filter(isLow).length;
   $("cEdit").textContent = pending.length;
@@ -1700,6 +1704,7 @@ function changePayload(list) {
 }
 async function saveDraft() {
   if (S.busy) return;
+  if (S.staleDraft) return toast("请先导出旧草稿并核对新底稿");
   if (!localChanges().length) {
     toast("没有新的文字修订可保存");
     return;
@@ -1744,6 +1749,7 @@ async function discardDraft() {
 }
 
 function openConfirm() {
+  if (S.staleDraft) return toast("请先导出旧草稿并核对新底稿");
   const changes = changePayload(pendingChanges());
   if (!changes.length) { toast("没有改动可确认"); return; }
   const rows = changes.map(c => {
@@ -1892,6 +1898,15 @@ function jump(delta) {
 function bind() {
   bindBookPicker();
   $("btnDraft").onclick = saveDraft;
+  $("btnExportStaleDraft").onclick = () => {
+    if (!S.staleDraft) return;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(S.staleDraft, null, 2)], {type: "application/json"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "校勘旧草稿.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
   $("btnConfirm").onclick = openConfirm;
   $("btnDoConfirm").onclick = doConfirm;
   $("btnReload").onclick = reloadPage;

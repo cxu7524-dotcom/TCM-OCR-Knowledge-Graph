@@ -423,6 +423,52 @@ class CollationRouteTests(IsolatedStoreCase):
         status, _body = self.request("GET", "/api/pages/NOPE/collation")
         self.assertEqual(status, 404)
 
+    def test_rerun_keeps_draft_and_refuses_to_apply_it_to_new_text(self):
+        page_id = self.ocr.page_id
+        ref = store.get_blocks(page_id)[0].block_ref
+        payload = {"base_version": 1, "expected_draft_version": 0,
+                   "changes": [{"block_ref": ref, "text": "人工草稿"}]}
+        self.assertEqual(self.request("PUT", f"/api/pages/{page_id}/collation/draft", payload)[0], 200)
+        draft_before = store.get_collation_draft(page_id)
+
+        updated = make_ocr(page_id, ["这次 OCR 的结果"])
+        with patch.object(main, "run_demo", return_value=updated):
+            self.assertEqual(self.request("POST", f"/api/pages/{page_id}/rerun")[0], 200)
+
+        _, state = self.request("GET", f"/api/pages/{page_id}/collation")
+        self.assertEqual(state["content_version"], 2)
+        self.assertFalse(state["confirmed"])
+        self.assertEqual(state["draft"], draft_before)
+        retry = {**payload, "base_version": 2, "expected_draft_version": 1}
+        self.assertEqual(self.request("POST", f"/api/pages/{page_id}/collation/confirm", retry)[0], 409)
+        self.assertEqual(self.request("PUT", f"/api/pages/{page_id}/collation/draft", retry)[0], 409)
+        self.assertEqual(store.get_collation_draft(page_id), draft_before)
+        self.assertEqual(store.get_blocks(page_id)[0].text, "这次 OCR 的结果")
+
+    def test_confirm_refreshes_book_and_move_preserves_history(self):
+        page_id = self.ocr.page_id
+        first = store.create_book("书籍甲").book_id
+        second = store.create_book("书籍乙").book_id
+        store.move_page(page_id, first)
+        initial_version = store.get_knowledge_revision(first)
+        ref = store.get_blocks(page_id)[0].block_ref
+        payload = {"base_version": 1, "changes": [{"block_ref": ref, "text": "校勘正文"}]}
+        with patch.object(main, "_refresh_books", wraps=main._refresh_books) as refresh:
+            self.assertEqual(self.request("POST", f"/api/pages/{page_id}/collation/confirm", payload)[0], 200)
+            refresh.assert_called_once_with(first)
+        self.assertGreater(store.get_knowledge_revision(first), initial_version)
+        snapshot = store.read_knowledge_snapshot(first)
+        self.assertEqual(snapshot["pages"][0]["blocks"][0].text, "校勘正文")
+        saved_history = store.list_collation_revisions(page_id)
+        self.assertEqual(self.request("PATCH", f"/api/pages/{page_id}", {"book_id": second})[0], 200)
+        self.assertEqual(store.list_collation_revisions(page_id), saved_history)
+        with patch.object(main, "run_demo", return_value=make_ocr(page_id)):
+            self.assertEqual(self.request("POST", f"/api/pages/{page_id}/rerun")[0], 409)
+        self.assertEqual(self.request("DELETE", f"/api/pages/{page_id}")[0], 409)
+        self.assertEqual(self.request("DELETE", f"/api/books/{second}", query=b"delete_pages=true")[0], 409)
+        self.assertEqual(store.list_collation_revisions(page_id), saved_history)
+        self.assertEqual(store.get_blocks(page_id)[0].text, "校勘正文")
+
     def test_draft_roundtrip_and_blocks_unchanged(self):
         ref = store.get_blocks("COL-TEST-01")[0].block_ref
         status, body = self.request("PUT", "/api/pages/COL-TEST-01/collation/draft",

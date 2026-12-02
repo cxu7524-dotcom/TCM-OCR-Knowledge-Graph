@@ -30,6 +30,10 @@ opencv-python>=4.8             # 实测 5.0.0.93（rapidocr 的透视裁剪依�
 # 没装模型时 /api/asr/status 返回 ready=false，界面照常用浏览器语音通道。
 faster-whisper>=1.2,<2.0       # 实测 1.2.1（ctranslate2 4.9.0 / av 19.0.2）
 
+# ---------- 可选依赖：PDF 整书导入 ----------
+# 实测 5.15.2，纯 wheel 免 Poppler、纯离线、Windows 友好；未安装时 ZIP 批量导入不受影响，PDF 导入优雅降级返回 503。
+pypdfium2>=4.0
+
 # ---------- 可选：其他 OCR 后端（未安装、未启用，选中会如实降级） ----------
 # paddleocr>=2.8
 

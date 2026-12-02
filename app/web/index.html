@@ -701,6 +701,10 @@
     background-color: var(--cinnabar-soft);
   }
   .inline-dropzone input { display: none; }
+  .recognition-queue { margin-top: 6px; padding: 8px; background: #fffdf8; border: 1px solid var(--line-soft); color: var(--ink); }
+  .recognition-queue ol { margin: 6px 0 0; padding-left: 22px; max-height: 180px; overflow: auto; }
+  .recognition-queue li { margin: 5px 0; overflow-wrap: anywhere; }
+  .recognition-queue input { width: 6em; color: var(--ink); background: white; }
   .inline-dropzone b {
     font-family: var(--serif);
     font-size: 13px;
@@ -1234,61 +1238,6 @@
     min-width: 0;
     height: 100%;
   }
-  .graph-side {
-    flex: 0 0 340px;
-    width: 340px;
-    height: 100%;
-  }
-  .graph-canvas-wrap {
-    flex: 1 1 auto;
-    min-height: 0;
-    position: relative;
-    background: radial-gradient(circle at center, #fdfaf0, #f1e6cd);
-  }
-  #kgCanvas {
-    display: block;
-    width: 100%;
-    height: 100%;
-    cursor: grab;
-  }
-  #kgCanvas:active { cursor: grabbing; }
-  .kg-legend {
-    position: absolute;
-    left: 12px;
-    bottom: 12px;
-    display: flex;
-    gap: 10px;
-    flex-wrap: wrap;
-    padding: 6px 11px;
-    background: rgba(252, 248, 238, .92);
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    font-size: 11.5px;
-  }
-  .kg-legend span { display: inline-flex; align-items: center; gap: 5px; }
-  .kg-legend i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
-
-  /* 图谱搜索：按方剂 / 药材名定位，目标不在默认画布范围内也会被拉入 */
-  .kg-search { margin-bottom: 12px; }
-  .kg-search-row { display: flex; gap: 6px; }
-  .kg-search-row input {
-    flex: 1 1 auto; min-width: 0; padding: 6px 8px; font-size: 12.5px;
-    color: var(--ink); background: #fffdf8; border: 1px solid var(--line); border-radius: 3px;
-  }
-  .kg-search-row input:focus { outline: 2px solid rgba(166, 54, 32, .16); border-color: var(--cinnabar); }
-  .kg-suggest { margin-top: 4px; border: 1px solid var(--line); background: #fffdf8; max-height: 180px; overflow: auto; }
-  .kg-suggest[hidden] { display: none; }
-  .kg-suggest button {
-    display: flex; justify-content: space-between; align-items: center; gap: 8px;
-    width: 100%; padding: 6px 8px; border: 0; border-bottom: 1px solid var(--line-soft);
-    background: transparent; color: var(--ink); text-align: left; cursor: pointer; font-size: 12.5px;
-  }
-  .kg-suggest button:last-child { border-bottom: 0; }
-  .kg-suggest button:hover, .kg-suggest button:focus-visible { background: var(--cinnabar-soft); }
-  .kg-search-status { margin: 5px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
-  html[data-theme="dark"] .kg-search-row input,
-  html[data-theme="dark"] .kg-suggest { background: #1f1a15; color: var(--ink-soft); }
-
   /* ============ 视图四：大模型智能问答（三档模式 + 逐句自查） ============ */
   #viewSmartQA { gap: 12px; }
   .sq-side { flex: 0 0 270px; width: 270px; display: flex; flex-direction: column; min-height: 0; }
@@ -1466,6 +1415,39 @@
   .session-button { display: block; width: 100%; margin-bottom: 5px; text-align: left; white-space: normal; }
   .src-card-quote { display: block; }
   .scan-filmstrip { overflow-x: auto; }
+  .scan-filmstrip { max-height: 240px; overflow-y: auto; }
+  .book-controls { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:8px 0; }
+  .book-controls select { min-width: 140px; max-width:100%; padding:5px; color:var(--ink); background:#fffdf5; border:1px solid var(--line-soft); }
+  .book-order { max-height:220px; overflow:auto; padding:0; list-style:none; }
+  .book-order li { display:flex; align-items:center; gap:6px; padding:4px; border-bottom:1px solid var(--line-soft); }
+  .book-order li span { flex:1; overflow-wrap:anywhere; }
+  .book-dialog { max-width:min(520px, 94vw); max-height:85vh; overflow:auto; background:#fffdf5; color:var(--ink); border:1px solid var(--ink); padding:18px; }
+  .knowledge-controls { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:6px 0; }
+  .knowledge-controls select, .knowledge-controls input { max-width:100%; }
+  .knowledge-badge { display:inline-block; padding:2px 7px; border-radius:10px; background:#e2ecd9; color:#365829; font-size:12px; }
+  .knowledge-original { color:var(--ink-soft); font-size:12px; }
+  .knowledge-edit-form label { display:block; margin:10px 0; }
+  .knowledge-edit-form input, .knowledge-edit-form textarea, .knowledge-edit-form select { display:block; width:100%; box-sizing:border-box; }
+  .curation-dialog { width:min(680px, 94vw); }
+  .curation-dialog::backdrop { background:rgba(32, 27, 21, .5); }
+  .curation-header { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+  .curation-record { padding:12px 0; border-top:1px solid #ddd1b7; overflow-wrap:anywhere; }
+  .curation-record p { margin:5px 0; }
+  .curation-meta { color:var(--ink-soft); font-size:12px; }
+  .curation-stale { margin:8px 0; padding:8px 10px; color:#80520c; background:#fff1cd; border:1px solid #dfbd72; }
+  .usage-rankings { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin:10px 0; }
+  .usage-card { min-width:0; padding:10px 12px; border:1px solid #d8c9a9; border-radius:6px; background:#f8f2e3; }
+  .usage-card h3 { margin:0 0 6px; font-size:14px; color:var(--qing-dark); }
+  .usage-list { display:flex; flex-wrap:wrap; gap:5px; }
+  .usage-list button { cursor:pointer; border:1px solid #d4c4a4; border-radius:4px; background:#fffaf0; color:inherit; padding:4px 7px; font:inherit; font-size:12px; }
+  .usage-list button[aria-pressed="true"] { border-color:var(--qing-dark); background:#e2ecd9; }
+  .usage-list button:focus-visible { outline:2px solid var(--qing-dark); outline-offset:2px; }
+  .usage-empty, .usage-filter { color:var(--ink-soft); font-size:12px; }
+  .usage-filter { margin:6px 0; }
+  @media (max-width: 700px) { .usage-rankings { grid-template-columns:1fr; } }
+  #knowledgeCurationSummary { color:var(--qing-dark); font-weight:600; }
+  .book-dialog label { display:block; margin:8px 0; }
+  .book-dialog input, .book-dialog textarea { display:block; width:100%; padding:6px; }
   .thumb-card { flex-shrink: 0; }
   #crInvites:not(:empty) { padding: 9px 0; }
   .lib-pop { max-width: calc(100vw - 24px); }
@@ -1501,14 +1483,57 @@
   @media (max-width: 680px) {
     .lib-pop { left: 0; right: auto; }
     .view-page { flex-wrap: wrap; align-content: flex-start; padding: 8px; }
-    .col-scan, .col-struct, .graph-main, .graph-side, .sq-main, .sq-side, .cr-rooms, .cr-main, .cr-members { flex: 1 1 100%; min-width: 0; width: 100%; }
+    .col-scan, .col-struct, .graph-main, .sq-main, .sq-side, .cr-rooms, .cr-main, .cr-members { flex: 1 1 100%; min-width: 0; width: 100%; }
     .col-scan, .col-struct, .graph-main, .sq-main, .cr-main { height: 68vh; }
-    .graph-side, .sq-side, .cr-rooms, .cr-members { max-height: 39vh; }
+    .sq-side, .cr-rooms, .cr-members { max-height: 39vh; }
     .scan-bottom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .qchip-list { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
     .subbar-left { align-items: flex-start; }
   }
+  /* 整书导入 */
+  .import-bar { flex:0 0 auto; padding:8px 14px; background:var(--paper-2); border-bottom:1px solid var(--gold); color:var(--ink); }
+  .import-bar-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
+  .import-bar-head > b { white-space:nowrap; }
+  .import-pbar { flex:1 1 140px; min-width:100px; height:8px; overflow:hidden; border:1px solid var(--gold); border-radius:5px; background:var(--paper); }
+  .import-pbar i { display:block; height:100%; background:var(--qing); transition:width .2s ease; }
+  .import-lease-note { padding:2px 7px; border:1px solid var(--gold); border-radius:10px; color:var(--ink); font-size:12px; }
+  .import-bar-actions { display:flex; flex-wrap:wrap; gap:5px; }
+  .import-details { margin-top:7px; border-top:1px solid var(--line-soft); }
+  .import-item-list, .import-preview-list { max-height:180px; overflow:auto; margin:6px 0; padding-left:2em; }
+  .import-item-list li, .import-preview-list li { padding:3px 0; overflow-wrap:anywhere; }
+  .import-dialog { width:min(680px, 94vw); max-width:94vw; background:var(--paper-2); border-color:var(--gold); }
+  .import-dialog::backdrop { background:rgba(32, 27, 21, .5); }
+  .import-dialog-hd { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; border-bottom:1px solid var(--gold); padding-bottom:8px; }
+  .import-dialog-hd h2 { margin:0; font-size:18px; }
+  .import-dialog-hd button { margin-left:auto; }
+  .import-steps { display:flex; flex-wrap:wrap; gap:8px; color:var(--ink-soft); font-size:12px; }
+  .import-step.active { color:var(--qing); font-weight:700; }
+  .import-health-note { margin:10px 0; }
+  .import-dropzone { padding:24px 12px; text-align:center; border:1px dashed var(--qing); background:var(--paper); cursor:pointer; }
+  .import-dropzone.drag, .import-dropzone:hover { border-color:var(--cinnabar); background:var(--paper-2); }
+  .import-dropzone:focus-visible { outline:2px solid var(--qing); outline-offset:2px; }
+  .import-dropzone b, .import-dropzone small { display:block; }
+  .import-dropzone small { margin-top:6px; color:var(--ink-soft); }
+  .import-upload-prog { margin:10px 0; }
+  .import-upload-meta { display:flex; justify-content:space-between; margin-bottom:5px; }
+  .import-stage-summary { margin:10px 0; padding:10px; border:1px solid var(--gold); background:var(--paper); overflow-wrap:anywhere; }
+  .import-preview-wrap { margin:10px 0; }
+  .import-preview-wrap summary { cursor:pointer; color:var(--qing); }
+  .import-radio-row { display:flex; flex-wrap:wrap; gap:6px 18px; }
+  .import-dialog .import-radio-row label { display:flex; align-items:center; gap:5px; }
+  .import-dialog .import-radio-row input { display:inline-block; width:auto; margin:0; }
+  .import-dialog select { display:block; width:100%; padding:6px; color:var(--ink); background:var(--paper); border:1px solid var(--line-soft); }
+  .import-options-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; }
+  .import-error { color:var(--cinnabar); overflow-wrap:anywhere; }
+  .import-error:empty { display:none; }
+  @media (max-width:680px) {
+    .import-bar { padding:6px 8px; }
+    .import-bar-head > .import-pbar { flex-basis:100%; }
+    .import-options-grid { grid-template-columns:1fr; gap:0; }
+    .import-dialog-hd h2 { flex:1 1 100%; }
+  }
 </style>
+<link rel="stylesheet" href="/static/knowledge-explorer.css?v=20261202-2">
 </head>
 <body>
 <div class="app-shell">
@@ -1540,6 +1565,7 @@
             <span class="lib-Pop-title">已入库古籍页</span>
             <span id="libraryCount"></span>
           </div>
+          <div class="book-controls"><label for="topBookSelect">书籍</label><select id="topBookSelect"></select><button type="button" class="btn xs" id="topNewBook">新建书籍</button><button type="button" class="btn xs qing" id="topImportBook">📥 导入 PDF / ZIP 整书</button></div>
           <input class="search-inp" id="librarySearch" type="search" aria-label="搜索古籍库" placeholder="搜索页号或文件名">
           <div id="libList"></div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;padding-top:8px;border-top:1px solid var(--line-soft)">
@@ -1579,6 +1605,23 @@
       <button type="button" class="demo-step-btn" data-demo="chat">聊天室助手</button>
     </div>
   </div>
+
+  <section class="import-bar" id="bookImportPanel" aria-label="整书导入进度" hidden>
+    <div class="import-bar-head">
+      <b id="importBarTitle">整书导入进度</b>
+      <div class="import-pbar"><i id="importProgressFill" style="width:0%"></i></div>
+      <span class="import-lease-note" id="importLeaseNote" hidden></span>
+      <div class="import-bar-actions">
+        <button type="button" class="btn xs" id="btnImportPause">⏸ 暂停</button>
+        <button type="button" class="btn xs" id="btnImportResume">▶ 继续</button>
+        <button type="button" class="btn xs" id="btnImportRetryFailed">↻ 重试失败页</button>
+        <button type="button" class="btn xs" id="btnImportCancel">✕ 取消导入</button>
+        <button type="button" class="btn xs" id="btnImportToggleDetails" aria-expanded="false" aria-controls="importDetailsBody">展开明细 ▾</button>
+        <button type="button" class="btn xs" id="btnImportDismiss">隐藏</button>
+      </div>
+    </div>
+    <div class="import-details" id="importDetailsBody" hidden><ol class="import-item-list" id="importItemList"></ol></div>
+  </section>
 
   <main class="view-stage">
     <!-- ======== 视图 1：古籍识别主页 ======== -->
@@ -1627,6 +1670,7 @@
 
             <div class="scan-bottom-grid">
               <div class="shelf-box">
+                <div class="book-controls"><label for="scanBookSelect">书籍</label><select id="scanBookSelect"></select><button type="button" class="btn xs" id="scanNewBook">新建书籍</button><button type="button" class="btn xs" id="editBook">管理书籍</button><button type="button" class="btn xs qing" id="scanImportBook">📥 导入 PDF / ZIP 整书</button></div>
                 <div class="shelf-hd">
                   <b>最近入库古籍页</b>
                   <span id="pageStatLine"></span>
@@ -1640,9 +1684,15 @@
                 <div class="uprog" id="uprog" style="width:100%;margin-top:3px">
                   <div class="uprog-bar"><i></i></div>
                 </div>
-                <input type="file" id="fileInput" accept=".png,.jpg,.jpeg,.bmp,.webp,.tif,.tiff">
+                <input type="file" id="fileInput" multiple accept=".png,.jpg,.jpeg,.bmp,.webp,.tif,.tiff">
+                <button type="button" class="btn xs qing" id="dropzoneImportBook">📥 导入 PDF / ZIP 整书</button>
               </div>
             </div>
+            <section class="recognition-queue" id="recognitionQueue" aria-label="执行识别" aria-live="polite">
+              <b>执行识别</b> <button type="button" class="btn xs" id="btnRerunPage" disabled>重跑识别</button>
+              <span id="recognitionQueueStatus">队列为空</span>
+              <ol id="recognitionQueueList"></ol>
+            </section>
           </div>
         </div>
       </div>
@@ -1650,6 +1700,8 @@
       <!-- 中/右栏：四标签结构化结果 -->
       <div class="col-struct">
         <div class="frame-card">
+          <div class="pane-toolbar" id="knowledgeModeTabs"><button type="button" class="btn xs active" id="modePage">当前页结果</button><button type="button" class="btn xs" id="modeBook">全书知识库</button></div>
+          <div id="currentPageResults" style="display:contents">
           <div class="struct-tabs" role="tablist">
             <button type="button" class="stab active" data-tab="text">文字 <span class="cnt" id="cntText">0</span></button>
             <button type="button" class="stab" data-tab="table">方剂表 <span class="cnt" id="cntTable">0</span></button>
@@ -1714,6 +1766,18 @@
               <div id="auditList"></div>
             </div>
           </div>
+          </div>
+          <section id="bookKnowledge" hidden style="flex:1;min-height:0;overflow:auto;padding:12px">
+            <div class="pane-toolbar"><input class="search-inp" id="knowledgeFilter" placeholder="筛选方名、别名或药材" aria-label="筛选方名、别名或药材"><button type="button" class="btn xs" id="knowledgeExportJson">导出 JSON</button><button type="button" class="btn xs" id="knowledgeExportCsv">导出 CSV</button><button type="button" class="btn xs qing" id="knowledgeGraph">查看当前书籍图谱 →</button></div>
+            <div class="pane-toolbar"><span id="knowledgeCurationSummary"></span><button type="button" class="btn xs" id="knowledgeCurationOpen" disabled>校对记录</button></div>
+            <div class="curation-stale" id="knowledgeCurationStale" role="status" hidden></div>
+            <div class="usage-rankings" id="knowledgeRankings">
+              <section class="usage-card" aria-labelledby="knowledgeHerbsTitle"><h3 id="knowledgeHerbsTitle">高频药材 TOP 10</h3><div class="usage-list" id="knowledgeHerbRanking"></div></section>
+              <section class="usage-card" aria-labelledby="knowledgePairsTitle"><h3 id="knowledgePairsTitle">核心配伍药对共现 TOP 8</h3><div class="usage-list" id="knowledgePairRanking"></div></section>
+            </div>
+            <div class="usage-filter" id="knowledgeRankingFilter" hidden><span id="knowledgeRankingStatus" role="status"></span> <button type="button" class="btn xs" id="knowledgeRankingClear">清除筛选</button></div>
+            <div id="knowledgeStatus" role="status"></div><div id="knowledgeContent"></div>
+          </section>
         </div>
       </div>
 
@@ -1766,53 +1830,18 @@
       <div class="graph-main">
         <div class="frame-card">
           <div class="card-hd">
-            <h2 class="card-title" id="kgTitle">知识图谱可视化</h2>
+            <h2 class="card-title">知识图谱</h2>
             <div class="hd-tools">
-              <button type="button" class="btn xs active" id="btnKgScopeCur">当前古籍页</button>
-              <button type="button" class="btn xs" id="btnKgScopeAll">全库图谱</button>
-              <select class="vlang-sel" id="kgTypeFilter" aria-label="图谱节点类型" style="padding:4px 8px">
-                <option value="">全部节点类型</option>
-                <option value="方剂">仅看：方剂</option>
-                <option value="药材">仅看：药材</option>
-                <option value="主治">仅看：主治</option>
-                <option value="剂量">仅看：剂量</option>
-              </select>
-              <button type="button" class="btn xs" id="btnKgReset">重置视图</button>
-              <button type="button" class="btn xs" id="btnKgJson">JSON</button>
-              <button type="button" class="btn xs" id="btnKgPng">PNG</button>
+              <button type="button" class="btn xs" id="btnGraphReturnKnowledge" hidden>返回全书知识库</button>
+              <button type="button" class="btn xs active" id="btnKgScopeCur" aria-pressed="true" aria-haspopup="dialog" aria-controls="graphPicker">选择古籍页 ▾</button>
+              <button type="button" class="btn xs" id="btnKgScopeBook" aria-pressed="false" aria-haspopup="dialog" aria-controls="graphPicker">选择书籍 ▾</button>
+              <button type="button" class="btn xs" id="btnKgScopeAll" aria-pressed="false">全库</button>
+              <button type="button" class="btn xs" id="btnKgJson" disabled>JSON</button>
             </div>
           </div>
-          <div class="graph-canvas-wrap">
-            <canvas id="kgCanvas"></canvas>
-            <div class="kg-legend" id="kgLegend"></div>
-          </div>
+          <div id="graphExplorer"></div>
         </div>
       </div>
-
-      <aside class="graph-side">
-        <div class="frame-card">
-          <div class="card-hd">
-            <h2 class="card-title">图谱统计与节点溯源</h2>
-          </div>
-          <div class="pane-body">
-            <div class="kg-search">
-              <div class="kg-search-row">
-                <input id="kgQuery" type="search" aria-label="搜索方剂或药材节点" placeholder="搜索方剂 / 药材，回车定位" autocomplete="off">
-                <button type="button" class="btn xs" id="kgLocate">定位</button>
-              </div>
-              <div id="kgSuggest" class="kg-suggest" hidden></div>
-              <p id="kgSearchStatus" class="kg-search-status">输入方剂或药材名，定位画布节点；不在默认画布范围内也会被拉入。</p>
-            </div>
-            <div id="kgStatsBox" style="padding:10px 12px;background:#faf3e3;border:1px solid var(--line-soft);border-radius:3px;font-size:12.5px;line-height:1.8;margin-bottom:12px"></div>
-            <div class="sub-hd"><span>关系类型分布</span></div>
-            <div id="kgRelBadges" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px"></div>
-            <div class="sub-hd"><span>选中节点详情</span></div>
-            <div id="kgNodeDetail" style="padding:12px;border:1px solid var(--line);border-radius:3px;background:#fffdf8;font-size:12.5px;line-height:1.8">
-              点击左侧画布中的任意节点（支持拖拽节点与滚轮缩放），在此查看其所属古籍页、原文引文与关系链路，并可一键回跳原图定位。
-            </div>
-          </div>
-        </div>
-      </aside>
     </section>
 
     <!-- ======== 视图 2：大模型智能问答（三档模式 + 逐句自查） ======== -->
@@ -1836,6 +1865,7 @@
             <select class="vlang-sel" id="sqScope" aria-label="检索范围" style="width:100%;padding:6px 8px;margin-bottom:12px">
               <option value="library">全库检索</option>
               <option value="current">仅限当前古籍页</option>
+              <option value="book">当前书籍</option>
             </select>
 
             <div class="sub-hd"><span>问答指定页</span><span class="badge" id="sqPageBadge">未指定</span></div>
@@ -2012,8 +2042,77 @@
 
 <div class="toast" id="toast" role="status"></div>
 
-<script src="/static/workbench-image.js" defer></script>
-<script src="/static/workbench.js" defer></script>
-<script src="/static/workbench-views.js" defer></script>
+<dialog class="book-dialog curation-dialog" id="knowledgeEditDialog" aria-labelledby="knowledgeEditTitle">
+  <form id="knowledgeEditForm" class="knowledge-edit-form">
+    <div class="curation-header"><h2 id="knowledgeEditTitle">核定</h2><button type="button" class="btn" id="knowledgeEditClose">关闭</button></div>
+    <div id="knowledgeEditFields"></div>
+    <div class="knowledge-controls"><button type="submit" class="btn primary">保存核定</button></div>
+  </form>
+</dialog>
+<dialog class="book-dialog curation-dialog" id="curationDialog" aria-labelledby="curationDialogTitle">
+  <div class="curation-header"><h2 id="curationDialogTitle">校对记录</h2><button type="button" class="btn" id="curationDialogClose">关闭</button></div>
+  <div id="curationRecords"></div>
+</dialog>
+
+<dialog class="book-dialog graph-picker" id="graphPicker" aria-labelledby="graphPickerTitle">
+  <form method="dialog" class="graph-picker-header">
+    <h2 id="graphPickerTitle">选择古籍页</h2>
+    <button type="submit" class="btn xs">关闭</button>
+  </form>
+  <input type="search" id="graphPickerSearch" aria-label="搜索图谱范围" autocomplete="off" autofocus>
+  <p class="graph-picker-status" id="graphPickerStatus" role="status"></p>
+  <div class="graph-picker-choices" id="graphPickerChoices"></div>
+</dialog>
+
+<dialog class="book-dialog" id="bookDialog" aria-labelledby="bookDialogTitle">
+  <h2 id="bookDialogTitle">书籍管理</h2>
+  <form id="bookForm">
+    <label>书名（必填）<input id="bookTitle" required></label>
+    <label>作者<input id="bookAuthor"></label>
+    <label>朝代<input id="bookDynasty"></label>
+    <label>简介<textarea id="bookDescription" rows="2"></textarea></label>
+    <div id="bookOrderArea"><b>书页顺序</b><p class="local-note">使用上下按钮调整，保存时提交全部书页。</p><ol class="book-order" id="bookOrder"></ol></div>
+    <p id="bookFormError" role="alert"></p>
+    <div class="book-controls"><button class="btn primary" type="submit">保存</button><button class="btn" type="button" id="bookDeleteKeep">删书保留散页</button><button class="btn" type="button" id="bookDeleteAll">删书及全部页</button><button class="btn" type="button" id="bookCancel">取消</button></div>
+  </form>
+</dialog>
+<dialog class="book-dialog import-dialog" id="importBookDialog" aria-labelledby="importDialogTitle">
+  <div class="import-dialog-hd">
+    <h2 id="importDialogTitle">📥 导入 PDF / ZIP 整书</h2>
+    <div class="import-steps"><span class="import-step active" id="importStepBadge1">① 上传归档</span><span class="import-step" id="importStepBadge2">② 确认书目与范围</span></div>
+    <button type="button" class="btn xs" id="importDialogClose">关闭</button>
+  </div>
+  <div id="importStep1">
+    <p class="local-note import-health-note" id="importHealthNote">正在读取导入能力配置…</p>
+    <div class="import-dropzone" id="importDropzone" role="button" tabindex="0"><b>拖拽 PDF 或 ZIP 到此处，或点击选择文件</b><small id="importDropHint">支持多页扫描 PDF 与扫描图片 ZIP 压缩包</small><input type="file" id="importFileInput" accept=".pdf,.zip" hidden></div>
+    <div class="import-upload-prog" id="importUploadProg" hidden><div class="import-upload-meta"><span id="importUploadStatus">正在上传…</span><b id="importUploadPct">0%</b></div><div class="import-pbar"><i id="importUploadBarFill" style="width:0%"></i></div></div>
+    <p class="import-error" id="importStep1Error" role="alert"></p>
+  </div>
+  <div id="importStep2" hidden>
+    <div class="import-stage-summary" id="importStageSummary"></div>
+    <details class="import-preview-wrap" open><summary id="importPreviewSummary">页序预览（自然排序）</summary><ol class="import-preview-list" id="importPreviewList"></ol></details>
+    <div class="import-radio-row">
+      <label><input type="radio" name="importTargetMode" id="importModeNew" value="new" checked> 新建书籍</label>
+      <label><input type="radio" name="importTargetMode" id="importModeExisting" value="existing"> 追加到已有书籍</label>
+    </div>
+    <div id="importNewBookFields">
+      <label>书名（必填）<input id="importTitle" placeholder="默认带入归档文件名" required></label>
+      <label>作者（选填）<input id="importAuthor"></label>
+      <label>朝代（选填）<input id="importDynasty"></label>
+      <label>简介（选填）<textarea id="importDescription" rows="2"></textarea></label>
+    </div>
+    <div id="importExistingBookFields" hidden><label>目标书籍<select id="importTargetBookSelect"></select></label></div>
+    <div class="import-options-grid">
+      <label>页码范围（留空全导）<input id="importPageRange" placeholder="例如 1-20 或 30-45,50"><small class="local-note" id="importPageRangeHint"></small></label>
+      <label id="importDpiWrap">PDF 清晰度<select id="importDpi"><option value="200" selected>200 DPI（推荐 · 兼顾速度与精度）</option><option value="300">300 DPI（高清 · 适合双行小字）</option><option value="150">150 DPI（快速）</option></select></label>
+    </div>
+    <p class="import-error" id="importStep2Error" role="alert"></p>
+    <div class="book-controls"><button type="button" class="btn" id="importBackStep1">← 重新上传</button><button type="button" class="btn primary" id="importStartSubmit">开始逐页导入</button><button type="button" class="btn" id="importDialogCancel">取消</button></div>
+  </div>
+</dialog>
+<script src="/static/knowledge-explorer.js?v=20261202-2" defer></script>
+<script src="/static/workbench-image.js?v=20261202-2" defer></script>
+<script src="/static/workbench.js?v=20261202-3" defer></script>
+<script src="/static/workbench-views.js?v=20261202-3" defer></script>
 </body>
 </html>
