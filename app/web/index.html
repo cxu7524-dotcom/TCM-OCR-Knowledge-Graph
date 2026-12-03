@@ -6,6 +6,8 @@
 <title>中医药古籍智能识别与知识溯源系统</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='3' y='3' width='58' height='58' rx='6' fill='%23a63a24'/%3E%3Crect x='8' y='8' width='48' height='48' rx='3' fill='none' stroke='%23fbe9df' stroke-width='2'/%3E%3Ctext x='32' y='43' font-size='28' font-family='serif' fill='%23fbe9df' text-anchor='middle'%3E%E6%9C%AC%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/workbench-theme.css">
+<link rel="stylesheet" href="/static/excerpts.css?v=4">
+<link rel="stylesheet" href="/static/workbench-guest.css?v=2">
 <style>
   * { box-sizing: border-box; }
   html, body {
@@ -59,8 +61,18 @@
     letter-spacing: 0;
   }
 
-  /* 顶栏右侧：古籍库切换器 + 演示模式 + 问答抽屉开关 */
+  /* 顶栏右侧工具 */
   .lib-wrap { position: relative; }
+  .hdr-btn.excerpt-entry {
+    border-color: rgba(227,198,139,.5);
+    color: #f6e7c4;
+    flex: 0 0 auto;
+  }
+  .hdr-btn.excerpt-entry[aria-current="page"] {
+    background: var(--cinnabar);
+    border-color: rgba(255,205,185,.55);
+    color: #fff8f3;
+  }
   .hdr-btn.demo-toggle {
     border-color: rgba(181,144,68,.65);
     background: rgba(181,144,68,.2);
@@ -71,17 +83,6 @@
     background: var(--gold);
     color: #221c17;
     border-color: #f7e4b4;
-  }
-  .hdr-btn.qa-toggle {
-    background: var(--cinnabar);
-    border-color: rgba(255,195,170,.55);
-    color: #fff;
-    font-weight: 600;
-  }
-  .hdr-btn.qa-toggle:hover { background: var(--cinnabar-dark); }
-  .hdr-btn.qa-toggle.open {
-    background: var(--qing);
-    border-color: rgba(175,230,215,.55);
   }
 
   /* 古籍库下拉浮层 */
@@ -993,14 +994,39 @@
     background: #fdf3ed;
     padding: 10px 12px;
     margin-bottom: 9px;
-    cursor: pointer;
+  }
+  .audit-review-link {
+    display: block;
+    color: inherit;
+    text-decoration: none;
     transition: .14s;
   }
-  .audit-card:hover { background: #fae6db; }
+  .audit-review-link:hover, .audit-review-link:focus-visible {
+    background: #fae6db;
+    border-color: var(--cinnabar);
+  }
+  .audit-review-link:focus-visible { outline: 2px solid var(--cinnabar); outline-offset: 2px; }
+  .audit-line {
+    flex: none;
+    border-radius: 3px;
+    background: var(--qing-soft);
+    color: var(--qing-dark);
+    padding: 0 6px;
+    font: 600 11px/1.6 var(--mono);
+  }
+  .audit-review-action {
+    display: block;
+    margin-top: 6px;
+    color: var(--cinnabar-dark);
+    font-size: 12px;
+    font-weight: 600;
+    text-align: right;
+  }
   .audit-card-hd {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 8px;
     font-weight: 700;
     color: var(--cinnabar-dark);
     margin-bottom: 4px;
@@ -1011,6 +1037,7 @@
     color: var(--ink);
     margin: 4px 0;
   }
+  .audit-group-title { margin: 10px 0 6px; font-size: 13px; color: var(--ink-soft); }
   .audit-why { font-size: 12px; color: var(--ink-soft); line-height: 1.55; }
 
   /* ============ 右侧抽屉：可溯源问答 ============ */
@@ -1430,7 +1457,6 @@
     .sq-side { flex-basis: 235px; width: 235px; }
     .cr-rooms { flex-basis: 215px; width: 215px; }
     .cr-members { flex-basis: 175px; width: 175px; }
-    .hdr-btn.fb-toggle .lbl { display: none; }
   }
 
   /* 全局轻提示 Toast */
@@ -1494,7 +1520,7 @@
     #viewRecognize { flex-wrap: wrap; align-content: flex-start; }
     .col-scan, .col-struct { height: 68vh; flex: 1 1 42%; }
     .qa-drawer { flex: 1 1 100%; height: 60vh; width: 100%; }
-    .qa-handle { flex: 1 1 100%; width: 100%; writing-mode: horizontal-tb; min-height: 37px; }
+    .qa-handle { order: -1; flex: 1 1 100%; width: 100%; writing-mode: horizontal-tb; min-height: 37px; }
     .subbar { flex-wrap: wrap; }
     #engineStatus { white-space: normal !important; }
   }
@@ -1509,6 +1535,8 @@
     .subbar-left { align-items: flex-start; }
   }
 </style>
+<link rel="stylesheet" href="/static/collation-discussion.css">
+<script src="/static/collation-discussion.js" defer></script>
 </head>
 <body>
 <div class="app-shell">
@@ -1549,12 +1577,41 @@
         </div>
       </div>
 
+      <button type="button" class="hdr-btn excerpt-entry" id="btnExcerpts" data-view="excerpts" aria-controls="viewExcerpts">古籍摘录</button>
       <button type="button" class="hdr-btn demo-toggle" id="btnDemoBar" aria-expanded="false" aria-controls="demoBar">演示导览</button>
-      <button type="button" class="hdr-btn fb-toggle" id="btnFeedback" title="意见反馈">✉ <span class="lbl">意见反馈</span></button>
+      <button type="button" class="hdr-btn fb-toggle" id="btnFeedback">意见反馈</button>
 
-      <button type="button" class="hdr-btn qa-toggle open" id="btnToggleQA" aria-controls="qaDrawer" aria-expanded="true">
-        💬 可溯源问答
-      </button>
+      <div class="um-wrap" id="umWrap">
+        <button type="button" class="hdr-btn um-btn" id="umBtn" aria-haspopup="dialog" aria-controls="umPanel" aria-expanded="false">
+          <span class="um-avatar" aria-hidden="true"></span>
+          <span data-um-name>游客</span>
+          <span class="um-caret" aria-hidden="true"></span>
+        </button>
+        <div class="um-panel" id="umPanel" role="dialog" aria-labelledby="umTitle" hidden>
+          <div class="um-hd">
+            <b id="umTitle">游客身份</b>
+            <button type="button" class="um-x" id="umClose" aria-label="关闭身份面板">×</button>
+          </div>
+          <div class="um-cur">
+            <span class="um-avatar lg" aria-hidden="true"></span>
+            <div><b data-um-name>游客</b><small>当前游客 · 未登录</small></div>
+          </div>
+          <div class="um-sec">
+            <p>本机使用过的游客</p>
+            <div class="um-list" id="umList" data-delete-guests></div>
+          </div>
+          <div class="um-act">
+            <button type="button" class="btn primary" id="umNew">＋ 新建游客身份</button>
+            <details>
+              <summary>使用已有编号</summary>
+              <form id="umExistingForm">
+                <input type="text" class="search-inp" id="umExistingId" inputmode="numeric" pattern="[0-9]{5}" maxlength="5" placeholder="五位游客编号" aria-label="五位游客编号" required>
+                <button type="submit" class="btn xs">切换</button>
+              </form>
+            </details>
+          </div>
+        </div>
+      </div>
     </div>
   </header>
 
@@ -1661,6 +1718,8 @@
           <div class="stab-pane active" id="pane-text">
             <div class="pane-toolbar">
               <input type="text" class="search-inp" id="lineSearch" aria-label="筛选本页原文" placeholder="筛选本页识别原文…">
+              <button type="button" class="btn xs" id="btnExcerptRange" aria-pressed="false" title="依次点击首行和末行，选中中间所有行" disabled>选多行</button>
+              <button type="button" class="btn primary xs" id="btnAddExcerpt" disabled>加入摘录</button>
               <button type="button" class="btn xs" id="btnStructureExport">导出 JSON</button>
               <button type="button" class="btn xs" id="btnRemovePage" hidden>删除本页</button>
             </div>
@@ -1706,7 +1765,7 @@
           <!-- Tab 4: 待核（未确认归属审计） -->
           <div class="stab-pane" id="pane-audit">
             <div class="pane-toolbar">
-              <span style="font-size:12px;color:var(--cinnabar-dark);font-weight:600">未确认归属的原文与原因</span>
+              <span style="font-size:12px;color:var(--cinnabar-dark);font-weight:600">本页人工待核与未确认归属</span>
               <span class="badge red" id="auditBadgeTop">人工复核队列</span>
             </div>
             <div class="pane-body">
@@ -1724,7 +1783,7 @@
             <h2 class="card-title">可溯源问答</h2>
             <div class="hd-tools">
               <span class="badge ok" title="点击答案中的 [编号] 可直接跨页跳转至对应古籍原图">支持跨页跳回原图</span>
-              <button type="button" class="btn xs" id="btnCollapseQA" title="收起问答面板">收起 ✕</button>
+              <button type="button" class="btn qing xs" id="btnCollapseQA" aria-controls="qaDrawer">收起问答 <span aria-hidden="true">×</span></button>
             </div>
           </div>
 
@@ -1756,8 +1815,8 @@
       </aside>
 
       <!-- 问答抽屉收起后的右侧竖排书签把手 -->
-      <button type="button" class="qa-handle" id="qaHandle" title="展开可溯源问答面板">
-        💬 可溯源问答 · 点击展开
+      <button type="button" class="qa-handle" id="qaHandle" aria-controls="qaDrawer" aria-expanded="false">
+        展开可溯源问答
       </button>
     </section>
 
@@ -1959,8 +2018,92 @@
       </aside>
     </section>
 
+    <section class="view-page" id="viewExcerpts" aria-label="古籍摘录">
+      <div class="excerpt-shell">
+        <div class="excerpt-heading">
+          <div>
+            <h1>古籍摘录</h1>
+            <p>按专题收藏古籍原文，整理成带出处的笔记。</p>
+          </div>
+          <button type="button" class="btn" id="excerptBrowse">返回古籍识别</button>
+        </div>
+        <div class="excerpt-layout">
+          <aside class="excerpt-topics" aria-label="摘录专题">
+            <div class="excerpt-section-heading">
+              <h2>我的专题</h2>
+              <button type="button" class="btn xs" id="excerptNewTopic">＋ 新建专题</button>
+            </div>
+            <div id="excerptTopicList"></div>
+            <p class="excerpt-storage-note">摘录保存在当前浏览器。</p>
+            <div class="excerpt-backup">
+              <button type="button" class="btn xs" id="excerptBackup">备份 JSON</button>
+              <button type="button" class="btn xs" id="excerptRestore">导入备份</button>
+              <input type="file" id="excerptBackupInput" accept=".json,application/json" hidden>
+            </div>
+          </aside>
+          <section class="excerpt-content" aria-labelledby="excerptTopicTitle">
+            <div class="excerpt-section-heading">
+              <div><h2 id="excerptTopicTitle"></h2><p id="excerptCount"></p></div>
+              <div class="excerpt-actions">
+                <button type="button" class="btn xs" id="excerptRenameTopic">重命名</button>
+                <button type="button" class="btn xs excerpt-danger" id="excerptDeleteTopic">删除专题</button>
+                <button type="button" class="btn xs" id="excerptCheckSources">检查校改</button>
+                <button type="button" class="btn primary xs" id="excerptExport">导出笔记</button>
+              </div>
+            </div>
+            <div id="excerptCards"></div>
+          </section>
+        </div>
+      </div>
+    </section>
   </main>
 </div>
+
+<dialog class="excerpt-dialog" id="excerptCapture" aria-labelledby="excerptCaptureTitle">
+  <form id="excerptCaptureForm">
+    <h2 id="excerptCaptureTitle">加入古籍摘录</h2>
+    <p class="excerpt-source" id="excerptCaptureSource"></p>
+    <blockquote id="excerptCaptureQuote"></blockquote>
+    <label>保存到专题<select id="excerptDestination"></select></label>
+    <label id="excerptCaptureNew" hidden>新专题名称<input type="text" id="excerptCaptureName" maxlength="80"></label>
+    <label>个人笔记（选填）<textarea id="excerptCaptureNote" rows="3" maxlength="4000"></textarea></label>
+    <p class="excerpt-error" role="status"></p>
+    <div class="excerpt-actions">
+      <button type="button" class="btn" data-excerpt-close>取消</button>
+      <button type="submit" class="btn primary">保存摘录</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="excerpt-dialog" id="excerptEdit" aria-labelledby="excerptEditTitle">
+  <form id="excerptEditForm">
+    <h2 id="excerptEditTitle"></h2>
+    <label id="excerptNameField">专题名称<input type="text" id="excerptName" maxlength="80"></label>
+    <label id="excerptNoteField">个人笔记<textarea id="excerptNote" rows="6" maxlength="4000"></textarea></label>
+    <p class="excerpt-error" role="status"></p>
+    <div class="excerpt-actions">
+      <button type="button" class="btn" data-excerpt-close>取消</button>
+      <button type="submit" class="btn primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="excerpt-dialog excerpt-review-dialog" id="excerptReview" aria-labelledby="excerptReviewTitle">
+  <h2 id="excerptReviewTitle">对照原文校改</h2>
+  <p class="excerpt-source" id="excerptReviewSource"></p>
+  <p id="excerptReviewNote"></p>
+  <div class="excerpt-review-columns">
+    <div><h3>收藏时</h3><blockquote id="excerptReviewBefore"></blockquote></div>
+    <div><h3>当前原文</h3><blockquote id="excerptReviewAfter"></blockquote></div>
+  </div>
+  <p class="excerpt-error" role="status"></p>
+  <div class="excerpt-actions">
+    <a class="btn" id="excerptReviewLink">查看原文</a>
+    <button type="button" class="btn" data-excerpt-close>关闭</button>
+    <button type="button" class="btn" id="excerptKeepVersion">保留此版</button>
+    <button type="button" class="btn primary" id="excerptUpdateVersion">更新摘录</button>
+  </div>
+</dialog>
 
 <!-- ============ 意见反馈弹窗（四步式 + 历史记录） ============ -->
 <div class="fb-mask" id="fbMask" hidden>
@@ -2013,7 +2156,11 @@
 <div class="toast" id="toast" role="status"></div>
 
 <script src="/static/workbench-image.js" defer></script>
-<script src="/static/workbench.js" defer></script>
-<script src="/static/workbench-views.js" defer></script>
+<script src="/static/collation-review.js?v=3" defer></script>
+<script src="/static/guest-identity.js?v=2" defer></script>
+<script src="/static/workbench.js?v=audit-4" defer></script>
+<script src="/static/excerpts-source.js?v=1" defer></script>
+<script src="/static/excerpts.js?v=4" defer></script>
+<script src="/static/workbench-views.js?v=excerpt-2" defer></script>
 </body>
 </html>

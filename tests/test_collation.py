@@ -28,7 +28,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from app import collation as collate_mod
-from app import main, store
+from app import chat_room, main, store
 from app.schemas import Block, OCRResult
 from extract.llm_review import build_review_input
 
@@ -525,6 +525,76 @@ class CollationRouteTests(IsolatedStoreCase):
         self.assertEqual(status, 200)
         self.assertTrue(body["discarded"])
         self.assertIsNone(store.get_collation_draft("COL-TEST-01"))
+
+
+class AnnotationCollationTests(IsolatedStoreCase):
+    def test_chat_conclusion_is_published_only_after_human_confirmation(self):
+        room = "o-jianbie"
+        isolated = patch.multiple(
+            chat_room, _annotations={}, _msgs={room: []}, _members={room: {}}, _seq={room: 0},
+            _last_post={}, _mutes={}, _kicked={}, MIN_GAP=0,
+        )
+        self.addCleanup(isolated.stop)
+        isolated.start()
+        dirty = patch.object(chat_room, "_mark_dirty")
+        dirty.start()
+        self.addCleanup(dirty.stop)
+
+        create = "/api/chat/annotations"
+        page_id = self.ocr.page_id
+        original = self.ocr.blocks[0]
+        request = {"page_id": page_id, "block_ref": original.block_ref, "content_version": 1,
+                   "room": room, "id": "41574", "type": "character",
+                   "question": "这处如何校勘？", "selected_text": "甘草",
+                   "bbox": [999, 999, 999, 999]}
+        status, _ = self.request("POST", create, {**request, "content_version": 2})
+        self.assertEqual(status, 409)
+        share = {**request, "type": "punctuation", "question": "   "}
+        status, shared = self.request("POST", create, share)
+        self.assertEqual(status, 200)
+        self.assertEqual(shared["question"], "")
+        self.assertEqual(shared["type_label"], "断句与标点")
+        message = chat_room.snapshot(room)["messages"][0]
+        self.assertEqual(message["annotation"]["id"], shared["id"])
+        self.assertTrue(message["text"])
+        status, item = self.request("POST", create, request)
+        self.assertEqual(status, 200)
+        self.assertEqual(item["question"], request["question"])
+        self.assertEqual(item["source"]["bbox"], original.bbox)
+        self.assertEqual(item["source"]["text"], original.text)
+        self.assertEqual(item["source"]["selected_text"], "甘草")
+        aid = item["id"]
+        conclusion = "核对扫描图后建议统一字形。"
+        corrected = "甘艸 味甘平 無毒"
+        status, review = self.request("PUT", f"{create}/{aid}", {
+            "id": "31659", "revision": 1, "status": "review",
+            "conclusion": conclusion, "suggested_text": corrected,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(store.get_blocks(page_id)[0].text, original.text)
+        route = f"/api/pages/{page_id}/collation"
+        change = {"block_ref": original.block_ref, "text": corrected, "reason": "已复核",
+                  "annotation_id": aid, "annotation_revision": review["revision"]}
+        proposal = {"base_version": 1, "changes": [change]}
+        status, draft = self.request("PUT", route + "/draft", proposal)
+        self.assertEqual(status, 200)
+        stored = store.get_collation_draft(page_id)["payload"]["changes"][0]
+        self.assertEqual(stored["annotation_id"], aid)
+        self.assertEqual(store.content_version(page_id), 1)
+        status, _ = self.request("POST", route + "/confirm", {
+            **proposal, "changes": [{**change, "annotation_revision": 1}],
+        })
+        self.assertEqual(status, 409)
+        self.assertEqual(store.get_blocks(page_id)[0].text, original.text)
+        status, _ = self.request("POST", route + "/confirm", {
+            **proposal, "expected_draft_version": draft["draft_version"],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(store.get_blocks(page_id)[0].text, corrected)
+        revision = store.list_collation_revisions(page_id, kind="confirm")[0]
+        self.assertEqual(revision["changes"][0]["annotation"]["id"], aid)
+        self.assertEqual(revision["changes"][0]["annotation"]["conclusion"], conclusion)
+
 
 
 class HybridCollationTests(IsolatedStoreCase):

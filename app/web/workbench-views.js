@@ -587,10 +587,13 @@ function renderAnswer(answer) {
   return (stats.length ? '<div class="local-note">' + esc(stats.join(" · ")) + "</div>" : "") +
     '<div class="answer-text">' + text + "</div>" +
     (sources.length ? '<div class="src-list">' + sources.map((source, i) =>
-      '<button type="button" class="src-card" data-source="' + i + '"' + (source.page_id ? "" : " disabled") +
+      '<div class="src-entry"><button type="button" class="src-card" data-source="' + i + '"' + (source.page_id ? "" : " disabled") +
       "><b>[" + esc(source.index || i + 1) + "] " + esc([source.book, source.page_id,
         source.line_span || source.line_id || source.line].filter(Boolean).join(" · ")) +
-      '</b><span class="src-card-quote">' + esc(source.quote) + "</span></button>").join("") +
+      '</b><span class="src-card-quote">' + esc(source.quote) + "</span></button>" +
+      (source.page_id && String(source.quote || "").trim()
+        ? '<button type="button" class="btn xs src-capture" data-capture-source="' + i + '">加入摘录</button>' : "") +
+      "</div>").join("") +
       "</div>" : "");
 }
 
@@ -604,11 +607,21 @@ function renderConversation(stream, item) {
   stream.innerHTML = html || '<p class="local-note">提问后可点击引用或出处卡片核对原文。</p>';
   stream.scrollTop = stream.scrollHeight;
   stream.onclick = e => {
-    const button = e.target.closest("[data-source]");
+    const button = e.target.closest("[data-source], [data-capture-source]");
     if (!button) return;
     const turn = item.turns[+button.closest("[data-turn]").dataset.turn];
-    jumpToCitation(answerSources(turn.answer)[+button.dataset.source]);
+    actOnAnswerSource(button, answerSources(turn.answer));
   };
+}
+
+async function actOnAnswerSource(button, sources) {
+  if (button.hasAttribute("data-capture-source")) {
+    button.disabled = true;
+    try { await captureAnswerSource(sources[+button.dataset.captureSource]); }
+    finally { button.disabled = false; }
+  } else {
+    await jumpToCitation(sources[+button.dataset.source]);
+  }
 }
 
 function renderSmartQA() {
@@ -861,21 +874,8 @@ bindVoice({ button: "btnMic", input: "qaInput", language: "voiceLang", bar: "voi
 bindVoice({ button: "btnSqMic", input: "sqInput", language: "sqVoiceLang", bar: "sqVoiceBar", note: "sqVoiceTxt", cancel: "btnSqCancelVoice" });
 
 
-const GUEST_KEY = "tcm.guest.current";
-function guestId() {
-  try {
-    const existing = localStorage.getItem(GUEST_KEY);
-    if (/^\d{5}$/.test(existing || "")) return existing;
-  } catch {}
-  const id = String(10000 + Math.floor(Math.random() * 90000));
-  saveGuest(id);
-  return id;
-}
-function saveGuest(id) {
-  try { localStorage.setItem(GUEST_KEY, id); } catch {}
-}
 const CR = {
-  id: guestId(), room: "", rooms: [], messages: [], cursor: 0, reply: null,
+  id: window.tcmGuest.current(), room: "", rooms: [], messages: [], cursor: 0, reply: null,
   selection: 0, invites: new Map(), pending: false, notice: ""
 };
 
@@ -947,6 +947,7 @@ function renderChatMessages(scroll) {
       '</span><button type="button" class="btn xs" data-reply>引用</button></div><div class="cr-bubble">' +
       (msg.reply ? '<p class="local-note">引用 ' + esc(msg.reply_name) + " · " + esc(msg.reply_text) + "</p>" : "") +
       (bot ? "<b>" + esc(msg.q) + "</b>" + renderAnswer(answer) : '<div class="answer-text">' + esc(msg.text) + "</div>") +
+      (msg.annotation ? CollationDiscussion.card(msg.annotation, msg.annotation_event).outerHTML : "") +
       "</div></div></article>";
   }).join("") || '<p class="local-note">' + (filter ? "没有匹配的消息" : "暂无消息") + "</p>";
   if (scroll || bottom) stream.scrollTop = stream.scrollHeight;
@@ -957,8 +958,8 @@ $("crStream").onclick = e => {
   if (!article) return;
   const msg = CR.messages.find(row => row.seq === +article.dataset.seq);
   if (!msg) return;
-  const cite = e.target.closest("[data-source]");
-  if (cite) jumpToCitation(msg.cites?.[+cite.dataset.source]);
+  const cite = e.target.closest("[data-source], [data-capture-source]");
+  if (cite) actOnAnswerSource(cite, msg.cites || []);
   if (e.target.closest("[data-reply]")) {
     CR.reply = msg;
     renderChatReply();
@@ -984,9 +985,11 @@ $("crInvites").onclick = async e => {
   const button = e.target.closest("[data-invite]");
   const invite = CR.invites.get(button?.dataset.invite);
   if (!invite) return;
+  const guest = CR.id;
   button.disabled = true;
   try {
-    await post("/api/chat/invite/respond", { id: invite.id, me: CR.id, action: button.dataset.action });
+    await post("/api/chat/invite/respond", { id: invite.id, me: guest, action: button.dataset.action });
+    if (CR.id !== guest) return;
     CR.invites.delete(invite.id);
     renderInvites();
     if (button.dataset.action === "accept") {
@@ -1089,23 +1092,39 @@ $("btnCrAskBot").onclick = () => {
 $("btnCrExport").onclick = () => {
   if (CR.room) location.assign(query("/api/chat/export", { room: CR.room, id: CR.id }));
 };
-$("btnCrRename").onclick = () => {
-  const id = prompt("输入要使用的五位游客编码", CR.id)?.trim();
-  if (!id || id === CR.id) return;
-  if (!/^\d{5}$/.test(id)) return toast("游客编码须为五位数字。");
+$("btnCrRename").onclick = event => {
+  event.stopPropagation();
+  window.tcmGuest.open();
+};
+$("umExistingForm").onsubmit = event => {
+  event.preventDefault();
+  const input = $("umExistingId");
+  const id = input.value.trim();
+  if (!/^\d{5}$/.test(id)) return;
+  window.tcmGuest.switchTo(id);
+  input.value = "";
+  input.closest("details").open = false;
+  $("umClose").focus();
+};
+document.addEventListener("tcm:guest", event => {
+  const id = event.detail.id;
+  if (id === CR.id) return;
   CR.id = id;
-  saveGuest(id);
+  CR.rooms = [];
   CR.invites.clear();
+  $("crInput").value = "";
   renderInvites();
   selectRoom(CR.room);
   refreshChat();
-};
+});
 $("btnCrNewRoom").onclick = async () => {
   const name = prompt("新房间名称（2–20 字）")?.trim();
   if (!name) return;
+  const guest = CR.id;
   $("btnCrNewRoom").disabled = true;
   try {
-    const { room } = await post("/api/rooms", { name, owner: CR.id });
+    const { room } = await post("/api/rooms", { name, owner: guest });
+    if (CR.id !== guest) return;
     selectRoom(room.id);
     refreshChat();
   } catch (error) {

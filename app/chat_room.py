@@ -32,6 +32,7 @@ import re
 import shutil
 import threading
 import time
+from uuid import uuid4
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -68,6 +69,20 @@ FILES_DIR = Path(__file__).resolve().parent.parent / "data" / "room_files"
 STORE_FILE = Path(__file__).resolve().parent.parent / "data" / "chat_rooms.json"
 SAVE_INTERVAL = 2.0         # 有改动后最多等这么久写一次
 STORE_VERSION = 1
+
+ANNOTATION_TYPES = {
+    "character": "疑难字",
+    "herb": "药名辨认",
+    "formula": "方剂归属",
+    "variant": "异体字与通假",
+    "punctuation": "断句与标点",
+    "dosage": "剂量与单位",
+    "ingredients": "方剂组成",
+    "layout": "版面与分栏",
+    "source": "出处核对",
+}
+ANNOTATION_STATES = {"discussion": "待讨论", "review": "待复核", "resolved": "已解决"}
+_ANNOTATION_ID = re.compile(r"[0-9a-f]{32}")
 
 STATUS_TEXT = {"pending": "待回应", "accepted": "已接受",
                "declined": "已拒绝", "ignored": "已忽略"}
@@ -106,6 +121,8 @@ _mutes: Dict[str, Dict[str, float]] = {}     # 房间 -> 游客 -> 禁言到什�
 _kicked: Dict[str, Dict[str, float]] = {}    # 房间 -> 游客 -> 被移出的时间
 _notice_hist: Dict[str, List[Dict[str, Any]]] = {}   # 房间 -> 旧公告（新的在前）
 _reads: Dict[str, Dict[str, int]] = {}       # 游客 -> 房间 -> 已读到的 seq（红点用）
+
+_annotations: Dict[str, Dict[str, Any]] = {}         # id -> 原文协作批注
 
 _dirty = False                                         # 有未落盘的改动
 _last_saved = 0.0                                      # 上次成功落盘的时间
@@ -146,7 +163,7 @@ def _dump_locked() -> Dict[str, Any]:
             "rooms": rooms, "messages": msgs, "seq": seq,
             "notices": notices, "files": files,
             "roles": roles, "mutes": mutes, "kicked": kicked,
-            "notice_hist": hist, "reads": reads}
+            "notice_hist": hist, "reads": reads, "annotations": dict(_annotations)}
 
 
 def _write_file(payload: Dict[str, Any]) -> bool:
@@ -214,7 +231,6 @@ def _load() -> Dict[str, Any]:
 
     rooms = raw.get("rooms") or []
     msgs = raw.get("messages") or {}
-    seqs = raw.get("seq") or {}
     now = time.time()
     with _lock:
         for rid, n in (raw.get("notices") or {}).items():
@@ -257,11 +273,27 @@ def _load() -> Dict[str, Any]:
             _rooms[rid] = {"id": rid, "name": name, "kind": "guest", "topic": "",
                            "desc": _clean(r.get("desc"))[:MAX_DESC], "owner": owner,
                            "at": float(r.get("at") or now)}
+            _members[rid] = {}
+            info["rooms"] += 1
+
+        saved_annotations = raw.get("annotations")
+        for aid, item in (saved_annotations.items() if isinstance(saved_annotations, dict) else ()):
+            if (_ANNOTATION_ID.fullmatch(aid) and isinstance(item, dict)
+                    and item.get("id") == aid and isinstance(item.get("source"), dict)
+                    and item.get("type") in ANNOTATION_TYPES and item.get("status") in ANNOTATION_STATES
+                    and type(item.get("revision")) is int):
+                _annotations[aid] = item
+
+        for rid in _rooms:
             lst: List[Dict[str, Any]] = []
             for m in (msgs.get(rid) or [])[-MAX_MESSAGES:]:
                 if not isinstance(m, dict):
                     continue
                 try:
+                    aid = m.get("annotation_id")
+                    linked = bool(aid and (_annotations.get(aid) or {}).get("room") == rid)
+                    if _rooms[rid]["kind"] == "official" and not linked:
+                        continue
                     is_qa = m.get("kind") == "qa"
                     body = _clean(m.get("text"))[:MAX_BOT_TEXT if is_qa else MAX_TEXT]
                     if not body:
@@ -284,6 +316,12 @@ def _load() -> Dict[str, Any]:
                                     "by": str(m.get("by") or ""),
                                     "by_name": str(m.get("by_name") or ""),
                                     "backend": _clip(str(m.get("backend") or ""), 24)})
+                    if linked:
+                        row["annotation_id"] = aid
+                        row["annotation_event"] = bool(m.get("annotation_event"))
+                        if type(m.get("reply")) is int:
+                            row.update(reply=m["reply"], reply_name=_clip(_clean(m.get("reply_name")), 32),
+                                       reply_text=_clip(_clean(m.get("reply_text")), 80))
                     lst.append(row)
                 except Exception:
                     continue
@@ -292,7 +330,6 @@ def _load() -> Dict[str, Any]:
             _members[rid] = {}
             # 序号只认实际落到消息里的最大值：手工改过存档也不会留下虚高的未读数
             _seq[rid] = max([m["seq"] for m in lst] + [0])
-            info["rooms"] += 1
             info["messages"] += len(lst)
 
         for rid, book in (raw.get("roles") or {}).items():
@@ -567,7 +604,8 @@ def _prune(rid: str, now: float) -> None:
         mem.pop(gid, None)
 
 
-def post(room: str, guest_id: str, text: str, reply: Any = None) -> Dict[str, Any]:
+def post(room: str, guest_id: str, text: str, reply: Any = None,
+         *, annotation_id: str = "") -> Dict[str, Any]:
     rid = str(room or "").strip()
     gid = str(guest_id or "").strip()
     if rid not in _rooms:
@@ -581,6 +619,8 @@ def post(room: str, guest_id: str, text: str, reply: Any = None) -> Dict[str, An
         raise ValueError("一条最多 %d 字" % MAX_TEXT)
     now = time.time()
     with _lock:
+        if rid not in _rooms:
+            raise ValueError("聊天室不存在")
         _assert_can_speak_locked(rid, gid)
         key = rid + "|" + gid
         last = float(_last_post.get(key) or 0)
@@ -592,6 +632,8 @@ def post(room: str, guest_id: str, text: str, reply: Any = None) -> Dict[str, An
         quoted = _reply_of_locked(rid, reply)
         if quoted:
             msg.update(quoted)
+        if annotation_id:
+            msg.update(annotation_id=annotation_id, annotation_event=True)
         mentioned = _mentions_locked(rid, body)
         if mentioned:
             msg["mentions"] = mentioned
@@ -606,6 +648,84 @@ def post(room: str, guest_id: str, text: str, reply: Any = None) -> Dict[str, An
         _prune(rid, now)
         _mark_dirty()
         return msg
+
+
+class AnnotationConflict(ValueError):
+    """讨论结论已被其他成员更新。"""
+
+
+def _annotation_view(item: Dict[str, Any]) -> Dict[str, Any]:
+    room = _rooms.get(item["room"])
+    return {**item, "room_available": bool(room),
+            "room_name": room["name"] if room else "",
+            "type_label": ANNOTATION_TYPES[item["type"]],
+            "status_label": ANNOTATION_STATES[item["status"]]}
+
+
+def _can_resolve_annotation(item: Dict[str, Any], guest_id: str) -> bool:
+    return bool(guest_id and (item["author"] == guest_id
+                              or _role_locked(item["room"], guest_id) in ("owner", "admin")))
+
+
+def get_annotation(annotation_id: str, guest_id: str = "") -> Optional[Dict[str, Any]]:
+    with _lock:
+        item = _annotations.get(annotation_id)
+        if not item:
+            return None
+        return {**_annotation_view(item), "can_resolve": _can_resolve_annotation(item, guest_id)}
+
+
+def create_annotation(room: str, guest_id: str, kind: str, question: str,
+                      source: Dict[str, Any]) -> Dict[str, Any]:
+    if kind not in ANNOTATION_TYPES:
+        raise ValueError("请选择讨论类型")
+    aid = uuid4().hex
+    question = _clean(question)
+    with _lock:
+        msg = post(room, guest_id, question or "分享了古籍原文", annotation_id=aid)
+        item = {"id": aid, "room": room, "author": msg["id"], "root_seq": msg["seq"],
+                "type": kind, "status": "discussion", "question": question,
+                "source": source, "revision": 1, "conclusion": "", "suggested_text": ""}
+        _annotations[aid] = item
+        return _annotation_view(item)
+
+
+def update_annotation(annotation_id: str, guest_id: str, revision: int, status: str,
+                      conclusion: str, suggested_text: str) -> Dict[str, Any]:
+    if status not in ANNOTATION_STATES:
+        raise ValueError("请选择批注状态")
+    conclusion = conclusion.strip()
+    suggested_text = suggested_text.strip()
+    if len(conclusion) > MAX_TEXT:
+        raise ValueError(f"讨论结论最多 {MAX_TEXT} 字")
+    if (status != "discussion" or suggested_text) and not conclusion:
+        raise ValueError("请填写讨论结论")
+    with _lock:
+        item = _annotations.get(annotation_id)
+        if item is None:
+            raise KeyError(annotation_id)
+        rid = item["room"]
+        if revision != item["revision"]:
+            raise AnnotationConflict("批注已经更新，请查看最新结论后再操作")
+        old = item["status"]
+        if (status == "resolved" or old == "resolved") and not _can_resolve_annotation(item, guest_id):
+            raise ValueError("只有批注发起人或房间管理员能解决或重新打开批注")
+        if status == "resolved" and old != "review":
+            raise ValueError("请先提交结论为待复核，再标为已解决")
+        if status == "resolved" and (conclusion != item["conclusion"] or suggested_text != item["suggested_text"]):
+            raise ValueError("请先保存更新后的结论为待复核")
+        if (status, conclusion, suggested_text) == (old, item["conclusion"], item["suggested_text"]):
+            raise ValueError("批注没有变化")
+        post(rid, guest_id, "批注更新为「" + ANNOTATION_STATES[status] + "」", annotation_id=annotation_id)
+        updated = {**item, "revision": revision + 1, "status": status, "conclusion": conclusion,
+                   "suggested_text": suggested_text, "updated_by": guest_id}
+        _annotations[annotation_id] = updated
+        return {**_annotation_view(updated), "can_resolve": _can_resolve_annotation(updated, guest_id)}
+
+
+def _message_view(msg: Dict[str, Any]) -> Dict[str, Any]:
+    item = _annotations.get(msg.get("annotation_id") or "")
+    return {**msg, "annotation": _annotation_view(item)} if item else msg
 
 
 def _clip(text: str, limit: int) -> str:
@@ -874,7 +994,7 @@ def snapshot(room: str = "", since: int = 0, guest_id: str = "") -> Dict[str, An
         cursor = max(0, int(since or 0))
         if cursor > latest:            # 服务重启：序号归零，客户端从头同步
             cursor = 0
-        msgs = [m for m in (_msgs.get(rid) or []) if int(m["seq"]) > cursor]
+        msgs = [_message_view(m) for m in (_msgs.get(rid) or []) if int(m["seq"]) > cursor]
         invites, results = [], []
         if _GUEST_RE.match(gid):
             mem = _members.setdefault(rid, {})
@@ -1084,7 +1204,10 @@ def _reply_of_locked(rid: str, reply: Any) -> Dict[str, Any]:
             else:
                 who = str(m.get("name") or "")
                 body = str(m.get("text") or "")
-            return {"reply": seq, "reply_name": who, "reply_text": _clip(body, 80)}
+            quote = {"reply": seq, "reply_name": who, "reply_text": _clip(body, 80)}
+            if m.get("annotation_id"):
+                quote["annotation_id"] = m["annotation_id"]
+            return quote
     return {}
 
 

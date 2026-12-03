@@ -73,12 +73,15 @@ function fieldSources(page, table, r, c) {
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const VIEW_IDS = { recognize: "viewRecognize", smartqa: "viewSmartQA", graph: "viewGraph", chat: "viewChat" };
-const VIEW_NAMES = { recognize: "古籍识别", smartqa: "智能问答", graph: "知识图谱", chat: "聊天室" };
+const VIEW_IDS = { recognize: "viewRecognize", smartqa: "viewSmartQA", graph: "viewGraph", chat: "viewChat", excerpts: "viewExcerpts" };
+const VIEW_NAMES = { recognize: "古籍识别", smartqa: "智能问答", graph: "知识图谱", chat: "聊天室", excerpts: "古籍摘录" };
+const viewButtons = document.querySelectorAll(".topbar button[data-view]");
 const EMPTY_PAGE = { id: "", blocks: [], tables: [], entities: [], triples: [], unresolved: [] };
 const S = {
   view: "recognize", page: EMPTY_PAGE, pages: [], pageId: "", cachedPages: new Map(),
   selection: 0, pageStatus: "", structTab: "text", entFilter: "", selectedLines: [],
+  rangeMode: false, lineAnchor: "",
+  pendingReviews: [], handledAuditKeys: new Set(), pendingReviewError: "",
   zoom: 100, qaOpen: true, returnOrigin: null, showBoxes: true, showTags: true,
   kgScope: "cur", kgNodes: [], kgLinks: [], kgSelected: null, kgFocus: null, kgTransform: { x: 0, y: 0, k: 1 }
 };
@@ -112,7 +115,7 @@ function toast(message) {
 
 function switchView(view, updateUrl = true) {
   S.view = view;
-  document.querySelectorAll(".nav-btn").forEach(btn => {
+  viewButtons.forEach(btn => {
     const active = btn.dataset.view === view;
     btn.classList.toggle("active", active);
     if (active) btn.setAttribute("aria-current", "page");
@@ -121,11 +124,11 @@ function switchView(view, updateUrl = true) {
   document.querySelectorAll(".view-page").forEach(pane => {
     pane.classList.toggle("active", pane.id === VIEW_IDS[view]);
   });
-  $("btnToggleQA").hidden = view !== "recognize";
   closeLibrary();
   if (view === "graph") requestAnimationFrame(() => { if (S.view === "graph") loadGraph(); });
   if (view === "smartqa") renderSmartQA();
   if (view === "chat") refreshChat();
+  if (view === "excerpts") renderExcerpts();
   if (updateUrl) syncAddress();
 }
 
@@ -135,6 +138,7 @@ function syncAddress() {
   else url.searchParams.delete("page");
   if (S.view === "recognize") url.searchParams.delete("view");
   else url.searchParams.set("view", S.view);
+  if (S.view !== "excerpts") url.searchParams.delete("topic");
   if (S.view === "chat" && CR.room) url.searchParams.set("room", CR.room);
   else url.searchParams.delete("room");
   url.searchParams.delete("step");
@@ -159,7 +163,7 @@ document.addEventListener("keydown", e => {
     $("btnLib").focus();
   }
 });
-document.querySelectorAll(".nav-btn").forEach(btn => {
+viewButtons.forEach(btn => {
   btn.onclick = () => switchView(btn.dataset.view);
 });
 
@@ -229,8 +233,8 @@ function normalizePage(id, result) {
   };
 }
 
-async function readPage(id) {
-  if (!S.cachedPages.has(id)) {
+async function readPage(id, { fresh = false } = {}) {
+  if (fresh || !S.cachedPages.has(id)) {
     const pending = api(ocrPath(id)).then(result => normalizePage(id, result));
     S.cachedPages.set(id, pending);
     pending.catch(() => {
@@ -240,13 +244,23 @@ async function readPage(id) {
   return S.cachedPages.get(id);
 }
 
-async function selectPage(id, { lineIds = [], source = null } = {}) {
+async function selectPage(id, { lineIds = [], source = null, excerptRefs = [] } = {}) {
   const ticket = ++S.selection;
   S.pageId = id;
   S.page = EMPTY_PAGE;
   S.selectedLines = [];
+  S.lineAnchor = "";
+  S.rangeMode = false;
+  S.pendingReviews = [];
+  S.handledAuditKeys = new Set();
+  S.pendingReviewError = "";
   S.pageStatus = id ? "正在读取识别结果…" : "请上传扫描页或加载项目示例。";
   $("lineSearch").value = "";
+  const url = new URL(location.href);
+  if (!excerptRefs.length && url.searchParams.has("excerpt")) {
+    url.searchParams.delete("excerpt");
+    history.replaceState(null, "", url);
+  }
   renderPage();
   syncAddress();
   if (!id) return false;
@@ -256,7 +270,15 @@ async function selectPage(id, { lineIds = [], source = null } = {}) {
     S.page = page;
     S.pageStatus = "";
     renderPage();
-    highlightLines(source ? sourceLines(page, source) : lineIds);
+    refreshPendingReviews();
+    if (excerptRefs.length) {
+      const refs = new Set(excerptRefs);
+      const blocks = page.blocks.filter(b => refs.has(b.block_ref) || refs.has(b.line_id));
+      highlightLines(blocks.map(b => b.line_id), { forceScan: true });
+      if (blocks.length !== refs.size) toast(blocks.length ? "已定位仍可找到的摘录行" : "已打开古籍页，原摘录的位置已找不到");
+    } else {
+      highlightLines(source ? sourceLines(page, source) : lineIds);
+    }
     if (S.view === "smartqa") renderSmartQA();
     return true;
   } catch (error) {
@@ -276,10 +298,8 @@ function renderPage() {
   $("cntText").textContent = p.blocks.length;
   $("cntTable").textContent = p.tables.length;
   $("cntEntity").textContent = p.triples.length + " / " + p.entities.length;
-  const pendingCount = p.unresolved.filter(u => !_AUDIT_REVIEW_LOG_REASONS.has(u.reason)).length;
-  $("cntAudit").textContent = pendingCount;
-  $("tabBtnAudit").classList.toggle("warn-tab", pendingCount > 0);
   $("btnStructureExport").disabled = !p.id;
+  updateExcerptSelection([]);
   $("btnTableExport").disabled = !p.tables.length;
   $("btnRemovePage").hidden = !p.id;
   $("footQuote").textContent = p.id
@@ -347,7 +367,7 @@ function renderScan() {
 }
 $("bboxLayer").onclick = e => {
   const line = e.target.closest("[data-line]")?.dataset.line;
-  if (line) highlightLines([line], { scan: false });
+  if (line) pickTextLine(line, e.shiftKey, { scan: false });
 };
 
 for (const [button, key, css] of [
@@ -370,27 +390,60 @@ $("btnCollatePage").onclick = () => {
   location.href = "/collate?" + new URLSearchParams({ page_id: pid });
 };
 
-function highlightLines(ids, { scan = true } = {}) {
+function highlightLines(ids, { scan = true, forceScan = false } = {}) {
   S.selectedLines = [...new Set(ids.filter(Boolean))];
   const selected = new Set(S.selectedLines);
   let firstBox, firstRow;
   document.querySelectorAll("#bboxLayer [data-line], #lineList [data-line]").forEach(el => {
     const active = selected.has(el.dataset.line);
     el.classList.toggle("sel", active);
+    if (el.classList.contains("line-row")) el.setAttribute("aria-pressed", String(active));
     if (active && el.classList.contains("bbox")) firstBox ||= el;
     if (active && el.classList.contains("line-row")) firstRow ||= el;
   });
   const matching = curPage().blocks.filter(b => selected.has(b.line_id));
   const first = matching[0];
+  updateExcerptSelection(matching);
   $("footQuote").textContent = first ? matching.map(b => "【" + b.line_id + "】" + b.text).join("  ")
     : (S.pageStatus || curPage().result?.badge || "点击原文或结果条目核对出处");
   $("footMeta").textContent = first && validBox(first.bbox) ? first.bbox.join(", ") : "—";
   $("footConfBadge").textContent = first && Number.isFinite(first.conf)
     ? "置信度 " + Math.round(first.conf * 100) + "%" : "置信度 —";
-  if (scan && S.showBoxes && S.zoom > 100) firstBox?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (scan && S.showBoxes && (forceScan || S.zoom > 100)) firstBox?.scrollIntoView({ block: "nearest", inline: "nearest" });
   if (S.structTab === "text") firstRow?.scrollIntoView({ block: "nearest" });
   return matching.length > 0;
 }
+
+function updateExcerptSelection(blocks) {
+  const range = $("btnExcerptRange");
+  range.disabled = !curPage().blocks.length;
+  range.setAttribute("aria-pressed", String(S.rangeMode));
+  range.classList.toggle("qing", S.rangeMode);
+  range.textContent = !S.rangeMode ? "选多行" : S.lineAnchor ? "请选择末行" : "请选择首行";
+  const add = $("btnAddExcerpt");
+  add.disabled = !blocks.some(b => b.text.trim());
+  add.textContent = blocks.length > 1 ? "摘录 " + blocks.length + " 行" : "加入摘录";
+}
+
+function pickTextLine(line, extend, options) {
+  const blocks = curPage().blocks;
+  const start = blocks.findIndex(b => b.line_id === S.lineAnchor);
+  const end = blocks.findIndex(b => b.line_id === line);
+  if ((extend || S.rangeMode) && start >= 0 && end >= 0) {
+    S.rangeMode = false;
+    highlightLines(blocks.slice(Math.min(start, end), Math.max(start, end) + 1).map(b => b.line_id), options);
+  } else {
+    S.lineAnchor = line;
+    highlightLines([line], options);
+  }
+}
+
+$("btnExcerptRange").onclick = () => {
+  S.rangeMode = !S.rangeMode;
+  S.lineAnchor = "";
+  const selected = new Set(S.selectedLines);
+  updateExcerptSelection(curPage().blocks.filter(b => selected.has(b.line_id)));
+};
 
 function switchStructTab(tab) {
   S.structTab = tab;
@@ -402,6 +455,7 @@ function switchStructTab(tab) {
     b.setAttribute("aria-controls", "pane-" + b.dataset.tab);
   });
   document.querySelectorAll(".stab-pane").forEach(p => p.classList.toggle("active", p.id === "pane-" + tab));
+  if (tab === "audit") refreshPendingReviews();
 }
 document.querySelectorAll(".stab").forEach(b => { b.onclick = () => switchStructTab(b.dataset.tab); });
 
@@ -410,7 +464,8 @@ function renderTextTab() {
   const blocks = curPage().blocks.filter(b => [b.text, b.text_norm, b.line_id]
     .some(value => value.toLowerCase().includes(q)));
   $("lineList").innerHTML = blocks.map(b => '<button type="button" class="line-row ' +
-    (S.selectedLines.includes(b.line_id) ? "sel" : "") + '" data-line="' + esc(b.line_id) + '">' +
+    (S.selectedLines.includes(b.line_id) ? "sel" : "") + '" aria-pressed="' +
+    S.selectedLines.includes(b.line_id) + '" data-line="' + esc(b.line_id) + '">' +
     '<span class="line-ord">' + esc(b.reading_order) + " · " + esc(b.line_id) +
     '</span><span class="line-txt">' + esc(b.text) + '</span><span class="line-conf">' +
     (Number.isFinite(b.conf) ? Math.round(b.conf * 100) + "%" : "—") + "</span></button>").join("") ||
@@ -418,7 +473,7 @@ function renderTextTab() {
 }
 $("lineList").onclick = e => {
   const line = e.target.closest("[data-line]")?.dataset.line;
-  if (line) highlightLines([line]);
+  if (line) pickTextLine(line, e.shiftKey);
 };
 $("lineSearch").oninput = renderTextTab;
 
@@ -618,22 +673,90 @@ $("entFilterPills").onclick = e => {
 };
 $("btnJumpGraph").onclick = () => switchView("graph");
 
+let pendingReviewRequest;
+
+async function refreshPendingReviews() {
+  const page = curPage();
+  const selection = S.selection;
+  if (!page.id || pendingReviewRequest?.selection === selection) return;
+  const request = { selection };
+  pendingReviewRequest = request;
+  try {
+    const state = await api("/api/pages/" + encodeURIComponent(page.id) + "/collation");
+    if (selection !== S.selection) return;
+    const { pending, handledAuditKeys } = CollationReview.auditState(state, page.result);
+    S.pendingReviews = pending;
+    S.handledAuditKeys = handledAuditKeys;
+    S.pendingReviewError = "";
+  } catch (error) {
+    if (selection !== S.selection) return;
+    S.pendingReviewError = "人工待核读取失败，可重新打开「待核」重试。";
+  } finally {
+    if (pendingReviewRequest === request) pendingReviewRequest = null;
+    if (selection === S.selection) renderAuditTab();
+  }
+}
+
+window.addEventListener("pageshow", event => {
+  if (event.persisted) refreshPendingReviews();
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && S.view === "recognize") refreshPendingReviews();
+});
+
+function pendingReviewCard(page, item) {
+  const record = item.record;
+  const href = query("/collate", { page_id: page.id, review: "mark", scope: item.scope, key: item.key });
+  const badge = record.line_id ? '<span class="audit-line">' + esc(record.line_id) + "</span>" : "";
+  const title = [item.label, item.title].filter(Boolean).join(" · ");
+  return '<a class="audit-card audit-review-link" href="' + esc(href) + '">' +
+    '<div class="audit-card-hd"><b>' + esc(title) + "</b>" + badge + "</div>" +
+    '<div class="audit-quote">' + esc(record.text || record.quote || record.value || "") + "</div>" +
+    (item.note ? '<div class="audit-why">' + esc(item.note) + "</div>" : "") +
+    '<span class="audit-review-action">去人工复核 <span aria-hidden="true">→</span></span></a>';
+}
+
 function renderAuditTab() {
   const p = curPage();
   const review = p.unresolved.filter(u => _AUDIT_REVIEW_LOG_REASONS.has(u.reason));
-  const unresolved = p.unresolved.filter(u => !_AUDIT_REVIEW_LOG_REASONS.has(u.reason));
-  $("auditNote").textContent = p.result?.unresolved_note || "";
+  const unresolved = p.unresolved.filter(u => !_AUDIT_REVIEW_LOG_REASONS.has(u.reason) &&
+    !S.handledAuditKeys.has(CollationReview.auditLinkKey(u)));
+  const pendingCount = S.pendingReviews.length + unresolved.length;
+  $("cntAudit").textContent = pendingCount;
+  $("tabBtnAudit").classList.toggle("warn-tab", pendingCount > 0);
+  $("auditNote").textContent = [p.result?.unresolved_note, S.pendingReviewError].filter(Boolean).join(" ");
   $("auditBadgeTop").textContent = p.result?.unresolved_source === "derived" ? "按原文重算" : "人工复核";
-  const cards = entries => entries.map(u => '<article class="audit-card"><div class="audit-card-hd"><b>' +
-    esc([u.relation, u.tail].filter(Boolean).join(" · ") || "待核记录") + "</b>" + locateButton(u.line_id) +
-    '</div><div class="audit-quote">' + esc(u.quote) + '</div><div class="audit-why">' +
-    esc(_AUDIT_REASON_ZH[u.reason] || u.reason || "原因未记录") + "</div>" +
-    (validBox(u.bbox) ? '<small class="local-note">坐标 [' + esc(u.bbox.join(", ")) + "]</small>" : "") +
-    "</article>").join("");
-  $("auditList").innerHTML = (cards(unresolved) || '<p class="local-note">' +
-    esc(S.pageStatus || "本页暂无待核项") + "</p>") + (review.length
-    ? "<details><summary>大模型复核审计日志（" + review.length + " 条）</summary>" +
-      cards(review) + "</details>" : "");
+  const cards = (entries, linkToReview = false) => entries.map(u => {
+    const heading = esc([u.relation, u.tail].filter(Boolean).join(" · ") || "待核记录");
+    const info = '<div class="audit-quote">' + esc(u.quote) + '</div><div class="audit-why">' +
+      esc(_AUDIT_REASON_ZH[u.reason] || u.reason || "原因未记录") + "</div>" +
+      (validBox(u.bbox) ? '<small class="local-note">坐标 [' + esc(u.bbox.join(", ")) + "]</small>" : "");
+    if (!linkToReview) {
+      return '<article class="audit-card"><div class="audit-card-hd"><b>' + heading +
+        "</b>" + locateButton(u.line_id) + "</div>" + info + "</article>";
+    }
+    const href = query("/collate", {
+      page_id: p.id, review: "audit", block_ref: u.block_ref || "",
+      line_id: u.line_id || "", relation: u.relation || "", tail: u.tail || "",
+      reason: u.reason || "", source_hash: u.source_hash || "",
+    });
+    const line = u.line_id ? '<span class="audit-line">' + esc(u.line_id) + "</span>" : "";
+    return '<a class="audit-card audit-review-link" href="' + esc(href) + '">' +
+      '<div class="audit-card-hd"><b>' + heading + "</b>" + line + "</div>" + info +
+      '<span class="audit-review-action">去人工复核 <span aria-hidden="true">→</span></span></a>';
+  }).join("");
+  const manual = S.pendingReviews.length
+    ? '<h3 class="audit-group-title">人工标记待核</h3>' + S.pendingReviews.map(item => pendingReviewCard(p, item)).join("")
+    : "";
+  const automatic = unresolved.length
+    ? '<h3 class="audit-group-title">未确认归属</h3>' + cards(unresolved, true)
+    : "";
+  const empty = S.pendingReviewError || pendingReviewRequest?.selection === S.selection ? "" :
+    '<p class="local-note">' + esc(S.pageStatus || "本页暂无待核项") + "</p>";
+  const logs = review.length
+    ? "<details><summary>大模型复核审计日志（" + review.length + " 条）</summary>" + cards(review) + "</details>"
+    : "";
+  $("auditList").innerHTML = (manual + automatic || empty) + logs;
 }
 for (const target of ["pane-entity", "auditList"]) {
   $(target).addEventListener("click", e => {
@@ -677,13 +800,16 @@ function setQAOpen(open) {
   S.qaOpen = open;
   $("qaDrawer").classList.toggle("collapsed", !open);
   $("qaHandle").classList.toggle("show", !open);
-  $("btnToggleQA").classList.toggle("open", open);
-  $("btnToggleQA").setAttribute("aria-expanded", String(open));
-  $("btnToggleQA").textContent = open ? "收起问答" : "打开可溯源问答";
+  $("qaHandle").setAttribute("aria-expanded", String(open));
 }
-$("btnToggleQA").onclick = () => setQAOpen(!S.qaOpen);
-$("btnCollapseQA").onclick = () => setQAOpen(false);
-$("qaHandle").onclick = () => setQAOpen(true);
+$("btnCollapseQA").onclick = () => {
+  setQAOpen(false);
+  $("qaHandle").focus();
+};
+$("qaHandle").onclick = () => {
+  setQAOpen(true);
+  $("btnCollapseQA").focus();
+};
 
 function sourceLines(page, source) {
   const lines = new Set([source.line_id, ...(source.line_ids || [])].filter(Boolean));
@@ -752,11 +878,12 @@ async function boot() {
   const params = new URLSearchParams(location.search);
   const legacyStep = params.get("step");
   const room = params.get("room");
+  const excerptRefs = params.getAll("excerpt").filter(Boolean);
   const requestedView = params.get("view") || (room ? "chat" : null) ||
     ({ "3": "graph", "4": "recognize" }[legacyStep] || "recognize");
   const view = Object.hasOwn(VIEW_NAMES, requestedView) ? requestedView : "recognize";
   if (room) CR.room = room;
-  switchStructTab("text");
+  switchStructTab(!excerptRefs.length && params.get("tab") === "audit" ? "audit" : "text");
   setQAOpen(window.innerWidth > 1050 || legacyStep === "4");
   $("uprogText").textContent = UPLOAD_HINT;
   initQuestions();
@@ -770,11 +897,11 @@ async function boot() {
   try {
     const current = await loadCatalog();
     const id = params.get("page") || (S.pages.some(p => p.page_id === current) ? current : S.pages[0]?.page_id);
-    if (!S.selection) await selectPage(id || "");
+    if (!S.selection) await selectPage(id || "", { excerptRefs });
   } catch (error) {
     S.pageStatus = "古籍库读取失败：" + error.message;
     renderPage();
-    if (params.get("page")) await selectPage(params.get("page"));
+    if (params.get("page")) await selectPage(params.get("page"), { excerptRefs });
   }
   switchView(view);
 }

@@ -335,7 +335,15 @@ html[data-theme="dark"] .blk textarea.chg { background: rgba(196, 85, 60, .12); 
 }
 .reason-row input::placeholder { color: var(--muted); opacity: .85; }
 .reason-row input:focus { outline: none; border-color: var(--cinnabar); }
-.blk-act { display: flex; gap: 10px; margin-top: 7px; }
+.blk-act {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 8px 12px; margin-top: 8px;
+}
+.blk-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.blk-act .start-discussion {
+  margin-left: auto; min-height: 32px; padding: 5px 12px; font-size: 12px;
+  box-shadow: var(--shadow-sm);
+}
 .mini {
   border: 0; background: none; color: var(--muted); font-family: var(--sans); font-size: 11.5px;
   cursor: pointer; padding: 0; border-bottom: 1px dashed var(--line); letter-spacing: .5px;
@@ -352,6 +360,93 @@ html[data-theme="dark"] .blk textarea.chg { background: rgba(196, 85, 60, .12); 
 .pane h3::before { content: ""; width: 6px; height: 6px; background: var(--gold); flex: 0 0 auto; }
 .pane h3:first-child { margin-top: 2px; }
 .pane h3 .n { font-family: var(--serif); font-size: 12px; letter-spacing: 0; color: var(--muted); }
+
+/* ---- 右：同书用字参照 ---- */
+.ref-pane {
+  border: 1px solid var(--line-soft); border-radius: 3px; background: var(--paper);
+  padding: 10px 11px 11px; margin-bottom: 11px;
+}
+.ref-head { display: flex; flex-direction: column; gap: 1px; }
+.pane .ref-head h3 {
+  margin: 0 0 2px; font-size: 14px; letter-spacing: .5px;
+}
+.ref-scope { color: var(--muted); font-family: var(--sans); font-size: 11.5px; line-height: 1.65; }
+.ref-search-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.ref-search-row input {
+  flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line);
+  border-radius: 2px; background: var(--paper-2); color: var(--ink);
+  font-family: var(--kai); font-size: 15px; letter-spacing: .4px;
+}
+.ref-search-row input:focus { outline: 2px solid rgba(162, 52, 31, .15); border-color: var(--cinnabar); }
+.ref-search-row input:disabled { opacity: .65; cursor: not-allowed; }
+.ref-picked {
+  margin-top: 6px; padding: 4px 7px; border-left: 2px solid var(--gold);
+  color: var(--ink-soft); background: var(--gold-soft);
+  font-family: var(--sans); font-size: 11.5px; line-height: 1.7; word-break: break-all;
+}
+.ref-status { margin-top: 7px; color: var(--muted); font-family: var(--sans); font-size: 11.5px; line-height: 1.7; }
+.ref-status.busy { color: var(--qing-dark); }
+.ref-status.warn { color: var(--warn); }
+.ref-results { margin-top: 8px; }
+.ref-card {
+  border: 1px solid var(--line-soft); border-radius: 3px; background: var(--paper-2);
+  padding: 8px 9px; margin-bottom: 7px;
+}
+.ref-card:last-child { margin-bottom: 0; }
+.ref-card-hd { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; line-height: 1.5; }
+.ref-page { font-family: var(--serif); font-size: 13px; color: var(--cinnabar-dark); }
+.ref-line { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+.ref-hit { margin-left: auto; font-family: var(--sans); font-size: 10.5px; color: var(--qing); }
+.ref-crop {
+  position: relative; display: block; width: 100%; height: 105px; overflow: hidden;
+  margin-top: 6px; border: 1px solid var(--line-soft); border-radius: 2px;
+  background: var(--paper-3); cursor: zoom-in;
+}
+.ref-crop img { position: absolute; max-width: none; user-select: none; -webkit-user-drag: none; }
+.ref-crop-tag {
+  position: absolute; left: 5px; bottom: 5px; z-index: 2;
+  padding: 1px 5px; background: rgba(255, 250, 238, .9); border: 1px solid var(--line-soft);
+  color: var(--ink-soft); font-family: var(--sans); font-size: 10px; pointer-events: none;
+}
+.ref-text {
+  margin-top: 6px; color: var(--ink); font-family: var(--serif); font-size: 13px;
+  line-height: 1.85; word-break: break-all;
+}
+.ref-text mark { background: var(--gold-soft); color: var(--ink); padding: 0 1px; }
+.ref-card-foot {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 5px; color: var(--muted); font-family: var(--sans); font-size: 10.5px; line-height: 1.6;
+}
+.ref-card-foot a, .ref-card-foot button {
+  border: 0; background: none; padding: 0; color: var(--cinnabar-dark);
+  border-bottom: 1px dashed var(--line); font: inherit; cursor: pointer; text-decoration: none;
+}
+.ref-card-foot a:hover, .ref-card-foot button:hover { color: var(--cinnabar); border-color: var(--cinnabar); }
+.ref-noimg {
+  margin-top: 6px; padding: 6px 8px; border: 1px dashed var(--line-soft);
+  color: var(--muted); font-family: var(--sans); font-size: 11px; line-height: 1.65;
+}
+.ref-empty { color: var(--muted); font-family: var(--sans); font-size: 11.5px; line-height: 1.7; }
+.ref-divider { border-top: 1px solid var(--line-soft); margin: 0 0 10px; }
+
+.ref-image-dialog {
+  width: min(960px, 94vw); max-height: 92vh; padding: 0; border: 1px solid var(--line);
+  border-radius: 4px; background: var(--paper-2); color: var(--ink);
+  box-shadow: var(--shadow-md);
+}
+.ref-image-dialog::backdrop { background: rgba(26, 21, 16, .55); }
+.rimg-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 12px; border-bottom: 1px solid var(--line-soft); background: var(--card-head);
+}
+.rimg-head b { font: 700 14px/1.4 var(--serif); letter-spacing: .5px; }
+.rimg-body { overflow: auto; max-height: calc(92vh - 90px); padding: 10px; background: var(--paper-3); }
+.rimg-body img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+.rimg-note {
+  padding: 7px 12px; border-top: 1px solid var(--line-soft);
+  color: var(--muted); font-family: var(--sans); font-size: 11.5px; line-height: 1.65;
+}
+
 .sel-info { font-size: 13px; color: var(--ink-soft); line-height: 1.9; }
 .sel-info code {
   font-family: var(--mono); font-size: 11.5px; color: var(--cinnabar-dark);
@@ -368,6 +463,10 @@ html[data-theme="dark"] .blk textarea.chg { background: rgba(196, 85, 60, .12); 
 .s-item {
   border: 1px solid var(--line-soft); border-radius: 2px; background: var(--paper-2);
   padding: 7px 9px; margin-bottom: 7px; font-size: 12.5px;
+}
+.s-item.audit-target {
+  border-color: var(--cinnabar);
+  background: var(--cinnabar-soft);
 }
 .s-item .t { display: flex; gap: 7px; align-items: baseline; flex-wrap: wrap; }
 .s-item .t b { font-weight: 400; font-family: var(--serif); font-size: 14px; }
@@ -558,6 +657,8 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
   }
 }
 </style>
+<link rel="stylesheet" href="/static/collation-discussion.css">
+<script src="/static/collation-discussion.js"></script>
 </head>
 <body data-panel="txt">
 
@@ -702,6 +803,16 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
         <span class="dim" id="reviewProgressText" aria-live="polite">正文已核对 0 / 0</span>
         <button class="btn ghost sm" id="btnNextReview" type="button">下一处未核对</button>
       </div>
+      <section class="discussion-review" id="discussionReview" aria-labelledby="discussionReviewTitle" hidden>
+        <h3 id="discussionReviewTitle">讨论结论复核</h3>
+        <p id="discussionReviewConclusion" class="discussion-text"></p>
+        <p id="discussionReviewText" class="discussion-text"></p>
+        <p class="dim" id="discussionReviewStatus" role="status"></p>
+        <div class="discussion-actions">
+          <button class="btn sm" id="applyDiscussion" type="button" disabled>带入待提交修订</button>
+          <a id="discussionReviewChat" target="_blank" rel="noopener" hidden>查看原讨论</a>
+        </div>
+      </section>
       <div class="col-body" id="blockList"><div class="empty-line" style="padding:20px 14px">正在读取文本块…</div></div>
     </section>
 
@@ -717,6 +828,23 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
       </div>
       <div class="col-body">
         <div class="pane">
+          <div class="ref-pane" id="refPane">
+            <div class="ref-head">
+              <h3>同书用字参照 <span class="n" id="refBook">—</span></h3>
+              <span class="ref-scope" id="refScope">正在确认同书范围…</span>
+            </div>
+            <div class="ref-search-row">
+              <input id="refQuery" type="search" maxlength="60" autocomplete="off"
+                     placeholder="选中中栏文字，或手动输入字 / 词" aria-label="同书用字检索词">
+              <button class="btn sm primary" id="refSearch" type="button">查同书</button>
+            </div>
+            <div class="ref-picked" id="refPicked" hidden></div>
+            <div class="ref-status" id="refStatus" role="status">
+              在中栏修订文本框选中一个字或词，再点「查同书」；不会自动检索，也不会离开本页。
+            </div>
+            <div class="ref-results" id="refResults"></div>
+          </div>
+          <div class="ref-divider" aria-hidden="true"></div>
           <div class="sel-info" id="selInfo">点选文本块或原图框，查看关联结构。</div>
           <div id="selDiff"></div>
 
@@ -764,6 +892,39 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
     <div class="modal-foot">
       <button class="btn ghost" type="button" id="bookPickerCancel">取消</button>
       <button class="btn primary" type="submit" id="bookPickerOpen" disabled>打开校勘页</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="discussion-dialog" id="newDiscussion" aria-labelledby="newDiscussionTitle">
+  <div class="discussion-heading">
+    <h2 id="newDiscussionTitle">分享到聊天室</h2>
+    <button type="button" class="btn sm" id="closeDiscussion">关闭</button>
+  </div>
+  <form class="discussion-body discussion-form" id="newDiscussionForm">
+    <p class="dim" id="newDiscussionSource"></p>
+    <p class="discussion-text" id="newDiscussionExcerpt"></p>
+    <label>发到聊天室<select id="newDiscussionRoom" required></select></label>
+    <label>讨论类型
+      <select id="newDiscussionType">
+        <option value="character">疑难字</option>
+        <option value="herb">药名辨认</option>
+        <option value="formula">方剂归属</option>
+        <option value="variant">异体字与通假</option>
+        <option value="punctuation">断句与标点</option>
+        <option value="dosage">剂量与单位</option>
+        <option value="ingredients">方剂组成</option>
+        <option value="layout">版面与分栏</option>
+        <option value="source">出处核对</option>
+      </select>
+    </label>
+    <label>讨论问题（选填）
+      <textarea id="newDiscussionQuestion" rows="3" maxlength="600" placeholder="可以留下疑问，也可以直接分享原文"></textarea>
+    </label>
+    <p class="discussion-status" id="newDiscussionStatus" role="status"></p>
+    <div class="discussion-actions">
+      <button type="submit" class="btn primary" id="sendDiscussion" disabled>发送批注</button>
+      <a id="openDiscussionRoom" target="_blank" rel="noopener" hidden>打开讨论</a>
     </div>
   </form>
 </dialog>
@@ -818,7 +979,18 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
   </div>
 </div>
 
+<!-- 同书参照：整页原图复核 -->
+<dialog class="ref-image-dialog" id="refImageModal" aria-labelledby="refImageTitle">
+  <div class="rimg-head">
+    <b id="refImageTitle">整页原图复核</b>
+    <button class="btn ghost sm" type="button" id="refImageClose" aria-label="关闭整页原图">✕</button>
+  </div>
+  <div class="rimg-body"><img id="refImage" alt="同书参照命中的整页原图"></div>
+  <div class="rimg-note" id="refImageNote"></div>
+</dialog>
+
 <script src="/static/workbench-image.js"></script>
+<script src="/static/collation-review.js?v=3"></script>
 <script>
 "use strict";
 /* ============================================================
@@ -826,6 +998,7 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
    ------------------------------------------------------------
    数据契约（与 app/main.py 对应）：
      GET  /api/pages/{id}/collation           首屏：块 / 版本 / 草稿 / 修订
+     GET  /api/pages/{id}/collation/reference 同书用字参照（只查同书其他已入库页，单次请求）
      PUT  /api/pages/{id}/collation/draft     存草稿（带 base_version + expected_draft_version）
      DEL  /api/pages/{id}/collation/draft     丢草稿
      POST /api/pages/{id}/collation/preview   重抽取影响预览（不落库）
@@ -850,18 +1023,23 @@ const S = {
   legacyMarks: {},
   filtered: [],
   structureView: "block",
+  auditTarget: "",
   reviewBusy: false,
   preview: false,
   busy: false,
   zoom: 1, tx: 0, ty: 0,
+  refBook: "", refAvailable: false, refBusy: false, refSeq: 0, refAbort: null,
+  refPicked: null, refData: null,
 };
 
 const $ = id => document.getElementById(id);
 
-const currentPage = new URLSearchParams(location.search).get("page_id");
+const entryParams = new URLSearchParams(location.search);
+const currentPage = entryParams.get("page_id");
 if (currentPage) {
   const page = { page: currentPage };
-  $("backLink").href = "/?" + new URLSearchParams(page);
+  const back = entryParams.has("review") ? { ...page, tab: "audit" } : page;
+  $("backLink").href = "/?" + new URLSearchParams(back);
   document.querySelectorAll("[data-home-view]").forEach(link => {
     link.href = "/?" + new URLSearchParams({ ...page, view: link.dataset.homeView });
   });
@@ -1094,13 +1272,33 @@ async function boot() {
     S.data = state;
     S.ocr = ocr;
     applyState(state);
+    initReference();
     renderAll();
+    const reviewType = entryParams.get("review");
+    const isAuditReview = reviewType === "audit";
+    const linkedBlock = entryParams.get("block_ref");
+    const hasLinkedBlock = linkedBlock && S.blocks.some(block => block.block_ref === linkedBlock);
+    const openedAudit = isAuditReview && openLinkedAudit(entryParams);
+    const openedMark = reviewType === "mark" && openLinkedReview(entryParams);
+    if (!reviewType && hasLinkedBlock) selectBlock(linkedBlock, true);
+    if (entryParams.get("suggestion")) loadDiscussionSuggestion(entryParams.get("suggestion"));
     loadBookNeighbors();
     const image = state.image || {};
     const url = image.url || storedUploadUrl(ocr?.page?.image_path);
     if (url) loadImage({ ...image, url });
     else showNoImage(state);
-    toast("已载入：" + state.labels.title + "，共 " + state.blocks.length + " 个文本块");
+    const sourceVersion = Number(entryParams.get("source_version"));
+    if (isAuditReview && !openedAudit) {
+      toast("这条待核记录已变化或未能读取，请查看本页未确认归属。", true);
+    } else if (reviewType === "mark" && !openedMark) {
+      toast("对应的核对项已不可用，请查看本页。", true);
+    } else if (!reviewType && linkedBlock && !hasLinkedBlock) {
+      toast("该原文块已不可用，请按书页核对。", true);
+    } else if (sourceVersion && sourceVersion !== state.content_version) {
+      toast("批注引用的是正文 v" + sourceVersion + "，当前显示 v" + state.content_version + "。");
+    } else {
+      toast("已载入：" + state.labels.title + "，共 " + state.blocks.length + " 个文本块");
+    }
   } catch (e) {
     $("pTitle").textContent = "载入失败";
     $("blockList").innerHTML = '<div class="empty-line" style="padding:20px 14px">读取失败：' + esc(e.message) + "</div>";
@@ -1112,6 +1310,7 @@ function applyState(state) {
   const draft = state.draft || null;
   const draftMap = {};
   const draftReason = {};
+  const draftAnnotations = new Map();
   S.filtered = (state.filtered_blocks || []).map(b => ({ ...b, filtered: true }));
   S.reviews = state.reviews || {};
   S.legacyMarks = {};
@@ -1119,6 +1318,7 @@ function applyState(state) {
     (draft.payload.changes || []).forEach(c => {
       draftMap[c.block_ref] = c.text != null ? c.text : (c.after || "");
       draftReason[c.block_ref] = c.reason || "";
+      if (c.annotation_id) draftAnnotations.set(c.block_ref, { id: c.annotation_id, revision: c.annotation_revision });
     });
     S.legacyMarks = draft.payload.marks || {};
     S.draftVersion = draft.draft_version || 0;
@@ -1129,11 +1329,12 @@ function applyState(state) {
     const hasDraft = Object.prototype.hasOwnProperty.call(draftMap, b.block_ref);
     const text = hasDraft ? draftMap[b.block_ref] : confirmedText;
     const reason = draftReason[b.block_ref] || "";
+    const annotation = draftAnnotations.get(b.block_ref) || null;
     return Object.assign({}, b, {
       text: text,
       confirmedText: confirmedText,      // 确认 / 影响预览的基线
       loadedText: text,                  // 未保存改动 / 存草稿的基线
-      reason, loadedReason: reason,
+      reason, loadedReason: reason, annotation, loadedAnnotation: annotation,
     });
   });
   S.dirty = false;
@@ -1169,13 +1370,14 @@ function renderHeader() {
 }
 
 const isLocalChange = b => b.text !== b.loadedText ||
-  (b.text !== b.confirmedText && b.reason !== b.loadedReason);
+  (b.text !== b.confirmedText && (b.reason !== b.loadedReason || b.annotation !== b.loadedAnnotation));
 const localChanges = () => S.blocks.filter(isLocalChange);
 const pendingChanges = () => S.blocks.filter(b => b.text !== b.confirmedText);
 
 function updateChangeSummary() {
   const local = localChanges();
   S.dirty = local.length > 0;
+  updateDiscussionReview();
   const pending = pendingChanges();
   const checked = S.blocks.filter(b => isReviewed(b)).length;
   const pendingMarks = S.blocks.filter(b => markOf(b.block_ref).status === "pending").length;
@@ -1224,6 +1426,7 @@ function loadImage(img) {
     svg.setAttribute("height", el.naturalHeight);
     drawBoxes();
     fitView();
+    if (S.sel) centerBlock(S.sel);
     $("imgDim").textContent = el.naturalWidth + "×" + el.naturalHeight + " px";
   };
   el.onerror = () => {
@@ -1330,10 +1533,7 @@ function centerBlock(ref) {
 /* ---------------- 中栏：文本块 ---------------- */
 const isLow = b => b.conf > 0 && b.conf < 0.85;
 function markOf(ref, scope = "block", legacyKey = ref) {
-  const marks = S.reviews[scope] || {};
-  if (Object.hasOwn(marks, ref)) return marks[ref];
-  if (Object.hasOwn(marks, legacyKey)) return { ...marks[legacyKey], revision: 0 };
-  return Object.hasOwn(S.legacyMarks, legacyKey) ? S.legacyMarks[legacyKey] : {};
+  return CollationReview.mark(S.reviews, S.legacyMarks, scope, ref, legacyKey);
 }
 
 function isReviewed(block) {
@@ -1427,14 +1627,15 @@ function renderBlocks() {
       (everEdited ? '<div class="orig"><b>原文</b>：' + esc(b.text_original) + "</div>" : "") +
       '<div class="reason-row"><input class="reason" maxlength="200" placeholder="修改理由（建议写依据：原图 / 他本 / 上下文）" value="' +
         esc(b.reason || "") + '"></div>' +
-      '<div class="blk-act">' +
+      '<div class="blk-act"><div class="blk-tools">' +
         '<button class="mini undo" type="button">撤销这一处</button>' +
+        (b.annotation ? '<button class="mini detach-discussion" type="button">解除批注关联</button>' : '') +
         '<button class="mini mark ' + (m.status === "pending" ? "on" : "") + '" type="button">' +
           (m.status === "pending" ? "取消待核" : "标为待核") + "</button>" +
         '<button class="mini checked' + (isReviewed(b) ? " reviewed" : "") + '" type="button"' +
           (pendingConfirm ? ' disabled title="提交修订后再核对"' : '') + '>' +
           (isReviewed(b) ? "取消已核对" : "标为已核对") + "</button>" +
-      "</div></div>";
+      '</div><button class="btn primary start-discussion" type="button">分享到聊天室</button></div></div>';
   }).join("");
 
   box.querySelectorAll(".blk").forEach(el => {
@@ -1448,6 +1649,10 @@ function renderBlocks() {
     const ta = el.querySelector("textarea");
     ta.oninput = () => {
       b.text = ta.value;
+      if (b.text === b.confirmedText && b.annotation) {
+        b.annotation = null;
+        el.querySelector(".detach-discussion")?.remove();
+      }
       const changed = isLocalChange(b);
       ta.classList.toggle("chg", changed);
       updateChangeSummary();
@@ -1474,12 +1679,27 @@ function renderBlocks() {
       updateStructureBadges();
     };
     ta.onblur = () => { b.reason = el.querySelector(".reason").value; };
+    const captureRef = () => setTimeout(() => captureRefSelection(ta, b), 0);
+    ta.addEventListener("select", captureRef);
+    ta.addEventListener("mouseup", captureRef);
+    ta.addEventListener("keyup", captureRef);
     el.querySelector(".reason").oninput = ev2 => { b.reason = ev2.target.value; updateChangeSummary(); };
     el.querySelector(".undo").onclick = ev2 => {
       ev2.stopPropagation();
-      b.text = b.loadedText; b.reason = b.loadedReason;
+      b.text = b.loadedText; b.reason = b.loadedReason; b.annotation = b.loadedAnnotation;
       renderBlocks(); renderRight(); drawBoxes(); updateChangeSummary();
       toast("已撤销 " + (b.line_id || b.block_ref) + " 的本地改动");
+    };
+    el.querySelector(".start-discussion").onclick = ev => {
+      ev.stopPropagation();
+      selectBlock(ref, false);
+      openNewDiscussion(b, ta.value.slice(ta.selectionStart, ta.selectionEnd).trim());
+    };
+    const detach = el.querySelector(".detach-discussion");
+    if (detach) detach.onclick = () => {
+      b.annotation = null;
+      detach.remove();
+      updateChangeSummary();
     };
     el.querySelector(".mark").onclick = ev2 => {
       ev2.stopPropagation();
@@ -1506,6 +1726,9 @@ async function saveReview(scope, key, status, note, current, onSaved) {
         expected_revision: current.revision || 0 }),
     });
     (S.reviews[scope] ||= Object.create(null))[key] = mark;
+    if (mark.status === "pending") {
+      $("backLink").href = "/?" + new URLSearchParams({ page: S.pageId, tab: "audit" });
+    }
     if (scope === "block" || scope === "filtered") renderBlocks();
     if (onSaved) onSaved(mark);
     toast("核对记录已保存");
@@ -1541,17 +1764,7 @@ function selectBlock(ref, scrollMid, fromImage = false) {
 
 function pageStructure() {
   const ocr = S.ocr || {};
-  const byRef = new Map(S.blocks.map(b => [b.block_ref, b.block_ref]));
-  const byLine = new Map(S.blocks.map(b => [b.line_id, b.block_ref]));
-  const resolve = refs => [...new Set(refs.map(r => byRef.get(r) || byLine.get(r)).filter(Boolean))];
-  const evidence = item => [
-    ...(item.evidence_refs || []),
-    ...["subject_evidence", "relation_evidence", "condition_evidence", "object_evidence"]
-      .flatMap(field => (item[field] || []).map(e => e.block_ref || e.line_id)),
-  ];
-  const withSources = items => items.map(item => ({ ...item,
-    refs: resolve([item.block_ref, item.line_id, ...evidence(item)]),
-  }));
+  const resolve = CollationReview.sourceResolver(S.blocks);
   const cells = [];
   (ocr.tables || []).forEach((tab, ti) => {
     (tab.rows || []).forEach((row, ri) => {
@@ -1564,8 +1777,56 @@ function pageStructure() {
       });
     });
   });
-  return { ents: withSources(ocr.entities || []), tris: withSources(ocr.triples || []),
-    uns: withSources(ocr.unresolved || []), cells };
+  return { ...CollationReview.structureItems(ocr, resolve), cells };
+}
+
+function openLinkedReview(params) {
+  const scope = params.get("scope"), key = params.get("key");
+  if (scope === "block" || scope === "filtered") {
+    const blocks = scope === "block" ? S.blocks : S.filtered;
+    if (!blocks.some(block => block.block_ref === key)) return false;
+    selectBlock(key, true);
+    return true;
+  }
+  if (scope !== "structure") return false;
+  const { ents, tris, uns } = pageStructure();
+  const item = [...ents, ...tris, ...uns].find(record => record.reviewKey === key);
+  if (!item) return false;
+  if (item.refs.length) selectBlock(item.refs[0], true);
+  else document.querySelector('button[data-structure="page"]').click();
+  document.querySelector('.tabs button[data-tab="str"]').click();
+  const mark = Array.from(document.querySelectorAll('.marks[data-scope="structure"]'))
+    .find(row => row.dataset.key === key);
+  const target = mark?.closest(".s-item");
+  if (!target) return false;
+  target.classList.add("audit-target");
+  target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: "nearest" });
+  return true;
+}
+
+function openLinkedAudit(params) {
+  const key = CollationReview.auditLinkKey(Object.fromEntries(params));
+  const item = pageStructure().uns.find(record => CollationReview.auditLinkKey(record) === key);
+  const fallback = S.blocks.find(block => block.block_ref === params.get("block_ref")) ||
+    S.blocks.find(block => block.line_id && block.line_id === params.get("line_id"));
+  const ref = item?.refs[0] || fallback?.block_ref;
+  S.auditTarget = item ? key : "";
+  if (!item?.refs.length) {
+    document.querySelector('button[data-structure="page"]').click();
+  }
+  if (ref) selectBlock(ref, true);
+  else renderRight();
+  document.querySelector('.tabs button[data-tab="str"]').click();
+  const target = $("unsBox").querySelector(".audit-target");
+  if (target) {
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "nearest" });
+  } else {
+    $("unsBox").scrollIntoView({ block: "nearest" });
+  }
+  return Boolean(target);
 }
 
 function sourceLinks(item) {
@@ -1573,11 +1834,6 @@ function sourceLinks(item) {
     '<button class="mini source-jump" type="button" data-source="' + esc(ref) + '">定位 ' +
       esc(findBlock(ref)?.line_id || ref) + '</button>').join("")
     : '<div class="meta">该条记录暂无可定位的原文出处</div>';
-}
-
-function structureKey(legacy, item) {
-  return JSON.stringify([legacy, item.source_hash || "", item.refs, item.line_id || "",
-    item.value || "", item.entry_id || ""]);
 }
 
 function structureEmpty(items, label) {
@@ -1618,8 +1874,7 @@ function renderRight() {
   $("nTab").textContent = cells.length;
 
   $("entBox").innerHTML = ents.length ? ents.map(e => {
-    const legacy = "ent:" + e.name + ":" + (e.type || "");
-    const key = structureKey(legacy, e);
+    const { legacyReviewKey: legacy, reviewKey: key } = e;
     return '<div class="s-item"><div class="t"><b>' + esc(e.name) + "</b><em>" + esc(e.type || "") + "</em>" +
       (e.value ? '<span class="dim">' + esc(e.value) + "</span>" : "") + "</div>" +
       '<div class="meta">' + esc(e.quote || "") + "</div>" + sourceLinks(e) +
@@ -1627,17 +1882,17 @@ function renderRight() {
   }).join("") : '<div class="empty-line">' + structureEmpty(all.ents, "实体") + '</div>';
 
   $("triBox").innerHTML = tris.length ? tris.map(t => {
-    const legacy = "tri:" + t.head + ":" + t.relation + ":" + t.tail;
-    const key = structureKey(legacy, t);
+    const { legacyReviewKey: legacy, reviewKey: key } = t;
     return '<div class="s-item"><div class="t"><b>' + esc(t.head) + "</b><em>" + esc(t.relation) + "</em><b>" +
       esc(t.tail) + '</b></div><div class="meta">' + esc(t.quote || "") + "</div>" + sourceLinks(t) +
       markRow(key, markOf(key, "structure", legacy), "structure", "核对备注", legacy) + "</div>";
   }).join("") : '<div class="empty-line">' + structureEmpty(all.tris, "关系") + '</div>';
 
   $("unsBox").innerHTML = uns.length ? uns.map(u => {
-    const legacy = "uns:" + (u.line_id || "") + ":" + (u.relation || "") + ":" + (u.tail || "");
-    const key = structureKey(legacy, u);
-    return '<div class="s-item"><div class="t"><em>' + esc(u.relation || "") + "</em><b>" + esc(u.tail || "") +
+    const { legacyReviewKey: legacy, reviewKey: key } = u;
+    const target = CollationReview.auditLinkKey(u) === S.auditTarget;
+    return '<div class="s-item' + (target ? ' audit-target" tabindex="-1"' : '"') +
+      '><div class="t"><em>' + esc(u.relation || "") + "</em><b>" + esc(u.tail || "") +
       '</b></div><div class="meta">原因：' + esc(u.reason || "") + " · " + esc(u.line_id || "") + "</div>" +
       sourceLinks(u) + markRow(key, markOf(key, "structure", legacy), "structure", "核对备注", legacy) + "</div>";
   }).join("") : '<div class="empty-line">' + structureEmpty(all.uns, "未确认归属") + '</div>';
@@ -1649,6 +1904,260 @@ function renderRight() {
 
   bindMarkButtons($("entBox").closest(".pane"));
   $("revBox").innerHTML = renderRevisions();
+}
+
+/* ---------------- 同书用字参照 ---------------- */
+function highlightRef(text, query) {
+  text = String(text == null ? "" : text);
+  query = String(query == null ? "" : query);
+  if (!query) return esc(text);
+  let out = "", from = 0, guard = 0;
+  while (guard++ < 500) {
+    const at = text.indexOf(query, from);
+    if (at < 0) break;
+    out += esc(text.slice(from, at)) + "<mark>" + esc(query) + "</mark>";
+    from = at + query.length;
+  }
+  return out + esc(text.slice(from));
+}
+
+function initReference() {
+  const input = $("refQuery"), button = $("refSearch"), status = $("refStatus");
+  S.refBook = bookOf(S.pageId);
+  S.refAvailable = S.refBook !== "未分库";
+  S.refPicked = null;
+  S.refData = null;
+  $("refBook").textContent = S.refAvailable ? "《" + S.refBook + "》" : "未分库";
+  $("refScope").textContent = S.refAvailable
+    ? "同书已入库页 · 不含当前页 · 已确认正文"
+    : "当前页未分库，同书范围不可用";
+  input.oninput = () => {
+    S.refPicked = null;
+    $("refPicked").hidden = true;
+    $("refPicked").textContent = "";
+    status.classList.remove("warn", "busy");
+    status.textContent = "将按输入框内容查同书；按回车或点「查同书」提交。";
+  };
+  input.onkeydown = ev => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      searchSameBook();
+    }
+  };
+  button.onclick = searchSameBook;
+  $("refImageClose").onclick = () => {
+    const dialog = $("refImageModal");
+    if (dialog.open) dialog.close();
+  };
+  $("refImageModal").addEventListener("click", ev => {
+    if (ev.target === $("refImageModal")) $("refImageModal").close();
+  });
+  $("refImageModal").addEventListener("close", () => {
+    $("refImage").removeAttribute("src");
+  });
+  window.addEventListener("resize", () => {
+    if (document.querySelector(".ref-crop")) initRefCrops();
+  });
+
+  if (!S.refAvailable) {
+    input.disabled = true;
+    button.disabled = true;
+    $("refResults").innerHTML = "";
+    status.classList.add("warn");
+    status.textContent = "当前页没有可识别的书名（page_id 不含 __），无法做同书参照；"
+      + "不会把其他未分库页混为同一本书。";
+    return;
+  }
+  input.disabled = false;
+  button.disabled = false;
+  status.classList.remove("warn", "busy");
+  status.textContent = "在中栏修订文本框选中一个字或词，再点「查同书」；"
+    + "不会自动检索，也不会离开本页。";
+}
+
+async function searchSameBook() {
+  const input = $("refQuery"), status = $("refStatus");
+  const query = input.value.trim();
+  if (!S.refAvailable) {
+    status.classList.add("warn");
+    status.textContent = "当前页未分库，无法确定同书范围。";
+    return;
+  }
+  if (!query) {
+    status.classList.add("warn");
+    status.textContent = "请先在中栏选中一个字 / 词，或在上方输入要查的字词。";
+    input.focus();
+    return;
+  }
+  if (query.length > 60) {
+    status.classList.add("warn");
+    status.textContent = "一次最多查 60 个字，请缩短后再试。";
+    return;
+  }
+  if (S.refAbort) S.refAbort.abort();
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  S.refAbort = controller;
+  const seq = ++S.refSeq;
+  S.refBusy = true;
+  status.classList.remove("warn");
+  status.classList.add("busy");
+  status.textContent = "正在查《" + S.refBook + "》的其他已入库页…";
+  try {
+    const data = await api("/api/pages/" + encodeURIComponent(S.pageId) + "/collation/reference?q="
+      + encodeURIComponent(query), { signal: controller ? controller.signal : undefined });
+    if (seq !== S.refSeq) return;
+    S.refData = data;
+    renderRefResults(data);
+  } catch (e) {
+    if (seq !== S.refSeq || (e && e.name === "AbortError")) return;
+    status.classList.remove("busy");
+    status.classList.add("warn");
+    status.textContent = "同书检索失败：" + (e && e.message ? e.message : "请稍后重试");
+  } finally {
+    if (seq === S.refSeq) {
+      S.refBusy = false;
+      S.refAbort = null;
+    }
+  }
+}
+
+function refNoImageReason(result) {
+  if (!result.image || !result.image.available) return "这一页没有可用原图";
+  if (!result.locatable) return "该文本块没有有效 bbox";
+  return "原图与坐标不完整";
+}
+
+function refCardHtml(result, query) {
+  const image = result.image || {};
+  let crop;
+  if (result.can_crop) {
+    const bbox = result.bbox || [];
+    crop = '<div class="ref-crop" role="button" tabindex="0" aria-label="查看整页原图复核"' +
+      ' data-img="' + esc(image.url || "") + '" data-title="' + esc(result.page_title || "") + '"' +
+      ' data-pw="' + Number(image.width || 0) + '" data-ph="' + Number(image.height || 0) + '"' +
+      ' data-x1="' + Number(bbox[0] || 0) + '" data-y1="' + Number(bbox[1] || 0) + '"' +
+      ' data-x2="' + Number(bbox[2] || 0) + '" data-y2="' + Number(bbox[3] || 0) + '">' +
+      '<img alt="' + esc(result.page_title || "古籍页") + ' 文本块局部" src="' + esc(image.url || "") + '">' +
+      '<span class="ref-crop-tag">文本块局部</span></div>';
+  } else {
+    crop = '<div class="ref-noimg">' + esc(refNoImageReason(result))
+      + "；仍显示真实文本与出处，位置只能到文本块。</div>";
+  }
+  const view = image.available && image.url
+    ? '<button type="button" data-ref-image="' + esc(image.url) + '" data-ref-title="'
+      + esc(result.page_title || "") + '">查看整页原图</button>'
+    : "<span>原图缺失，无法整页复核</span>";
+  const line = result.line_id ? "行 " + result.line_id : "无行号";
+  return '<div class="ref-card">' +
+    '<div class="ref-card-hd"><span class="ref-page">' + esc(result.page_title || result.page_id) + "</span>" +
+      '<span class="ref-line">' + esc(line) + "</span>" +
+      '<span class="ref-hit">命中 ' + Number(result.match_count || 1) + " 处</span></div>" +
+    crop +
+    '<div class="ref-text">' + highlightRef(result.context || result.text || "", query) + "</div>" +
+    '<div class="ref-card-foot"><span>' + esc(result.position_note || "文本块位置（不是单字坐标）") +
+      "</span>" + view + "</div></div>";
+}
+
+function initRefCrops() {
+  document.querySelectorAll(".ref-crop").forEach(crop => {
+    const img = crop.querySelector("img");
+    if (!img) return;
+    const fit = () => {
+      if (!img.naturalWidth) return;
+      const pageW = Number(crop.dataset.pw) || img.naturalWidth;
+      const pageH = Number(crop.dataset.ph) || img.naturalHeight;
+      const x1 = Number(crop.dataset.x1), y1 = Number(crop.dataset.y1);
+      const x2 = Number(crop.dataset.x2), y2 = Number(crop.dataset.y2);
+      const bw = Math.max(1, x2 - x1), bh = Math.max(1, y2 - y1);
+      const cw = crop.clientWidth || 260, ch = crop.clientHeight || 105;
+      const pad = 8;
+      const scale = Math.max(.01, Math.min((cw - pad * 2) / bw, (ch - pad * 2) / bh));
+      img.style.width = (pageW * scale) + "px";
+      img.style.height = (pageH * scale) + "px";
+      img.style.left = (cw / 2 - (x1 + x2) / 2 * scale) + "px";
+      img.style.top = (ch / 2 - (y1 + y2) / 2 * scale) + "px";
+    };
+    img.onload = fit;
+    img.onerror = () => {
+      const note = document.createElement("div");
+      note.className = "ref-noimg";
+      note.textContent = "原图加载失败；仍显示真实文本与出处，位置只能到文本块。";
+      crop.replaceWith(note);
+    };
+    if (img.complete && img.naturalWidth) fit();
+    crop.onclick = () => openRefImage(crop.dataset.img, crop.dataset.title);
+    crop.onkeydown = ev => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        openRefImage(crop.dataset.img, crop.dataset.title);
+      }
+    };
+  });
+}
+
+function openRefImage(url, title) {
+  if (!url) return;
+  const dialog = $("refImageModal"), img = $("refImage");
+  img.src = url;
+  img.alt = (title || "古籍页") + " 整页原图";
+  $("refImageTitle").textContent = (title || "古籍页") + " · 整页原图";
+  $("refImageNote").textContent = "整页原图用于人工复核；卡片里的框只表示文本块位置，不是单字坐标。";
+  if (typeof dialog.showModal === "function") {
+    if (!dialog.open) dialog.showModal();
+  } else {
+    window.open(url, "_blank", "noopener");
+  }
+}
+
+function renderRefResults(data) {
+  const box = $("refResults"), status = $("refStatus");
+  const scope = data.scope || {};
+  $("refScope").textContent = "《" + (data.book || S.refBook) + "》 · 同书 "
+    + Number(scope.pages_in_book || 0) + " 页 · 已排除当前页 · 已确认正文";
+  if (!data.available) {
+    box.innerHTML = '<div class="ref-empty">' + esc(data.reason || "同书范围不可用。") + "</div>";
+    status.classList.add("warn");
+    status.textContent = data.reason || "同书范围不可用。";
+    return;
+  }
+  if (!data.results || !data.results.length) {
+    box.innerHTML = '<div class="ref-empty">'
+      + esc((data.notes || []).join(" ") || ("没有找到「" + data.query + "」。")) + "</div>";
+    status.classList.remove("busy", "warn");
+    status.textContent = "没有找到「" + data.query + "」。";
+    return;
+  }
+  box.innerHTML = data.results.map(result => refCardHtml(result, data.query)).join("");
+  initRefCrops();
+  box.querySelectorAll("[data-ref-image]").forEach(button => {
+    button.onclick = () => openRefImage(button.dataset.refImage, button.dataset.refTitle);
+  });
+  status.classList.remove("busy", "warn");
+  status.textContent = "在 " + Number(data.total_pages || 0) + " 个其他页命中 "
+    + Number(data.total_matches || 0) + " 个文本块"
+    + (data.has_more ? "；先显示 3 条有代表性的结果。" : "。");
+  if (data.notes && data.notes.length) status.title = data.notes.join(" ");
+}
+
+function captureRefSelection(textarea, block) {
+  if (!S.refAvailable) return;
+  const start = textarea.selectionStart, end = textarea.selectionEnd;
+  if (start == null || end == null || end <= start) return;
+  let text = textarea.value.slice(start, end).replace(/\s+/g, " ").trim();
+  if (!text) return;
+  let capped = false;
+  if (text.length > 60) {
+    text = text.slice(0, 60);
+    capped = true;
+  }
+  S.refPicked = { text: text, blockRef: block.block_ref, lineId: block.line_id || "" };
+  $("refQuery").value = text;
+  const picked = $("refPicked");
+  picked.hidden = false;
+  picked.textContent = "已选中 " + (block.line_id || block.block_ref) + " 的「" + text + "」"
+    + (capped ? "（超过 60 字，取前 60 字）" : "") + "；点「查同书」提交。";
+  $("refStatus").classList.remove("warn", "busy");
+  $("refStatus").textContent = "";
 }
 
 function markRow(key, m, scope, placeholder, legacy = key) {
@@ -1688,15 +2197,25 @@ function renderRevisions() {
     const changes = (r.changes || []).slice(0, 3).map(c =>
       esc((c.line_id || c.block_ref) + "：" + (c.before || "").slice(0, 12) + " → " + (c.after || "").slice(0, 12))).join("<br>");
     const more = (r.changes || []).length > 3 ? "<br>…共 " + r.changes.length + " 处" : "";
+    const discussions = (r.changes || []).filter(c => c.annotation).map(c => {
+      const note = c.annotation;
+      return '<div class="discussion-evidence compact"><strong>' + esc(c.line_id || c.block_ref) +
+        " · " + esc(note.type_label) + "</strong><span>" + esc(note.conclusion) +
+        '</span><div class="discussion-actions"><a target="_blank" rel="noopener" href="' +
+        esc(CollationDiscussion.roomUrl(note.room, note.id)) + '">查看原讨论</a></div></div>';
+    }).join("");
     return '<div class="rev"><b>' + kind + "</b> <span class=\"m\">" + esc(r.created_at) + " · " + esc(r.summary || "") +
-      "</span>" + (changes ? "<br>" + changes + more : "") + "</div>";
+      "</span>" + (changes ? "<br>" + changes + more : "") + discussions + "</div>";
   }).join("");
 }
 
 /* ---------------- 草稿 / 确认 ---------------- */
 /* 存草稿：只提交「相对上次保存」的改动；确认：提交「相对已确认版本」的全部改动 */
 function changePayload(list) {
-  return list.map(b => ({ block_ref: b.block_ref, text: b.text, reason: (b.reason || "").trim() }));
+  return list.map(b => ({
+    block_ref: b.block_ref, text: b.text, reason: (b.reason || "").trim(),
+    ...(b.annotation ? { annotation_id: b.annotation.id, annotation_revision: b.annotation.revision } : {}),
+  }));
 }
 async function saveDraft() {
   if (S.busy) return;
@@ -1706,7 +2225,9 @@ async function saveDraft() {
   }
   // 接口按整份草稿覆盖，必须连同前次保存的修订一起提交。
   const changes = changePayload(pendingChanges());
-  const submitted = new Map(S.blocks.map(b => [b.block_ref, {text: b.text, reason: b.reason}]));
+  const submitted = new Map(S.blocks.map(b => [b.block_ref, {
+    text: b.text, reason: b.reason, annotation: b.annotation,
+  }]));
   S.busy = true; updateChangeSummary();
   try {
     const res = await api("/api/pages/" + encodeURIComponent(S.pageId) + "/collation/draft", {
@@ -1719,6 +2240,7 @@ async function saveDraft() {
       const saved = submitted.get(b.block_ref);
       b.loadedText = saved.text;
       b.loadedReason = saved.reason;
+      b.loadedAnnotation = saved.annotation;
     });
     renderBlocks(); updateChangeSummary();
     toast("草稿已保存（v" + res.draft_version + "，" + res.change_summary + "）。草稿不进检索，确认后才生效。");
@@ -1749,7 +2271,8 @@ function openConfirm() {
   const rows = changes.map(c => {
     const b = S.blocks.find(x => x.block_ref === c.block_ref) || {};
     return "<tr><td>" + esc(b.line_id || c.block_ref) + "</td><td class=\"b\">" + esc(b.text_original || "") +
-      '</td><td class="a">' + esc(c.text) + "</td><td>" + esc(c.reason || "—") + "</td></tr>";
+      '</td><td class="a">' + esc(c.text) + "</td><td>" + esc(c.reason || "—") +
+      (c.annotation_id ? '<div class="dim">附讨论结论</div>' : "") + "</td></tr>";
   }).join("");
   $("cfList").innerHTML = '<table class="chg-list"><thead><tr><th>块</th><th>OCR 原文</th><th>修订后</th><th>理由</th></tr></thead><tbody>' +
     rows + "</tbody></table>";
@@ -1889,7 +2412,131 @@ function jump(delta) {
   if (ta) ta.focus();
 }
 
+let discussionTarget;
+let discussionSuggestion;
+let discussionTicket = 0;
+let discussionSending = false;
+
+async function openNewDiscussion(block, selected) {
+  discussionTarget = { block, selected: selected.length <= 120 && block.confirmedText.includes(selected) ? selected : "" };
+  const ticket = ++discussionTicket;
+  const dialog = $("newDiscussion"), room = $("newDiscussionRoom");
+  $("newDiscussionSource").textContent = CollationDiscussion.citation({
+    title: S.data.labels.title, line_id: block.line_id, content_version: S.data.content_version,
+  });
+  $("newDiscussionExcerpt").textContent = discussionTarget.selected || block.confirmedText;
+  $("newDiscussionQuestion").value = "";
+  $("openDiscussionRoom").hidden = true;
+  $("sendDiscussion").disabled = true;
+  room.disabled = true;
+  room.replaceChildren();
+  $("newDiscussionStatus").textContent = "正在读取聊天室…";
+  dialog.showModal();
+  try {
+    const rooms = await api("/api/rooms?" + new URLSearchParams({ id: CollationDiscussion.guestId() }));
+    if (ticket !== discussionTicket || !dialog.open) return;
+    const entries = [...(rooms.guest || []), ...(rooms.official || [])];
+    room.replaceChildren(new Option("请选择要发到的房间", ""), ...entries.map(r => new Option(r.name, r.id)));
+    room.disabled = !entries.length;
+    $("sendDiscussion").disabled = !entries.length;
+    $("newDiscussionStatus").textContent = !entries.length ? "暂无可用聊天室" :
+      (selected && !discussionTarget.selected ? "本次将引用已入库的正文块。" : "");
+  } catch (error) {
+    if (ticket === discussionTicket) $("newDiscussionStatus").textContent = error.message;
+  }
+}
+
+async function sendDiscussion(event) {
+  event.preventDefault();
+  const button = $("sendDiscussion"), status = $("newDiscussionStatus");
+  if (button.disabled || !discussionTarget) return;
+  button.disabled = true;
+  discussionSending = true;
+  $("closeDiscussion").disabled = true;
+  status.textContent = "正在发送…";
+  try {
+    const item = await CollationDiscussion.create({
+      room: $("newDiscussionRoom").value, id: CollationDiscussion.guestId(),
+      page_id: S.pageId, block_ref: discussionTarget.block.block_ref,
+      content_version: S.data.content_version, selected_text: discussionTarget.selected,
+      type: $("newDiscussionType").value, question: $("newDiscussionQuestion").value.trim(),
+    });
+    const link = $("openDiscussionRoom");
+    link.href = CollationDiscussion.roomUrl(item.room, item.id);
+    link.hidden = false;
+    link.focus();
+    status.textContent = "批注已发送，可以进入房间讨论或邀请同门。";
+  } catch (error) {
+    status.textContent = error.message;
+    button.disabled = false;
+  } finally {
+    discussionSending = false;
+    $("closeDiscussion").disabled = false;
+  }
+}
+
+async function loadDiscussionSuggestion(id) {
+  const panel = $("discussionReview"), status = $("discussionReviewStatus");
+  panel.hidden = false;
+  status.textContent = "正在读取讨论结论…";
+  try {
+    const item = await CollationDiscussion.get(id);
+    if (item.source.page_id !== S.pageId) throw new Error("这条批注关联的是其他页");
+    discussionSuggestion = item;
+    $("discussionReviewConclusion").textContent = item.conclusion;
+    $("discussionReviewText").textContent = item.suggested_text;
+    const chat = $("discussionReviewChat");
+    chat.href = CollationDiscussion.roomUrl(item.room, item.id);
+    chat.hidden = false;
+    updateDiscussionReview();
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+function updateDiscussionReview() {
+  const item = discussionSuggestion;
+  if (!item) return;
+  const block = S.blocks.find(b => b.block_ref === item.source.block_ref);
+  let note = "";
+  if (!["review", "resolved"].includes(item.status) || !item.suggested_text) {
+    note = "讨论中没有可带入的修订建议。";
+  } else if (!block || S.data.content_version !== item.source.content_version ||
+             block.confirmedText !== item.source.text) {
+    note = "正文已更新，请对照当前原文手动复核这条建议。";
+  } else if (block.confirmedText === item.suggested_text) {
+    note = "建议文本与已入库正文一致。";
+  } else if (block.text !== block.confirmedText && block.text !== item.suggested_text) {
+    note = "这一处已有不同的修订，请先核对当前修改。";
+  } else if (block.annotation?.id === item.id && block.annotation?.revision === item.revision) {
+    note = "已带入待提交修订，请对照原图后确认。";
+  }
+  $("discussionReviewStatus").textContent = note;
+  $("applyDiscussion").disabled = Boolean(note) || S.busy;
+}
+
+function applyDiscussionSuggestion() {
+  updateDiscussionReview();
+  if ($("applyDiscussion").disabled) return;
+  const item = discussionSuggestion;
+  if (!item) return;
+  const block = S.blocks.find(b => b.block_ref === item.source.block_ref);
+  block.text = item.suggested_text;
+  if (!block.reason) block.reason = item.conclusion.slice(0, 200);
+  block.annotation = { id: item.id, revision: item.revision };
+  renderBlocks();
+  selectBlock(block.block_ref, true);
+  updateChangeSummary();
+}
+
 function bind() {
+  $("newDiscussionForm").onsubmit = sendDiscussion;
+  $("openDiscussionRoom").onclick = () => $("newDiscussion").close();
+  $("closeDiscussion").onclick = () => $("newDiscussion").close();
+  $("newDiscussion").addEventListener("cancel", event => {
+    if (discussionSending) event.preventDefault();
+  });
+  $("applyDiscussion").onclick = applyDiscussionSuggestion;
   bindBookPicker();
   $("btnDraft").onclick = saveDraft;
   $("btnConfirm").onclick = openConfirm;
@@ -2137,6 +2784,7 @@ function initTheme() {
       if (ev.key === "Escape" && open) { setOpen(false); btn.focus(); }
     });
   }
+  window.tcmGuest = { current: ensure };
   init();
   initTheme();
 })();

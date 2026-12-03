@@ -1,0 +1,128 @@
+.topbar:has(.um-wrap) { position: relative; }
+.topbar .um-wrap { position: relative; flex: 0 0 auto; }
+
+.topbar .um-btn {
+  min-height: 34px;
+  padding: 3px 9px 3px 4px;
+  border-color: rgba(210,191,151,.52);
+  border-radius: 20px;
+  font-weight: 600;
+}
+.topbar .um-btn[aria-expanded="true"] {
+  border-color: #e3c180;
+  background: rgba(227,193,128,.15);
+}
+.topbar .um-caret {
+  width: 6px;
+  height: 6px;
+  border-inline-end: 1px solid currentColor;
+  border-block-end: 1px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+.topbar .um-btn[aria-expanded="true"] .um-caret { transform: translateY(1px) rotate(225deg); }
+
+.topbar .um-avatar {
+  position: relative;
+  display: inline-block;
+  width: 25px;
+  height: 25px;
+  flex: 0 0 auto;
+  vertical-align: middle;
+  border: 1px solid #d28166;
+  border-radius: 50%;
+  background: var(--cinnabar);
+  color: #fff6e8;
+}
+.topbar .um-avatar::before, .topbar .um-avatar::after {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  background: currentColor;
+  content: "";
+}
+.topbar .um-avatar::before { top: 21%; width: 29%; height: 29%; border-radius: 50%; }
+.topbar .um-avatar::after { bottom: 18%; width: 55%; height: 30%; border-radius: 50% 50% 18% 18% / 100% 100% 12% 12%; }
+.topbar .um-avatar.lg { width: 40px; height: 40px; }
+.topbar .um-avatar.sm { width: 27px; height: 27px; }
+
+.topbar .um-panel {
+  position: absolute;
+  z-index: 65;
+  top: calc(100% + 9px);
+  right: 0;
+  width: min(320px, calc(100vw - 16px));
+  max-height: min(530px, calc(100dvh - 155px));
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--cinnabar);
+  border-radius: 4px;
+  background: var(--paper-2);
+  color: var(--ink);
+  box-shadow: var(--shadow-md);
+}
+.topbar .um-hd, .topbar .um-cur {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 13px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.topbar .um-hd {
+  justify-content: space-between;
+  background: linear-gradient(180deg, #fdfaf2, #f6eedc);
+  font-family: var(--serif);
+  font-size: 15px;
+}
+.topbar .um-x {
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ink-soft);
+  font: 19px/1.25 var(--sans);
+  cursor: pointer;
+}
+.topbar .um-x:hover { background: var(--gold-soft); border-color: var(--line-soft); }
+.topbar .um-cur b { display: block; color: var(--cinnabar-dark); font-size: 16px; }
+.topbar .um-cur small, .topbar .um-sec p, .topbar .um-item small { color: var(--muted-solid); }
+.topbar .um-cur small { display: block; margin-top: 3px; }
+.topbar .um-sec { padding: 9px 12px; }
+.topbar .um-sec p { margin: 0 0 7px; font-size: 12px; }
+.topbar .um-list { display: grid; gap: 5px; max-height: 192px; overflow: auto; }
+.topbar .um-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 3px;
+  background: var(--paper-2);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.topbar .um-item:hover { border-color: var(--gold); }
+.topbar .um-item.on { border-color: #deb5a3; background: var(--cinnabar-soft); }
+.topbar .um-item-tx { flex: 1; display: grid; }
+.topbar .um-item-go { color: var(--cinnabar-dark); font-size: 12px; }
+.topbar .um-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+.topbar .um-delete {
+  padding-inline: 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 3px;
+  background: var(--paper-2);
+  color: var(--cinnabar-dark);
+  cursor: pointer;
+}
+.topbar .um-delete:hover { background: var(--cinnabar-soft); border-color: var(--cinnabar); }
+.topbar .um-act { display: grid; gap: 8px; padding: 6px 12px 12px; }
+.topbar .um-act summary { color: var(--muted-solid); cursor: pointer; }
+#umExistingForm { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+#umExistingForm input { flex: 1; min-width: 0; }
+#btnCollapseQA { white-space: nowrap; }
+
+@media (max-width: 680px) {
+  .topbar .um-wrap { position: static; }
+  .topbar .um-panel { top: calc(100% + 4px); right: 8px; }
+}

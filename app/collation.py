@@ -22,6 +22,8 @@
 
 from __future__ import annotations
 
+import re
+
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ocr.normalize import normalize_text
@@ -100,8 +102,16 @@ def parse_changes(raw_changes: Any, blocks: Sequence[Block]) -> List[Dict[str, A
         before = block.text or ""
         if text == before.strip():
             continue                      # 没有实际变化：不记版本
-        out.append({"block_ref": ref, "line_id": block.line_id or "",
-                    "before": before, "after": text, "reason": reason})
+        change = {"block_ref": ref, "line_id": block.line_id or "",
+                  "before": before, "after": text, "reason": reason}
+        if item.get("annotation_id"):
+            aid = item["annotation_id"]
+            revision = item.get("annotation_revision")
+            if (not isinstance(aid, str) or not re.fullmatch(r"[0-9a-f]{32}", aid)
+                    or type(revision) is not int or revision < 1):
+                raise CollationInputError("关联批注无效")
+            change.update(annotation_id=aid, annotation_revision=revision)
+        out.append(change)
     if unknown:
         head = "、".join(unknown[:5])
         more = f" 等 {len(unknown)} 处" if len(unknown) > 5 else ""

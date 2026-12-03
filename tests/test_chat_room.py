@@ -27,7 +27,7 @@ def reset_state() -> None:
                      chat_room._seq, chat_room._last_post, chat_room._invites,
                      chat_room._results, chat_room._inv_sent, chat_room._asks,
                      chat_room._roles, chat_room._mutes, chat_room._kicked,
-                     chat_room._notice_hist, chat_room._reads):
+                     chat_room._notice_hist, chat_room._reads, chat_room._annotations):
             book.clear()
         chat_room._boot()
         chat_room._dirty = False
@@ -57,6 +57,38 @@ class Base(unittest.TestCase):
         for t in texts:
             chat_room.post(rid, owner, t)
         return rid
+
+
+class AnnotationsTest(Base):
+    def test_evidence_replies_and_conclusion_survive_chat_restart(self):
+        room = "o-jianbie"
+        source = {"page_id": "book__p7", "block_ref": "book__p7:L1",
+                  "line_id": "L1", "content_version": 3, "text": "白朮",
+                  "bbox": [1, 2, 3, 4]}
+        created = chat_room.create_annotation(room, ME, "herb", "请核对药名", source)
+        aid = created["id"]
+        reply = chat_room.post(room, OTHER, "核过同页原图", reply=created["root_seq"])
+        self.assertEqual(reply["annotation_id"], aid)
+        review = chat_room.update_annotation(aid, OTHER, 1, "review", "字形为朮", "白朮一两")
+        self.assertEqual(review["status"], "review")
+        with self.assertRaises(chat_room.AnnotationConflict):
+            chat_room.update_annotation(aid, ME, 1, "discussion", "", "")
+        with self.assertRaises(ValueError):
+            chat_room.update_annotation(aid, OTHER, 2, "resolved", "字形为朮", "白朮一两")
+        chat_room.update_annotation(aid, ME, 2, "resolved", "字形为朮", "白朮一两")
+        self.assertTrue(chat_room.flush())
+        reset_state()
+        self.assertTrue(chat_room._load()["ok"])
+        saved = chat_room.get_annotation(aid, ME)
+        self.assertEqual(saved["source"], source)
+        self.assertEqual(saved["status"], "resolved")
+        self.assertEqual(saved["suggested_text"], "白朮一两")
+        messages = chat_room.snapshot(room)["messages"]
+        self.assertEqual(len(messages), 4)
+        self.assertTrue(messages[0]["annotation_event"])
+        self.assertEqual(messages[1]["reply"], created["root_seq"])
+        self.assertEqual(messages[1]["annotation"]["id"], aid)
+
 
 
 class RoomsTest(Base):
