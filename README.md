@@ -343,3 +343,20 @@ RAG 相关模块：
 上传图片、SQLite 数据、模型权重、公开古籍评测影像和本地 `output/` 交付文件按 `.gitignore` 保存在本机。命题单位样本到位后需按授权范围登记、标注与独立评测，赛后按约定删除或归还。
 
 后续重点是核验公开医书页的实体和关系准确性，修复跨段主体归属，继续改进密集小字与夹注识别，并在命题单位样本到位后分列报告结果。
+
+
+### 离线与可选 VLM 定点复核
+
+默认使用离线 CPU OCR；高精度档设置 `TCM_OCR_VLM_REVIEW=1`，对候选裁片调用 `qwen3-vl-plus` 或兼容 OpenAI 多模态接口。配置不全、超时、请求失败或护栏拒绝时保留离线 OCR，审计记录原因；启用后裁片会发送到所配置服务。
+
+| 环境变量 | 默认值 | 用途 |
+|---|---|---|
+| `TCM_OCR_VLM_REVIEW` | `0` | 启用定点复核 |
+| `TCM_VLM_BASE_URL` | 空 | OpenAI 兼容 API 基址 |
+| `TCM_VLM_MODEL` | 空 | 多模态模型名 |
+| `TCM_VLM_API_KEY` | 空 | 服务端密钥，通过环境变量提供 |
+| `TCM_OCR_VLM_MAX_PER_PAGE` | `4` | 每页最多复核裁片 |
+| `TCM_OCR_VLM_PAD_X` / `TCM_OCR_VLM_PAD_Y` | `8` / `16` | 裁片边距 |
+| `TCM_OCR_VLM_MIN_CONF` | `0.70` | 应用结果置信度下限 |
+| `TCM_OCR_VLM_TIMEOUT` / `TCM_OCR_VLM_WORKERS` | `60` / `4` | 超时秒数 / 并发数 |
+| `TCM_OCR_VLM_CACHE_DIR` | `data/store/vlm_cache` | 缓存目录 |
