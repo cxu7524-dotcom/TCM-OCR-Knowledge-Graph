@@ -14,7 +14,7 @@ from app.config import PROJECT_ROOT
 from app.schemas import Block, source_hash_of
 from .normalize import normalize_text
 from .recognize import CropCTCResult, map_chars_to_y_spans, recognize_crop, recognize_crop_with_ctc
-from .column_segments import segment_column
+from .column_segments import segment_column, sauvola_binarize, strip_column_borders
 
 _CUES = tuple('錢分兩厘枚片斤升合寸半各酒炒製炙去洗研拌炮焙煨薑蜜醋鹽土麩皮心核尖詳見按注亦可') + ('童便', '生用', '炙用', '炒用', '熟用', '另研', '少許', '等分', '為末', '水煎')
 
@@ -258,9 +258,16 @@ def reassemble_column_block(image: np.ndarray, block: Block, *, scale: float = 2
                 x2 = min(analysis.inner_x2 if alignment == 'right' else split, x2+limit)
                 tracks.append(read(kind, alignment, (x1, y1, x2, y2), group))
             usable = [t for t in tracks if t and _cjk_count(t['text']) and t['conf'] >= .30]
-            overlap = [prob for _, prob, a, b in spans if b > seg.y1 and a < seg.y2]
             cue = any(has_dosage_or_jiazhu_cue(t['text']) for t in usable)
             max_side_len = max((_cjk_count(t['text']) for t in usable), default=0)
+            total_dual_cjk = sum(_cjk_count(t['text']) for t in usable)
+            # A long interpolated CTC span is not reliable coverage for a
+            # multi-character, cue-bearing pair; retain the ordinary guard for radicals.
+            recovery_pair = (len(usable) == 2 and cue and total_dual_cjk >= 4
+                             and max(t['conf'] for t in usable) >= .75
+                             and min(t['conf'] for t in usable) >= .55)
+            overlap = [prob for _, prob, a, b in spans if b > seg.y1 and a < seg.y2
+                       and (not recovery_pair or b-a <= 2.5*wi)]
             overlap_mean = sum(overlap) / len(overlap) if overlap else 0.0
             overlap_min = min(overlap) if overlap else 0.0
             reject = any(t and not _clean_small_text(t['text']) for t in tracks)
@@ -268,7 +275,8 @@ def reassemble_column_block(image: np.ndarray, block: Block, *, scale: float = 2
                 reject = True
             if overlap and overlap_mean >= .72 and overlap_min >= .50:
                 reject |= not (len(usable) == 2 and min(t['conf'] for t in usable) >= .72
-                               and (cue or max_side_len >= 3))
+                               and (cue or max_side_len >= 3)
+                               or recovery_pair and (len(overlap) <= 1 or len(overlap) < total_dual_cjk // 2))
             if cursive_strict:
                 reject |= not (usable and min(t['conf'] for t in usable) >= .85
                                and any(count_strict_dosage_cues(t['text']) for t in usable))
@@ -322,7 +330,16 @@ def reassemble_column_block(image: np.ndarray, block: Block, *, scale: float = 2
     positive = (count > old_count and conf >= min(.58, old_conf-.12) and (conf >= .55 or lexicon_coverage(text) > 0 or has_dosage_or_jiazhu_cue(text) or old_conf < .70)) or (old_conf < .72 and conf >= old_conf+.08 and count >= old_count)
     has_small_cue = any(has_dosage_or_jiazhu_cue(e['text']) for e in entries if e['seg_type'] != 'large')
     only_single = not any(e['seg_type'] in {'dual_right', 'dual_left'} for e in entries)
-    if ((old_conf >= .70 and (conf < old_conf - .02 or (not has_small_cue and conf <= old_conf)))
+    groups = {e['group_id'] for e in entries if e['seg_type'] in {'dual_right', 'dual_left'} and e['group_id']}
+    strong_pair = any(
+        {e['seg_type'] for e in pair} == {'dual_right', 'dual_left'}
+        and all(_cjk_count(e['text']) and e['conf'] >= .72 for e in pair)
+        and count_strict_dosage_cues(''.join(e['text'] for e in pair)) >= 1
+        for group in groups for pair in [[e for e in entries if e['group_id'] == group]])
+    # Permit a small average-confidence drop only for strong paired recovery.
+    recovered = (strong_pair and count >= old_count + 3 and conf >= .75
+                 and conf >= old_conf - .10)
+    if ((old_conf >= .70 and ((conf < old_conf - .02 and not recovered) or (not has_small_cue and conf <= old_conf)))
             or (strict_single_track and only_single and conf < old_conf + .05)
             or (cursive_strict and conf < old_conf + .08)) or count < 1 or ratio < min(.70, max(.50, old_ratio)) or conf < .45 or not positive:
         return None, gate
@@ -372,8 +389,14 @@ def apply_column_seg_jiazhu(image: np.ndarray, blocks: List[Block], *, scale: fl
     candidates = []
     for block in blocks:
         bw = block.bbox[2] - block.bbox[0]
-        if med_w is not None and (bw > 2.05 * med_w or (bw > 1.85 * med_w and _cjk_count(block.text) >= 24)):
-            continue
+        if med_w is not None:
+            if bw > 2.60 * med_w or (bw > 1.85 * med_w and _cjk_count(block.text) >= 24):
+                continue
+            if bw > 2.05 * med_w:
+                bx1, by1, bx2, by2 = block.bbox
+                _, x1, x2 = strip_column_borders(sauvola_binarize(image[by1:by2, bx1:bx2]))
+                if x2 - x1 > 1.75 * med_w:
+                    continue
         candidates.append(block)
 
     strict = len(prior.pblocks) >= 4 and not prior.has_text_prior

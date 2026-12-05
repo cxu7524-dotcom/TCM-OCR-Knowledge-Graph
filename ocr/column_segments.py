@@ -156,6 +156,22 @@ def strip_column_borders(bw: np.ndarray) -> Tuple[np.ndarray, int, int]:
     # Clear the actual line pixels as well as the dilated row candidates.
     clean[rows, :] = 0
     projection = np.count_nonzero(clean, axis=0)
+    runs = _runs(projection >= 2)
+    # Only discard a detached, sparse edge fragment when a broad body remains;
+    # balanced tracks (including large-character radicals) are preserved.
+    for side in ('left', 'right'):
+        if len(runs) < 2:
+            break
+        a, b = runs[0] if side == 'left' else runs[-1]
+        rest = runs[1:] if side == 'left' else runs[:-1]
+        edge_run = b <= .25*w if side == 'left' else a >= .75*w
+        area = int(projection[a:b].sum())
+        rows_ink = np.count_nonzero(np.any(clean[:, a:b], axis=1))
+        if (edge_run and rest[-1][1] - rest[0][0] >= .45*w
+                and area < .08 * projection.sum() and rows_ink < .12*h):
+            clean[:, a:b] = 0
+            projection[a:b] = 0
+            runs = rest
     active = np.flatnonzero(projection >= 2)
     if not active.size:
         active = np.flatnonzero(projection)

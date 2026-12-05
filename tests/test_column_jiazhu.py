@@ -100,6 +100,25 @@ class TestReassembly(unittest.TestCase):
         self.assertNotIn('7', called)
         self.assertTrue(all(call.kwargs['thin_mode'] == 'none' for call in run.call_args_list))
 
+    def test_wide_box_with_single_column_ink_reaches_reassembly(self):
+        self._check_wide_ink_filter([(57, 157)], True)
+
+    def test_wide_box_with_two_columns_ink_is_filtered(self):
+        self._check_wide_ink_filter([(7, 92), (122, 207)], False)
+
+    def _check_wide_ink_filter(self, spans, expected):
+        image = np.full((300, 215, 3), 255, np.uint8)
+        for x1, x2 in spans:
+            for y in range(20, 280, 40):
+                image[y:y + 20, x1:x2] = 0
+        target = Block(line_id='target', bbox=[0, 0, 215, 300], text='白朮五錢')
+        blocks = [target] + [Block(line_id=f'base{i}', bbox=[0, 0, 100, 300])
+                             for i in range(6)]
+        with patch('ocr.column_jiazhu.reassemble_column_block', return_value=(None, None)) as run:
+            apply_column_seg_jiazhu(image, blocks)
+        called = [call.args[1].line_id for call in run.call_args_list]
+        self.assertEqual('target' in called, expected)
+
     def test_dual_cleanliness_and_radical_guards(self):
         image = np.full((150, 70, 3), 245, np.uint8)
         seg = ColumnSegment('dual_track', 0, 100, 2, 38,
@@ -285,6 +304,44 @@ class TestClosingConstraints(unittest.TestCase):
             result, _ = reassemble_column_block(self.image, block or self.block,
                                                  seg_fn=Mock(return_value=analysis), rec_fn=rec, **kwargs)
         return result, rec
+
+    def test_stretched_span_and_sparse_overlap_allow_multichar_dosage(self):
+        from ocr.column_jiazhu import GateDecision
+        gate = GateDecision(True, ['density_under'], ctc(chars=[CharCTC('棗', .83, 0, 1, 1, 0, .5)]), 0, 0, 0)
+        for span in [(0, 200), (120, 150)]:
+            with self.subTest(span=span), patch('ocr.column_jiazhu.map_chars_to_y_spans',
+                                                return_value=[('棗', .83, *span)]):
+                result, _ = self.assemble([self.dual], [('錢二分', .82), ('尖镑', .62)], gate=gate)
+                self.assertIsNotNone(result)
+                self.assertEqual(result['text'], '錢二分尖镑')
+
+    def test_confidence_drop_requires_strong_paired_evidence(self):
+        b = Block(bbox=[0, 0, 40, 200], text='當歸五錢大熟地三錢', conf=.86)
+        segs = [self.large, self.dual]
+        cases = [
+            ([('二錢', .82), ('酒炒', .82), ('當歸五錢大熟地三錢', .80)], True),
+            ([('二錢', .71), ('酒炒', .82), ('當歸五錢大熟地三錢', .80)], False),
+            ([('天地', .82), ('玄黃', .82), ('當歸五錢大熟地三錢', .80)], False),
+            ([('二', .82), ('錢', .82), ('當歸五錢大熟地三錢', .80)], False),
+        ]
+        for answers, accepted in cases:
+            with self.subTest(answers=answers):
+                result, _ = self.assemble(segs, answers, block=b)
+                self.assertEqual(result is not None, accepted)
+
+    def test_radical_pair_rejected_by_overlap_and_confidence_guards(self):
+        from ocr.column_jiazhu import GateDecision
+        gate = GateDecision(True, ['low_conf'], ctc(chars=[CharCTC('明', .9, 0, 1, 1, 0, .5)]), 0, 0, 0)
+        with patch('ocr.column_jiazhu.map_chars_to_y_spans', return_value=[('明', .9, 120, 150)]):
+            result, _ = self.assemble([self.dual], [('日', .9), ('月', .6)], gate=gate)
+            self.assertIsNone(result)
+        with patch('ocr.column_jiazhu.map_chars_to_y_spans', return_value=[('明', .9, 0, 200)]):
+            result, _ = self.assemble([self.dual], [('二錢', .9), ('天地', .54)], gate=gate)
+            self.assertIsNone(result)
+        b = Block(bbox=[0, 0, 40, 200], text='明林清', conf=.9)
+        result, _ = self.assemble([self.large, self.dual],
+                                  [('二', .9), ('錢', .9), ('明林清', .8)], block=b)
+        self.assertIsNone(result)
 
     def test_helpers_and_normalization(self):
         from ocr.column_jiazhu import (count_strict_dosage_cues, count_distinct_herbs,

@@ -25,6 +25,27 @@ def dual(im, y, n=2):
 
 
 class ColumnSegmentsTests(unittest.TestCase):
+    def test_detached_edge_ink_does_not_shift_dual_seam(self):
+        im = np.full((220, 100), 245, np.uint8)
+        rect(im, 1, 45, 4, 51)
+        for y in (60, 92, 124):
+            rect(im, 25, y, 43, y + 24)
+            rect(im, 57, y, 75, y + 24)
+        a = segment_column(im, keep_bw=True)
+        self.assertEqual((a.inner_x1, a.inner_x2), (25, 75))
+        self.assertFalse(a.clean_bw[:, :25].any())
+        dual_segment = next(s for s in a.segments if s.seg_type == 'dual_track')
+        self.assertTrue(43 <= dual_segment.split_x <= 57)
+
+    def test_balanced_edge_tracks_are_preserved(self):
+        bw = np.zeros((220, 100), np.uint8)
+        for y in (60, 92, 124):
+            bw[y:y+24, 2:20] = 255
+            bw[y:y+24, 80:98] = 255
+        clean, x1, x2 = strip_column_borders(bw)
+        self.assertEqual((x1, x2), (2, 98))
+        np.testing.assert_array_equal(clean, bw)
+
     def test_sauvola_gradient_and_showthrough(self):
         image = np.tile(np.linspace(200, 245, 100, dtype=np.uint8), (180, 1))
         rect(image, 25, 35, 70, 80, 30)
