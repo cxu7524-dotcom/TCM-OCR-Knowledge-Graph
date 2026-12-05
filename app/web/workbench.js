@@ -73,8 +73,8 @@ function fieldSources(page, table, r, c) {
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const VIEW_IDS = { recognize: "viewRecognize", smartqa: "viewSmartQA", graph: "viewGraph", chat: "viewChat", excerpts: "viewExcerpts" };
-const VIEW_NAMES = { recognize: "古籍识别", smartqa: "智能问答", graph: "知识图谱", chat: "聊天室", excerpts: "古籍摘录" };
+const VIEW_IDS = { recognize: "viewRecognize", smartqa: "viewSmartQA", graph: "viewGraph", chat: "viewChat", excerpts: "viewExcerpts", reading: "viewPlainReading" };
+const VIEW_NAMES = { recognize: "古籍识别", smartqa: "智能问答", graph: "知识图谱", chat: "聊天室", excerpts: "古籍收藏", reading: "古文今译" };
 const viewButtons = document.querySelectorAll(".topbar button[data-view]");
 const EMPTY_PAGE = { id: "", blocks: [], tables: [], entities: [], triples: [], unresolved: [] };
 const S = {
@@ -129,6 +129,7 @@ function switchView(view, updateUrl = true) {
   if (view === "smartqa") renderSmartQA();
   if (view === "chat") refreshChat();
   if (view === "excerpts") renderExcerpts();
+  if (view === "reading") showPlainReading(curPage());
   if (updateUrl) syncAddress();
 }
 
@@ -198,7 +199,7 @@ function choosePage(event) {
   if (!button) return;
   closeLibrary();
   S.returnOrigin = null;
-  switchView("recognize");
+  if (S.view !== "reading") switchView("recognize");
   selectPage(button.dataset.page);
 }
 $("libList").onclick = choosePage;
@@ -275,7 +276,7 @@ async function selectPage(id, { lineIds = [], source = null, excerptRefs = [] } 
       const refs = new Set(excerptRefs);
       const blocks = page.blocks.filter(b => refs.has(b.block_ref) || refs.has(b.line_id));
       highlightLines(blocks.map(b => b.line_id), { forceScan: true });
-      if (blocks.length !== refs.size) toast(blocks.length ? "已定位仍可找到的摘录行" : "已打开古籍页，原摘录的位置已找不到");
+      if (blocks.length !== refs.size) toast(blocks.length ? "已定位仍可找到的收藏行" : "已打开古籍页，收藏的原文位置已找不到");
     } else {
       highlightLines(source ? sourceLines(page, source) : lineIds);
     }
@@ -292,6 +293,7 @@ async function selectPage(id, { lineIds = [], source = null, excerptRefs = [] } 
 
 function renderPage() {
   const p = curPage();
+  if (S.view === "reading") showPlainReading(p);
   $("scanTitle").textContent = S.pageId ? displayName(p.id ? p : { page_id: S.pageId }) : "古籍扫描原图";
   $("pageStatLine").textContent = p.id
     ? p.blocks.length + " 行 · " + p.tables.length + " 张表 · " + p.triples.length + " 条关系" : "";
@@ -422,7 +424,8 @@ function updateExcerptSelection(blocks) {
   range.textContent = !S.rangeMode ? "选多行" : S.lineAnchor ? "请选择末行" : "请选择首行";
   const add = $("btnAddExcerpt");
   add.disabled = !blocks.some(b => b.text.trim());
-  add.textContent = blocks.length > 1 ? "摘录 " + blocks.length + " 行" : "加入摘录";
+  add.textContent = blocks.length > 1 ? "收藏 " + blocks.length + " 行" : "加入收藏";
+  $("btnPlainReading").disabled = add.disabled;
 }
 
 function pickTextLine(line, extend, options) {

@@ -42,7 +42,6 @@ import io
 import json
 import json
 import logging
-import mimetypes
 import shutil
 import sys
 import threading
@@ -70,6 +69,7 @@ from app.config import CONFIG                                            # noqa:
 from app.demo import demo_flags, load_demo_ocr, load_demo_questions        # noqa: E402
 from app.schemas import Answer, Block, Entity, GraphData, OCRResult, Triple, source_hash_of  # noqa: E402
 from app import collation as collate_mod                         # noqa: E402
+from app import plain_reading                                           # noqa: E402
 from app import store                                                     # noqa: E402
 from extract.rules import (candidate_triples,                           # noqa: E402
                            extract_all_audited,
@@ -92,6 +92,7 @@ from ocr import table as table_mod                                         # noq
 from ocr.recognize import get_adapter, rec_model_name, resolve_rec_model   # noqa: E402
 from qa.disclaimer import DISCLAIMER, page_banner                          # noqa: E402
 from qa.disclaimer import out_of_scope_note, wrap                          # noqa: E402
+from qa import llm_client, prompt as qa_prompt                            # noqa: E402
 from qa.generate import answer as qa_answer                                # noqa: E402
 from qa.graph_qa import detect_intent, graph_answer as graph_qa_answer     # noqa: E402
 from qa.index import build_index                                           # noqa: E402
@@ -371,9 +372,11 @@ def _cross_page_hits(page_id: str, question: str) -> int:
 
 
 def _library_blocks() -> List[Block]:
-    """全库问答的字面检索兜底：汇总所有已入库页的 blocks，保留 page_id 供出处回跳。"""
+    """全库问答的字面检索与向量索引使用相同的非示例页范围。"""
     blocks: List[Block] = []
     for item in store.list_pages():
+        if isinstance(item, dict) and item.get("is_demo"):
+            continue
         pid = item.get("page_id") if isinstance(item, dict) else getattr(item, "page_id", "")
         if not pid:
             continue
@@ -385,10 +388,12 @@ def _library_blocks() -> List[Block]:
 
 
 def _library_objects():
-    """全库问答的图谱兜底：汇总所有页的实体 / 三元组，不跨页改写关系。"""
+    """全库问答的图谱兜底：汇总非示例页的实体与三元组。"""
     entities: List[Entity] = []
     triples: List[Triple] = []
     for item in store.list_pages():
+        if isinstance(item, dict) and item.get("is_demo"):
+            continue
         pid = item.get("page_id") if isinstance(item, dict) else getattr(item, "page_id", "")
         if not pid:
             continue
@@ -1011,6 +1016,54 @@ def get_ocr(page_id: str):
     }
 
 
+@app.post("/api/pages/{page_id}/plain-reading")
+def read_plain_chinese(page_id: str, line_ids: List[str] = Body(...),
+                       content_version: int = Body(...)):
+    """Translate consecutive lines from the current published page version."""
+    if not 1 <= len(line_ids) <= plain_reading.MAX_LINES or len(set(line_ids)) != len(line_ids):
+        raise HTTPException(400, f"请选择 1 至 {plain_reading.MAX_LINES} 个连续文字块。")
+    version = store.content_version(page_id)
+    snap = store.get_page(page_id)
+    if snap is None:
+        raise HTTPException(404, "古籍页已不在库中。")
+    if version != content_version:
+        raise HTTPException(409, "原文版本已更新，请刷新页面后重新选择。")
+    blocks = _ocr_payload_blocks(page_id, snap)
+    selected_ids = set(line_ids)
+    positions = [index for index, block in enumerate(blocks) if block.get("line_id") in selected_ids]
+    if len(positions) != len(line_ids) or positions[-1] - positions[0] + 1 != len(positions):
+        raise HTTPException(400, "请选择本页连续的文字块。")
+    selected = [blocks[index] for index in positions]
+    reviews = store.get_collation_reviews(page_id).get("block", {})
+    legacy = ((store.get_collation_draft(page_id) or {}).get("payload") or {}).get("marks") or {}
+    lines = []
+    for block in selected:
+        line_id = block["line_id"]
+        key = block.get("block_ref") or line_id
+        review = reviews.get(key) or {}
+        status = review.get("status") or (legacy.get(key) or {}).get("status")
+        confidence = float(block.get("conf") or 0)
+        lines.append({"line_id": line_id, "text": block.get("text") or "",
+                      "pending": status == "pending",
+                      "low_confidence": status != "confirmed" and 0 < confidence < 0.85,
+                      "skip_translation": status != "confirmed" and 0 < confidence < 0.5})
+    if not any(line["text"].strip() for line in lines):
+        raise HTTPException(400, "选段没有可以译读的文字。")
+    if sum(len(line["text"]) for line in lines) > plain_reading.MAX_CHARS:
+        raise HTTPException(400, f"选段超过 {plain_reading.MAX_CHARS} 字，请缩短选段。")
+    can_translate = any(line["text"].strip() and not line["skip_translation"] for line in lines)
+    if can_translate and (not CONFIG.llm.enabled or not CONFIG.llm.is_local()):
+        raise HTTPException(503, "古文今译需要启用本机大模型。")
+    if store.content_version(page_id) != version:
+        raise HTTPException(409, "原文版本已更新，请刷新页面后重新选择。")
+    result = plain_reading.translate_passage(lines)
+    if store.content_version(page_id) != version:
+        raise HTTPException(409, "原文版本已更新，请刷新页面后重新选择。")
+    if result is None:
+        raise HTTPException(503, "本机模型未返回可用译文，可以重试或缩短选段。")
+    return {**result, "lines": lines, "content_version": version, "disclaimer": DISCLAIMER}
+
+
 @app.get("/api/pages/{page_id}/unresolved")
 def get_page_unresolved(page_id: str):
     """单页「未确认归属」审计记录：这些行没有产出关系，原因与坐标在此可查。"""
@@ -1082,7 +1135,7 @@ def _page_image_payload(page: Dict[str, Any]) -> Dict[str, Any]:
 def export_excerpt_image(page_id: str, refs: List[str] = Body(..., embed=True)):
     """Export the scan rectangle enclosing the referenced OCR blocks."""
     if not refs or len(refs) > 2000 or any(not ref or len(ref) > 500 for ref in refs):
-        raise HTTPException(400, "请选择可以定位的摘录文字。")
+        raise HTTPException(400, "请选择可以定位的收藏文字。")
     snap = store.get_page(page_id)
     if snap is None:
         raise HTTPException(404, "古籍页已不在库中。")
@@ -1094,7 +1147,7 @@ def export_excerpt_image(page_id: str, refs: List[str] = Body(..., embed=True)):
     by_ref = {key: block for block in blocks for key in (block.line_id, block.block_ref) if key}
     selected = [by_ref.get(ref) for ref in dict.fromkeys(refs)]
     if any(block is None for block in selected):
-        raise HTTPException(409, "部分摘录文字的位置已找不到，请先核对出处。")
+        raise HTTPException(409, "部分收藏文字的位置已找不到，请先核对出处。")
     from PIL import Image
 
     try:
@@ -1103,7 +1156,7 @@ def export_excerpt_image(page_id: str, refs: List[str] = Body(..., embed=True)):
             height = int(page.get("height") or source.height)
             boxes = [_reference_bbox(block, width, height) for block in selected]
             if any(not box for box in boxes):
-                raise HTTPException(409, "部分摘录文字缺少有效的原图位置。")
+                raise HTTPException(409, "部分收藏文字缺少有效的原图位置。")
             x_scale, y_scale = source.width / width, source.height / height
             left = max(0, math.floor(min(box[0] for box in boxes) * x_scale) - 12)
             top = max(0, math.floor(min(box[1] for box in boxes) * y_scale) - 12)
@@ -1736,15 +1789,10 @@ def get_graph(page_id: Optional[str] = None):
 
 @app.post("/api/qa")
 def ask(payload: Dict[str, Any] = Body(default={})):
-    """可溯源问答（阶段十一：语义 RAG 为主链路）。
+    """在指定范围内优先检索语义索引，再以图谱或关键词证据补检；直接对话跳过检索。
 
-    链路优先级：
-      0. 越界题（个人诊疗 / 剂量 / 疗效）→ 直接拒答，不检索不生成；
-      1. **RAG 主链路**：语义向量检索知识库 → 阈值过滤 → 专业提示词 → 本机大模型生成
-         → 解析 [编号] 回映射到 书/页/行/bbox，输出可点击的出处；
-         检索不到时按配置给「通用中医常识」回答并显式声明无原文依据；
-      2. 图谱关系题的结构化结果（qa.graph_qa）作为 objects 附带透出，不覆盖 RAG 答案；
-      3. RAG 不可用（未启用 / 索引缺失）时，回退到原有字面检索链路，口径不变。
+    标准与专家模式把检索到的原文交给本机模型解释。全库无原文时，
+    允许按配置补充通识。单页查询、指定出处查询和诊疗类请求遵守各自的回答边界。
     """
     payload = payload or {}
     question = str(payload.get("question") or payload.get("q") or "").strip()
@@ -1754,9 +1802,15 @@ def ask(payload: Dict[str, Any] = Body(default={})):
     t_start = time.time()
     requested_scope = str(payload.get("scope") or "").strip().lower()
     library_scope = requested_scope == "library"
+    direct_chat = requested_scope == "chat"
+    history = payload.get("history")
+    if not isinstance(history, list):
+        history = None
     # 全库请求不允许再套用服务端「上一次上传的页」：否则界面写全库，兜底仍只查当前页。
-    page_id = None if library_scope else (payload.get("page_id") or _STATE["page_id"])
-    if library_scope:
+    page_id = None if library_scope or direct_chat else (payload.get("page_id") or _STATE["page_id"])
+    if direct_chat:
+        flags = {"is_demo": False, "badge": "直接与 AI 对话"}
+    elif library_scope:
         flags = {"is_demo": False, "badge": "全库检索"}
     elif page_id and page_id != _STATE["page_id"]:
         snap = store.get_page(page_id) or {}
@@ -1780,45 +1834,54 @@ def ask(payload: Dict[str, Any] = Body(default={})):
             trace=["命中越界规则（个人诊疗 / 疗效 / 用药剂量）→ 拒答，未进入检索与生成"],
             backend="boundary", is_demo=flags["is_demo"],
         )
+    elif re.fullmatch(r"(?:你是谁|你是什么(?:助手|模型|AI)|你是做什么的|你能做什么|你有什么功能)(?:[？?。！! ]*)", question, re.I):
+        ans = Answer(
+            text="我是古籍问答助手。我可以检索已入库的古籍，解释原文里的术语和方药记载，并提供可点开的书页和行号。",
+            evidences=[], refused=False, refuse_reason="", disclaimer=DISCLAIMER,
+            trace=["助手身份说明"], backend="about", is_demo=flags["is_demo"],
+        )
+    elif direct_chat:
+        if not llm_client.llm_available():
+            raise HTTPException(503, "请先启用本机大模型，再使用直接对话。")
+        reply = llm_client.chat_messages(qa_prompt.build_direct_messages(question, history),
+                                         temperature=0.3, max_tokens=900)
+        if not reply:
+            raise HTTPException(503, "本机模型暂未返回回复，请稍后重试。")
+        ans = Answer(
+            text=wrap(reply, "direct_chat"), evidences=[], refused=False, refuse_reason="",
+            disclaimer=DISCLAIMER, trace=["直接调用本机模型，未检索古籍库"],
+            backend="direct-chat", is_demo=False, sources=[],
+            retrieval={"mode": "direct-chat", "scope": "chat", "has_evidence": False},
+        )
     else:
         if library_scope:
             blocks = _library_blocks()
-            entities, triples = _library_objects()
         else:
             blocks = _blocks_for(page_id)
-            entities, triples = _objects_for(page_id, blocks, is_demo=flags["is_demo"])
-        graph_ans = graph_qa_answer(
-            question, blocks, triples, entities=entities, page_id=page_id or "",
-            is_demo=flags["is_demo"],
-            page_exists=bool(page_id) and store.get_page(page_id) is not None,
-            other_page_hits=_cross_page_hits(page_id, question) if page_id else 0,
-        )
+        graph_ans = None
+        if detect_intent(question)[0]:
+            entities, triples = (_library_objects() if library_scope
+                                 else _objects_for(page_id, blocks, is_demo=flags["is_demo"]))
+            graph_ans = graph_qa_answer(
+                question, blocks, triples, entities=entities, page_id=page_id or "",
+                is_demo=flags["is_demo"],
+                page_exists=bool(page_id) and store.get_page(page_id) is not None,
+                other_page_hits=_cross_page_hits(page_id, question) if page_id else 0,
+            )
         ans = graph_ans
 
-        # 只有在"没有指定当前页"或"当前页确实有文本"时才走全库 RAG；
-        # 请求一个不存在 / 空白的页时不做全库作答，避免答非所问。
         if CONFIG.rag.enabled and (not page_id or bool(blocks)):
-            # 演示台选定了页 → 页内检索（出处只来自该页）；首页聊天 → 全库检索
-            scope = requested_scope or ("page" if page_id else "library")
-            history = payload.get("history")
-            if not isinstance(history, list):
-                history = None
-            rag_ans = rag_answer(question, history=history, page_id=page_id,
-                                 scope=scope, is_demo=flags["is_demo"], mode=mode)
-            has_ev = bool(rag_ans.sources or rag_ans.evidences)
-            # 页内模式：检索到该页原文才采纳（保住"页内无依据 → 正确拒答"的评测语义）；
-            # 全库模式：无依据也可用常识作答（rag-open，显式声明）
-            if not rag_ans.refused and (has_ev or scope == "library"):
-                # RAG 答案更完整：优先采用；图谱关系只作为结构化对象附带
-                if graph_ans is not None and graph_ans.objects:
-                    rag_ans.objects = list(graph_ans.objects)
-                    rag_ans.trace = list(rag_ans.trace) + ["已附带图谱关系结构化结果"]
-                ans = rag_ans
-            # RAG 拒答时不覆盖已有答案，留给下面的字面检索兜底
+            scope = "library" if library_scope or not page_id else "page"
+            ans = rag_answer(question, history=history, page_id=page_id, scope=scope,
+                             is_demo=flags["is_demo"], mode=mode, blocks=blocks,
+                             graph_evidences=graph_ans.evidences if graph_ans and not graph_ans.refused else None)
+            if not ans.refused and ans.evidences and graph_ans and graph_ans.objects:
+                ans.objects = list(graph_ans.objects)
+                ans.trace.append("已附带图谱关系结构化结果")
 
         if ans is None:
             index = _STATE["vector_index"] if page_id and page_id == _STATE["page_id"] else None
-            ans = qa_answer(question, blocks, vector_index=index, is_demo=flags["is_demo"])
+            ans = qa_answer(question, blocks, vector_index=index, is_demo=flags["is_demo"], use_llm=mode != "fast")
     try:
         store.log_qa(question, ans)
     except Exception:
@@ -1827,12 +1890,12 @@ def ask(payload: Dict[str, Any] = Body(default={})):
     # 前端据此提示「该页文本已人工校勘，出处为第 N 版」，历史问答记录保持原样。
     version = store.content_version(page_id) if page_id else 0
     return {**ans.to_dict(), **page_banner(), "page_id": page_id,
-            "scope": "library" if library_scope else "page",
+            "scope": "chat" if direct_chat else ("library" if library_scope else "page"),
             "page_content_version": version,
             "page_content_note": ("该页文本已经人工校勘（第 %d 版），出处为校勘后文本；"
                                   "更早的问答记录仍指向当时的文本版本" % version) if version > 1 else "",
             "badge": flags["badge"], "is_demo": flags["is_demo"],
-            "qa_mode": mode, "elapsed": round(time.time() - t_start, 2)}
+            "qa_mode": "chat" if direct_chat else mode, "elapsed": round(time.time() - t_start, 2)}
 
 
 # ------------------------------------------------------------------
@@ -2187,7 +2250,7 @@ async def api_chat_upload(room: str = Form(""), id: str = Form(""),
     """上传一个文件到房间（≤5 MB，单间 12 个）。"""
     from app import chat_room
     try:
-        data = await file.read()
+        data = await file.read(chat_room.MAX_FILE_BYTES + 1)
         row = chat_room.save_file(room, id, file.filename or "", data)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -2209,17 +2272,19 @@ def api_chat_download(fid: str, room: str = "", inline: int = 0):
         raise HTTPException(status_code=404, detail=str(e))
     path = str(info["path"])
     name = str(info["name"])
-    if not inline:
-        return FileResponse(path, filename=name, media_type="application/octet-stream")
-    mt = mimetypes.guess_type(name)[0] or "application/octet-stream"
-    viewable = (mt.startswith("image/") or mt == "application/pdf" or
-                mt.startswith("text/") or mt in ("application/json", "application/xml"))
-    if not viewable:
-        return FileResponse(path, filename=name, media_type="application/octet-stream")
-    if mt.startswith("text/") or mt in ("application/json", "application/xml"):
-        mt = mt + "; charset=utf-8"
-    return FileResponse(path, media_type=mt, headers={
-        "Content-Disposition": "inline; filename*=utf-8''%s" % quote(name)})
+    suffix = Path(name).suffix.lower()
+    preview_types = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                     ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+                     ".pdf": "application/pdf"}
+    if suffix in {".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".log"}:
+        media_type = "text/plain; charset=utf-8"
+    else:
+        media_type = preview_types.get(suffix)
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if inline and media_type:
+        return FileResponse(path, filename=name, media_type=media_type,
+                            content_disposition_type="inline", headers=headers)
+    return FileResponse(path, filename=name, media_type="application/octet-stream", headers=headers)
 
 
 @app.post("/api/chat/role")

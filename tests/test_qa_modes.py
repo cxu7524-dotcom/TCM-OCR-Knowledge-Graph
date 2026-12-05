@@ -10,8 +10,11 @@
 import unittest
 from unittest.mock import patch
 
+from app.schemas import Block
 from qa import prompt as prompt_mod
 from qa import rag
+from qa import index
+from qa.kb import Passage
 
 
 class FakePassage:
@@ -91,6 +94,27 @@ class ModeTest(unittest.TestCase):
         self.assertFalse(chat.called)
         self.assertTrue(ans.refused)
         self.assertIn("快速模式", ans.refuse_reason)
+
+    def test_keyword_evidence_goes_to_grounded_generation_before_open_answer(self):
+        block = Block(page_id="p1", line_id="L1", bbox=[0, 0, 20, 20],
+                      text="甘草味甘性平", source_hash="hash")
+        empty = dict(META, hits=0, has_evidence=False)
+        with patch.object(rag, "retrieve", return_value=([], empty)), \
+                patch.object(rag.llm_client, "chat_messages", return_value="古籍记载甘草味甘，性平 [1]。") as chat:
+            ans = rag.rag_answer("甘草的性味是什么？", blocks=[block])
+        self.assertEqual(ans.backend, "rag")
+        self.assertEqual(ans.retrieval["retrieval_method"], "keyword")
+        self.assertEqual(ans.sources[0]["line_id"], "L1")
+        self.assertIn(block.text, chat.call_args.args[0][-1]["content"])
+
+    def test_page_scope_without_evidence_does_not_generate_an_open_answer(self):
+        empty = dict(META, hits=0, has_evidence=False)
+        with patch.object(rag, "retrieve", return_value=([], empty)), \
+                patch.object(rag.llm_client, "chat_messages") as chat:
+            ans = rag.rag_answer("甘草的性味是什么？", page_id="p1", scope="page")
+        self.assertTrue(ans.refused)
+        self.assertIn("当前页", ans.refuse_reason)
+        chat.assert_not_called()
 
     def test_out_of_scope_still_refused_in_every_mode(self):
         for mode in ("fast", "standard", "expert"):
@@ -204,6 +228,19 @@ class SelfCheckTest(unittest.TestCase):
         self.assertEqual(sc["marked"], 0)
         self.assertNotIn("〔未核〕", ans.text)
         self.assertIn("未能定位", sc["note"])
+
+
+class PageIndexTest(unittest.TestCase):
+    def test_only_rank_passages_from_selected_page(self):
+        first = Passage("p1#0", "p1", "甲", "甘草", "甘草")
+        target = Passage("p2#0", "p2", "乙", "桂枝", "桂枝")
+        idx = index.SemanticIndex(dim=2, pids=[first.pid, target.pid], matrix=[[1.0, 0.0], [0.6, 0.8]])
+        with patch.object(index, "_HAS_NUMPY", False), \
+                patch.object(idx, "available", return_value=True), \
+                patch.object(index.kb, "build_passages", return_value=[first, target]), \
+                patch.object(index.embed_mod, "embed_one", return_value=[1.0, 0.0]):
+            self.assertEqual(idx.search("甘草", top_k=1)[0][0], first)
+            self.assertEqual(idx.search("甘草", top_k=1, page_id="p2")[0][0], target)
 
 
 if __name__ == "__main__":

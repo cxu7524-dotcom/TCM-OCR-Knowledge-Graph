@@ -79,7 +79,13 @@
     }
     var box = el("umList");
     if (box) {
-      box.innerHTML = readList().map(function (o) {
+      var currentDelete = el("umDeleteCurrent"), records = readList();
+      if (currentDelete) {
+        currentDelete.dataset.deleteGuest = id;
+        currentDelete.setAttribute("aria-label", "删除当前游客的本机记录 " + id);
+        records = records.filter(function (record) { return String(record.id) !== id; });
+      }
+      box.innerHTML = records.map(function (o) {
         var oid = String(o.id), on = oid === id;
         return '<div class="um-row"><button class="um-item' + (on ? " on" : "") + '" type="button" data-id="' + oid + '"' +
           (on ? ' aria-current="true"' : "") + '>' +
@@ -89,7 +95,7 @@
           (box.hasAttribute("data-delete-guests") ?
             '<button class="um-delete" type="button" data-delete-guest="' + oid +
             '" aria-label="删除本机游客记录 ' + oid + '">删除</button>' : "") + '</div>';
-      }).join("");
+      }).join("") || (currentDelete ? '<p class="um-empty">暂无其他游客身份</p>' : "");
     }
   }
   function setOpen(v) {

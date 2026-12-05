@@ -76,7 +76,7 @@ def generate_answer(query: str, evidences: List[Evidence], blocks: List[Block],
                     is_demo: bool = True,
                     answer_text: str = "",
                     objects: Optional[List[dict]] = None,
-                    refuse_note: str = "") -> Answer:
+                    refuse_note: str = "", use_llm: bool = True) -> Answer:
     """生成入口（桩）。
 
     输入：问题、检索证据、原文块列表
@@ -111,7 +111,7 @@ def generate_answer(query: str, evidences: List[Evidence], blocks: List[Block],
         # 尝试用本机 LLM 生成自然语言回答（仅在有证据、未拒答时）。
         # 模型不可用或输出不合规时，一律回退到抽取式原文摘录，不伪造输出。
         llm_text = None
-        if CONFIG.llm.enabled and verified and not answer_text:
+        if use_llm and CONFIG.llm.enabled and verified and not answer_text:
             if llm_client.llm_available():
                 try:
                     llm_text = llm_client.chat(query, verified)
@@ -157,7 +157,7 @@ def generate_answer(query: str, evidences: List[Evidence], blocks: List[Block],
 
 def answer(query: str, blocks: List[Block],
            vector_index: Optional[VectorIndex] = None,
-           is_demo: bool = True) -> Answer:
+           is_demo: bool = True, use_llm: bool = True) -> Answer:
     """端到端问答便捷入口：混合检索 → 证据校验 → 生成 / 拒答。
 
     main.py 的 POST /api/qa 只需调用本函数。
@@ -169,7 +169,7 @@ def answer(query: str, blocks: List[Block],
             ev = hybrid_retrieve(query, blocks, vector_index=vector_index, is_demo=is_demo)
             trace = [f"检索词通道：混合检索（向量={'启用' if vector_index.available() else '关闭'}）",
                      f"命中证据：{len(ev)} 条"]
-        return generate_answer(query, ev, blocks, trace_extra=trace, is_demo=is_demo)
+        return generate_answer(query, ev, blocks, trace_extra=trace, is_demo=is_demo, use_llm=use_llm)
     except Exception as exc:
         return Answer(
             text=_refusal_text("原文未检索到依据"), evidences=[], refused=True,

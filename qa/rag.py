@@ -28,14 +28,16 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 from app.config import CONFIG
-from app.schemas import Answer, Evidence, norm_for_match
+from app.schemas import Answer, Block, Evidence, norm_for_match
 
 from . import kb
 from . import llm_client
 from . import prompt as prompt_mod
 from .disclaimer import DISCLAIMER, out_of_scope_note, wrap
 from .index import get_index
+from .kb import Passage, book_of
 from .refuse import is_out_of_scope
+from .retrieve import hybrid_retrieve
 
 logger = logging.getLogger("tcm.rag")
 
@@ -122,6 +124,17 @@ def _expand_query(query: str) -> Tuple[str, List[str]]:
     return f"{q} {' '.join(uniq)}", uniq
 
 
+def _search_question(query: str, history: Optional[List[dict]]) -> str:
+    if not re.match(r"^(?:那(?:么|它|这|该)?|它|其|该方|该药|这(?:味|个|一|方))", query):
+        return query
+    for turn in reversed(history or []):
+        if isinstance(turn, dict) and turn.get("role") == "user":
+            previous = str(turn.get("content") or "").strip()
+            if previous:
+                return f"{previous[:180]} {query}"
+    return query
+
+
 # ------------------------------------------------------------------
 # 检索
 # ------------------------------------------------------------------
@@ -147,7 +160,7 @@ def retrieve(query: str, top_k: Optional[int] = None,
     st = idx.status()
     meta["index"] = {"vectors": st.get("vectors", 0), "stale": st.get("stale", True),
                      "dim": st.get("dim", 0), "health": st.get("health", "")}
-    if not CONFIG.rag.enabled or not idx.available():
+    if not CONFIG.rag.enabled or not idx.available() or st.get("stale"):
         meta["note"] = "语义索引不可用，本次未做向量检索"
         return [], meta
 
@@ -155,13 +168,11 @@ def retrieve(query: str, top_k: Optional[int] = None,
         search_q, extras = _expand_query(query)
         if extras:
             meta["expanded_terms"] = extras
-        raw = idx.search(search_q, top_k=max(k * 3, 12))
+        raw = idx.search(search_q, top_k=max(k * 3, 12),
+                         page_id=page_id if scope == "page" else None)
     except Exception as exc:
         meta["note"] = f"检索异常：{type(exc).__name__}"
         return [], meta
-
-    if scope == "page" and page_id:
-        raw = [(ps, s) for ps, s in raw if getattr(ps, "page_id", "") == page_id]
 
     if not raw:
         meta["note"] = "知识库中未检索到任何段落"
@@ -199,6 +210,34 @@ def retrieve(query: str, top_k: Optional[int] = None,
             meta["note"] = (f"最高相似度 {top:.2f} 低于阈值 {floor:.2f}，"
                             "判定为知识库无相关原文")
     return kept, meta
+
+
+def _fallback_passages(query: str, blocks: List[Block], graph_evidences: List[Evidence],
+                       top_k: int, is_demo: bool) -> Tuple[List[Tuple[Passage, float]], str]:
+    """Keep keyword and graph matches in the same grounded generation pipeline."""
+    if not blocks:
+        return [], "keyword"
+    by_location = {(b.page_id, b.line_id, b.source_hash): b for b in blocks}
+    for method, candidates in (
+        ("graph", lambda: graph_evidences),
+        ("keyword", lambda: hybrid_retrieve(query, blocks, top_k=top_k, is_demo=is_demo)),
+    ):
+        hits = []
+        seen = set()
+        for evidence in candidates():
+            loc = (evidence.page_id, evidence.line_id, evidence.source_hash)
+            block = by_location.get(loc)
+            if loc in seen or block is None or not evidence.quote or evidence.quote not in block.text:
+                continue
+            seen.add(loc)
+            hits.append((Passage(block.block_ref or block.line_id, block.page_id,
+                                 book_of(block.page_id), evidence.quote, block.text_norm,
+                                 [block]), evidence.score))
+            if len(hits) >= top_k:
+                break
+        if hits:
+            return hits, method
+    return [], "keyword"
 
 
 # ------------------------------------------------------------------
@@ -445,20 +484,18 @@ def mode_label(mode: str) -> str:
 def _fast_extract(hits: List[Tuple[object, float]]) -> str:
     """快速模式：只摘原文，不解释、不编造。"""
     lines = ["以下是古籍中与该问题相关的原文（快速模式：只摘录，不做解释）："]
-    for i, (ps, score) in enumerate(hits[:CONFIG.rag.max_citations], start=1):
+    for i, (ps, _) in enumerate(hits[:CONFIG.rag.max_citations], start=1):
         label = ps.cite_label() if hasattr(ps, "cite_label") else getattr(ps, "page_id", "")
-        lines.append(f"[{i}] 《{getattr(ps, 'book', '')}》{label}：{_flat(getattr(ps, 'text', ''))}"
-                     f"（相似度 {float(score):.2f}）")
+        lines.append(f"[{i}] {label}：{_flat(getattr(ps, 'text', ''))}")
     return "\n".join(lines)
 
 
 def _extractive_fallback(hits: List[Tuple[object, float]]) -> str:
     """模型不可用时的降级答案：只列原文，不编造。"""
     lines = ["以下是古籍中与该问题相关的原文："]
-    for i, (ps, score) in enumerate(hits[:CONFIG.rag.max_citations], start=1):
+    for i, (ps, _) in enumerate(hits[:CONFIG.rag.max_citations], start=1):
         label = ps.cite_label() if hasattr(ps, "cite_label") else getattr(ps, "page_id", "")
-        lines.append(f"[{i}] 《{getattr(ps, 'book', '')}》{label}：{_flat(getattr(ps, 'text', ''))}"
-                     f"（相似度 {float(score):.2f}）")
+        lines.append(f"[{i}] {label}：{_flat(getattr(ps, 'text', ''))}")
     lines.append("（本机生成模型当前不可用，以上仅为原文摘录，未做解释。）")
     return "\n".join(lines)
 
@@ -477,7 +514,9 @@ def _norm_refusal(query: str, is_demo: bool, reason: str, trace: List[str]) -> A
 
 def rag_answer(query: str, *, history: Optional[List[dict]] = None,
                page_id: Optional[str] = None, scope: str = "library",
-               is_demo: Optional[bool] = None, mode: str = "standard") -> Answer:
+               is_demo: Optional[bool] = None, mode: str = "standard",
+               blocks: Optional[List[Block]] = None,
+               graph_evidences: Optional[List[Evidence]] = None) -> Answer:
     """RAG 问答主入口。mode 取 fast / standard / expert，任何异常都返回合规的降级 Answer，不抛。"""
     q = (query or "").strip()
     trace: List[str] = []
@@ -496,7 +535,8 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
 
     try:
         # ② 语义检索
-        hits, meta = retrieve(q, top_k=cfg["top_k"], relative_keep=cfg.get("relative_keep"),
+        search_question = _search_question(q, history)
+        hits, meta = retrieve(search_question, top_k=cfg["top_k"], relative_keep=cfg.get("relative_keep"),
                               page_id=page_id, scope=scope)
         trace.append(
             f"语义检索：知识库 {meta.get('index', {}).get('vectors', 0)} 段向量，"
@@ -507,17 +547,27 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
         if meta.get("note"):
             trace.append(str(meta["note"]))
 
-        passages = [ps for ps, _ in hits]
-        has_ev = bool(hits) and bool(meta.get("has_evidence"))
+        method = "vector"
+        if not hits and blocks:
+            hits, method = _fallback_passages(search_question, blocks, graph_evidences or [],
+                                              cfg["top_k"] or CONFIG.rag.top_k, is_demo)
+            label = "图谱" if method == "graph" else "关键词"
+            trace.append(f"{label}补检：命中 {len(hits)} 条可回到原文的证据")
+        meta.update({"retrieval_method": method if hits else "none",
+                     "has_evidence": bool(hits), "hits": len(hits)})
 
         # ③ 无证据：按配置给「常识作答」或拒答
-        if not has_ev:
+        if not hits:
             if not cfg["llm"]:                    # 快速模式不调模型，也不做常识补充
                 return _norm_refusal(q, is_demo, "快速模式只做原文检索，本次未检索到依据",
                                      trace + ["未调用模型，因此不作常识补充"])
+            if scope == "page":
+                return _norm_refusal(q, is_demo, "当前页未检索到足够的原文依据。可以换用原文里的关键词，或到智能问答选择全库检索。", trace)
             if not CONFIG.rag.answer_without_evidence:
                 return _norm_refusal(q, is_demo, "原文未检索到依据", trace +
                                      ["未开启常识作答，按约定拒答"])
+            if re.search(r"《.+?》|原文|哪(?:一)?[页卷]|出处|第\s*\d+\s*[页卷]", q):
+                return _norm_refusal(q, is_demo, "古籍库未检索到能核对这项记载的原文。可以补充书名、方名或一小段原句。", trace)
             text = llm_client.chat_messages(
                 prompt_mod.build_open_messages(q, history),
                 temperature=0.3, max_tokens=700)
@@ -525,6 +575,10 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
                 return _norm_refusal(q, is_demo,
                                      "本机大模型不可用，且古籍库未检索到依据", trace +
                                      ["无证据 + 模型不可用 → 拒答"])
+            text = _CITE_RE.sub("", text).strip()
+            lead = "本古籍库未检索到直接依据。"
+            if not text.startswith(lead):
+                text = lead + "\n\n" + text
             trace.append("无原文依据：已按「通用中医常识」模式作答并显式声明")
             return Answer(
                 text=wrap(text, "generated_open"), evidences=[], refused=False, refuse_reason="",
@@ -572,6 +626,8 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
             sources.append(_passage_payload(ps, score, i, cited and i in cited))
             ev = _evidence_of(ps, score, is_demo)
             if ev is not None and _verify(ev, [ps]):
+                if method != "vector":
+                    ev.channel = "graph" if method == "graph" else "sparse"
                 evidences.append(ev)
 
         trace.append(f"出处回映射：{len(sources)} 条（其中 {len(cited)} 条被答案显式引用）")

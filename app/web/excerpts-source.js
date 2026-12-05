@@ -147,7 +147,7 @@ async function refreshExcerptSources(topic, manual = false) {
   checkButton.disabled = !groups.length;
   if (manual && stillCurrent()) {
     toast(failed ? "有 " + failed + " 页原文暂时无法检查" :
-      excerptSourceReviews.size ? "已检查，请查看摘录卡片上的提示" : "已检查，未发现摘录原文有变化");
+      excerptSourceReviews.size ? "已检查，请查看收藏卡片上的提示" : "已检查，收藏的原文没有变化");
   }
 }
 
@@ -240,7 +240,7 @@ async function saveExcerptReview(update) {
     editExcerpts(topics => {
       const saved = topics.find(topic => topic.id === topicId)?.items.find(row => row.id === item.id);
       if (!saved || saved.text !== item.text || saved.keptSourceText !== item.keptSourceText) {
-        throw new Error("摘录已有变化，请重新打开对照。");
+        throw new Error("收藏已有变化，请重新打开对照。");
       }
       if (update) {
         const { text, captureMode, sourceVersion, sourceText } = confirmed;
@@ -249,7 +249,7 @@ async function saveExcerptReview(update) {
       } else {
         saved.keptSourceText = confirmed.text;
       }
-    }, { dialog: "excerptReview", message: update ? "摘录已更新" : "已保留收藏时的引文" });
+    }, { dialog: "excerptReview", message: update ? "收藏已更新" : "已保留收藏时的引文" });
   } catch (err) {
     error.textContent = err.message;
   } finally {
@@ -261,7 +261,7 @@ async function handleExcerptSourceAction(action, button, id) {
   button.disabled = true;
   try {
     const item = getExcerptTopic(readExcerptTopics()).items.find(row => row.id === id);
-    if (!item) throw new Error("这段摘录已移出专题");
+    if (!item) throw new Error("这条收藏已移出专题");
     if (action === "review") {
       const review = excerptSourceReviews.get(id);
       if (review) showExcerptReview(item, review);

@@ -7,7 +7,13 @@ let excerptEditAction;
 
 function readExcerptTopics() {
   const stored = localStorage.getItem(excerptStorageKey);
-  return stored ? JSON.parse(stored) : [{ id: "default", name: "默认摘录", items: [] }];
+  return stored ? normalizeDefaultCollectionName(JSON.parse(stored)) :
+    [{ id: "default", name: "默认收藏", items: [] }];
+}
+
+function normalizeDefaultCollectionName(topics) {
+  return topics.map(topic => topic.id === "default" && topic.name === "默认摘录"
+    ? { ...topic, name: "默认收藏" } : topic);
 }
 
 function saveExcerptTopics(topics) {
@@ -15,9 +21,10 @@ function saveExcerptTopics(topics) {
 }
 
 function excerptSourceLabel(item) {
-  return [item.label, (item.lines || [item.line]).filter(Boolean).join("、")].filter(Boolean).join(" · ");
+  return [item.label, excerptSourceLines(item)].filter(Boolean).join(" · ");
 }
 
+const excerptSourceLines = item => (item.lines || [item.line]).filter(Boolean).join("、");
 const excerptRefs = item => item.refs || (item.ref ? [item.ref] : []);
 
 function excerptSourceUrl(item) {
@@ -45,7 +52,7 @@ function openExcerptCapture(source) {
     select.onchange();
     openExcerptDialog("excerptCapture");
   } catch {
-    toast("无法读取当前浏览器的摘录");
+    toast("无法读取当前浏览器的收藏");
   }
 }
 
@@ -111,7 +118,7 @@ function editExcerpts(action, { dialog, message } = {}) {
     if (S.view === "excerpts") renderExcerpts();
     if (message) toast(typeof message === "function" ? message() : message);
   } catch (error) {
-    const message = error.name === "QuotaExceededError" ? "浏览器存储已满，摘录未保存" : error.message;
+    const message = error.name === "QuotaExceededError" ? "浏览器存储已满，收藏未保存" : error.message;
     if (dialog) $(dialog).querySelector(".excerpt-error").textContent = message;
     else toast(message);
   }
@@ -122,7 +129,7 @@ $("excerptCaptureForm").onsubmit = event => {
   editExcerpts(topics => {
     const id = $("excerptDestination").value;
     const topic = id ? topics.find(t => t.id === id) : makeExcerptTopic(topics, $("excerptCaptureName").value.trim());
-    if (!topic) throw new Error("该专题已删除，请重新打开摘录窗口");
+    if (!topic) throw new Error("该专题已删除，请重新打开收藏窗口");
     const source = excerptCaptureSource;
     if (topic.items.some(item => item.page === source.page &&
       (item.text === source.text || item.text.replace(/\s/g, "") === source.text.replace(/\s/g, "")) &&
@@ -132,7 +139,7 @@ $("excerptCaptureForm").onsubmit = event => {
     }
     topic.items.push({ ...source, id: crypto.randomUUID(), note: $("excerptCaptureNote").value.trim() });
     return topic.id;
-  }, { dialog: "excerptCapture", message: "已加入古籍摘录" });
+  }, { dialog: "excerptCapture", message: "已加入古籍收藏" });
 };
 
 function renderExcerpts() {
@@ -148,38 +155,50 @@ function renderExcerpts() {
   history.replaceState(null, "", url);
   $("excerptTopicList").innerHTML = topics.map(t => `
     <button type="button" class="excerpt-topic" data-topic="${esc(t.id)}" aria-pressed="${t === topic}">
-      <span>${esc(t.name)}</span><span class="badge">${t.items.length}</span>
+      <span>${esc(t.name)}</span><span class="excerpt-topic-count">${t.items.length}</span>
     </button>`).join("");
   $("excerptNewTopic").disabled = loadError;
-  $("excerptTopicTitle").textContent = topic?.name ?? "我的摘录";
+  $("excerptTopicTitle").textContent = topic?.name ?? "我的收藏";
   const items = topic?.items ?? [];
   $("excerptCount").textContent = topic ? items.length + " 段原文" : "";
   $("excerptRenameTopic").disabled = !topic;
   $("excerptDeleteTopic").disabled = !topic;
   $("excerptExport").disabled = !items.length;
   $("excerptBackup").disabled = loadError || !topics.length;
-  $("excerptCards").innerHTML = items.map((item, i) => `
+  $("excerptCards").innerHTML = items.map((item, i) => {
+    const bookPage = /^(《.+》)\s*(p\d+)$/iu.exec(item.label);
+    const lines = excerptSourceLines(item);
+    return `
     <article class="excerpt-card" data-item="${esc(item.id)}">
       <div class="excerpt-card-head">
-        <b class="excerpt-source">${esc(excerptSourceLabel(item))}</b>
+        <div class="excerpt-card-source">
+          <h3>${esc(bookPage ? bookPage[1] : item.label)}</h3>
+          ${bookPage ? `<span class="excerpt-page">${esc(bookPage[2])}</span>` : ""}
+          ${lines ? `<span class="excerpt-source-lines">${esc(lines)}</span>` : ""}
+        </div>
         <div class="excerpt-actions">
           <button type="button" class="btn xs excerpt-change" data-action="review" hidden></button>
-          <a class="btn xs" href="${esc(excerptSourceUrl(item))}">查看原文</a>
+          <a class="btn xs excerpt-open-source" href="${esc(excerptSourceUrl(item))}">查看原文</a>
         </div>
       </div>
       <blockquote>${esc(item.text)}</blockquote>
       ${item.note ? `<div class="excerpt-note"><b>个人笔记</b><p>${esc(item.note)}</p></div>` : ""}
-      <div class="excerpt-card-actions">
-        <button type="button" class="btn xs" data-action="copy">复制引文</button>
-        <button type="button" class="btn xs" data-action="image" ${excerptRefs(item).length ? "" : "disabled"}>导出原图局部</button>
-        <button type="button" class="btn xs" data-action="note">${item.note ? "编辑笔记" : "添加笔记"}</button>
-        <button type="button" class="btn xs" data-action="up" ${i === 0 ? "disabled" : ""}>上移</button>
-        <button type="button" class="btn xs" data-action="down" ${i === items.length - 1 ? "disabled" : ""}>下移</button>
-        <button type="button" class="btn xs excerpt-danger" data-action="remove">移出专题</button>
-      </div>
-    </article>`).join("") || '<p class="excerpt-empty">' + (
-      loadError ? "无法读取当前浏览器的摘录。" :
-      topic ? "从「古籍识别」选取文字，或从问答出处加入摘录。" : "新建一个专题，开始整理古籍原文。"
+      <footer class="excerpt-card-actions">
+        <div class="excerpt-actions" role="group" aria-label="引文和笔记">
+          <button type="button" class="btn xs" data-action="copy">复制引文</button>
+          <button type="button" class="btn xs" data-action="image" ${excerptRefs(item).length ? "" : "disabled"}>导出原图局部</button>
+          <button type="button" class="btn xs" data-action="note">${item.note ? "编辑笔记" : "添加笔记"}</button>
+        </div>
+        <div class="excerpt-actions excerpt-order-actions" role="group" aria-label="整理收藏">
+          <button type="button" class="btn xs" data-action="up" ${i === 0 ? "disabled" : ""}>上移</button>
+          <button type="button" class="btn xs" data-action="down" ${i === items.length - 1 ? "disabled" : ""}>下移</button>
+          <button type="button" class="btn xs excerpt-danger" data-action="remove">移出专题</button>
+        </div>
+      </footer>
+    </article>`;
+  }).join("") || '<p class="excerpt-empty">' + (
+      loadError ? "无法读取当前浏览器的收藏。" :
+      topic ? "从「古籍识别」选取文字，或从问答出处加入收藏。" : "新建一个专题，开始整理古籍原文。"
     ) + "</p>";
   refreshExcerptSources(topic);
 }
@@ -216,7 +235,7 @@ $("excerptEditForm").onsubmit = event => {
       topic.name = name;
     } else {
       const item = topic.items.find(i => i.id === itemId);
-      if (!item) throw new Error("这段摘录已移出专题");
+      if (!item) throw new Error("这条收藏已移出专题");
       item.note = $("excerptNote").value.trim();
     }
   }, { dialog: "excerptEdit", message: "已保存" });
@@ -229,7 +248,7 @@ $("excerptBrowse").onclick = () => {
 $("excerptNewTopic").onclick = () => openExcerptEditor("new");
 $("excerptRenameTopic").onclick = () => openExcerptEditor("rename", $("excerptTopicTitle").textContent);
 $("excerptDeleteTopic").onclick = () => {
-  if (!confirm("删除专题「" + $("excerptTopicTitle").textContent + "」及其中的所有摘录？")) return;
+  if (!confirm("删除专题「" + $("excerptTopicTitle").textContent + "」及其中的所有收藏？")) return;
   editExcerpts(topics => {
     const topic = getExcerptTopic(topics);
     topics.splice(topics.indexOf(topic), 1);
@@ -257,11 +276,11 @@ $("excerptCards").onclick = event => {
     openExcerptEditor("note", card.querySelector(".excerpt-note p")?.textContent || "", id);
     return;
   }
-  if (action === "remove" && !confirm("将这段摘录移出当前专题？")) return;
+  if (action === "remove" && !confirm("将这条收藏移出当前专题？")) return;
   editExcerpts(topics => {
     const items = getExcerptTopic(topics).items;
     const index = items.findIndex(item => item.id === id);
-    if (index < 0) throw new Error("这段摘录已移出专题");
+    if (index < 0) throw new Error("这条收藏已移出专题");
     const target = index + (action === "up" ? -1 : 1);
     if (action === "remove") items.splice(index, 1);
     else if (items[target]) [items[target], items[index]] = [items[index], items[target]];
@@ -300,7 +319,7 @@ const excerptBackupFormat = "tcm-excerpts";
 $("excerptBackup").onclick = () => {
   try {
     const data = { format: excerptBackupFormat, version: 1, topics: readExcerptTopics() };
-    downloadFile("古籍摘录备份.json", JSON.stringify(data, null, 2), "application/json;charset=utf-8");
+    downloadFile("古籍收藏备份.json", JSON.stringify(data, null, 2), "application/json;charset=utf-8");
   } catch (error) {
     toast("备份失败：" + error.message);
   }
@@ -359,9 +378,9 @@ function parseExcerptBackup(text) {
     new Set(topic.items.map(item => item.id)).size === topic.items.length;
   if (data?.format !== excerptBackupFormat || data.version !== 1 ||
       !Array.isArray(data.topics) || !data.topics.every(topicValid)) {
-    throw new Error("请选择本系统导出的有效摘录备份");
+    throw new Error("请选择本系统导出的有效收藏备份");
   }
-  return data.topics;
+  return normalizeDefaultCollectionName(data.topics);
 }
 
 window.addEventListener("pageshow", event => {

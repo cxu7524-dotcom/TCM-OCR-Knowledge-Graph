@@ -6,8 +6,10 @@
 <title>中医药古籍智能识别与知识溯源系统</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='3' y='3' width='58' height='58' rx='6' fill='%23a63a24'/%3E%3Crect x='8' y='8' width='48' height='48' rx='3' fill='none' stroke='%23fbe9df' stroke-width='2'/%3E%3Ctext x='32' y='43' font-size='28' font-family='serif' fill='%23fbe9df' text-anchor='middle'%3E%E6%9C%AC%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/workbench-theme.css">
-<link rel="stylesheet" href="/static/excerpts.css?v=4">
-<link rel="stylesheet" href="/static/workbench-guest.css?v=2">
+<link rel="stylesheet" href="/static/excerpts.css?v=5">
+<link rel="stylesheet" href="/static/plain-reading.css?v=7">
+<link rel="stylesheet" href="/static/chat-tools.css?v=3">
+<link rel="stylesheet" href="/static/workbench-guest.css?v=3">
 <style>
   * { box-sizing: border-box; }
   html, body {
@@ -63,26 +65,15 @@
 
   /* 顶栏右侧工具 */
   .lib-wrap { position: relative; }
-  .hdr-btn.excerpt-entry {
+  .hdr-actions .hdr-btn[data-view] {
     border-color: rgba(227,198,139,.5);
     color: #f6e7c4;
     flex: 0 0 auto;
   }
-  .hdr-btn.excerpt-entry[aria-current="page"] {
+  .hdr-actions .hdr-btn[data-view][aria-current="page"] {
     background: var(--cinnabar);
     border-color: rgba(255,205,185,.55);
     color: #fff8f3;
-  }
-  .hdr-btn.demo-toggle {
-    border-color: rgba(181,144,68,.65);
-    background: rgba(181,144,68,.2);
-    color: #fcebc2;
-    font-weight: 600;
-  }
-  .hdr-btn.demo-toggle.active {
-    background: var(--gold);
-    color: #221c17;
-    border-color: #f7e4b4;
   }
 
   /* 古籍库下拉浮层 */
@@ -168,6 +159,29 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+  }
+  .subbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    max-width: 100%;
+    margin-left: auto;
+  }
+  #engineStatus {
+    font: 11px var(--mono);
+    overflow-wrap: anywhere;
+  }
+  .btn.demo-toggle {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 2px 8px;
+    font-size: 11px;
+    background: var(--paper-2);
+  }
+  .btn.demo-toggle[aria-expanded="true"] {
+    background: var(--cinnabar-soft);
+    border-color: var(--cinnabar);
   }
   .mini-seal {
     font-family: var(--serif);
@@ -1346,117 +1360,120 @@
     font-size: 11px; font-weight: 700;
   }
 
-  /* ============ 视图五：中医主题聊天室 ============ */
-  #viewChat { gap: 12px; }
-  .cr-rooms { flex: 0 0 250px; width: 250px; display: flex; flex-direction: column; min-height: 0; }
-  .cr-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
-  .cr-members { flex: 0 0 205px; width: 205px; display: flex; flex-direction: column; min-height: 0; }
-  .cr-id-box { padding: 8px 10px; background: #faf3e3; border-bottom: 1px solid var(--line-soft); display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
-  .cr-room-item {
-    padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 3px; background: #fffdf8;
-    margin-bottom: 6px; cursor: pointer; transition: .12s;
-  }
-  .cr-room-item:hover { border-color: var(--qing); }
-  .cr-room-item.cur { border-color: var(--cinnabar); border-left: 3.5px solid var(--cinnabar); background: var(--cinnabar-soft); }
-  .cr-room-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-family: var(--serif); font-weight: 700; font-size: 13px; }
-  .cr-room-desc { font-size: 11px; color: var(--ink-soft); margin-top: 3px; line-height: 1.4; }
-  .cr-notice {
-    flex: 0 0 auto; padding: 6px 14px; background: #fff8e8; border-bottom: 1px solid var(--line-soft);
-    font-size: 12px; color: var(--ink-soft); display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  }
-  .cr-stream { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 11px; }
-  .cr-msg { display: flex; gap: 9px; align-items: flex-start; }
-  .cr-msg.me { flex-direction: row-reverse; }
-  .cr-msg .cr-body { max-width: 78%; min-width: 0; }
-  .cr-msg-hd { font-size: 11.5px; color: var(--muted-solid); margin-bottom: 3px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .cr-msg.me .cr-msg-hd { justify-content: flex-end; }
-  .cr-bubble {
-    padding: 8px 12px; border-radius: 5px; background: #fffdf8; border: 1px solid var(--line);
-    font-size: 13px; line-height: 1.65; white-space: pre-wrap; word-break: break-word;
-  }
-  .cr-msg.me .cr-bubble { background: var(--qing-soft); border-color: #b7d2c6; }
-  .cr-msg.bot .cr-bubble { background: #fffaf2; border-color: var(--gold); border-left: 3.5px solid var(--cinnabar); }
-  .cr-quote-ref {
-    font-size: 11.5px; color: var(--ink-soft); background: rgba(181,144,68,.12);
-    border-left: 2.5px solid var(--gold); padding: 3px 7px; border-radius: 2px; margin-bottom: 5px;
-  }
-  .cr-msg-acts { margin-top: 3px; display: flex; gap: 8px; font-size: 11px; }
-  .cr-act-link { border: none; background: none; color: var(--muted-solid); cursor: pointer; padding: 0; }
-  .cr-act-link:hover { color: var(--cinnabar); text-decoration: underline; }
-  .cr-reply-bar {
-    display: none; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 5px 12px; background: #faf3e3; border-top: 1px dashed var(--gold); font-size: 11.5px; color: var(--ink-soft);
-  }
-  .cr-reply-bar.show { display: flex; }
-  .cr-member-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    padding: 6px 8px; border-bottom: 1px solid var(--line-soft); font-size: 12px;
-  }
-  .cr-online-dot { width: 7px; height: 7px; border-radius: 50%; background: #3b9c6e; display: inline-block; margin-right: 5px; }
-
-  /* ============ 意见反馈弹窗（沿用纸墨四步式） ============ */
+  /* ============ 意见反馈 ============ */
   .fb-mask {
-    position: fixed; inset: 0; background: rgba(30, 23, 17, .52);
-    display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 90;
+    position: fixed; inset: 0; background: rgba(30, 23, 17, .57);
+    display: grid; place-items: center; padding: 16px; z-index: 90;
+    backdrop-filter: blur(2px);
   }
-  .fb-mask[hidden] { display: none !important; }
   .fb-panel {
-    width: min(560px, 96vw); max-height: 88vh; overflow: hidden; display: flex; flex-direction: column;
-    background: var(--paper-2); border: 1.5px solid var(--gold); border-radius: 5px; box-shadow: var(--shadow-md);
+    display: flex; flex-direction: column; overflow: hidden;
+    width: min(100%, 760px); max-height: min(93dvh, 820px);
+    min-width: 0; background: #fffdf7;
+    border: 1px solid var(--line); border-top: 3px solid var(--cinnabar);
+    border-radius: 10px; box-shadow: 0 20px 60px rgba(34, 28, 23, .28);
   }
   .fb-hd {
-    padding: 12px 16px; background: linear-gradient(180deg, #2d2721, #221d18); color: #f5ecda;
-    border-bottom: 2px solid var(--gold); display: flex; align-items: center; justify-content: space-between;
+    flex: 0 0 auto; background: var(--paper-2);
+    padding: 16px 24px 0; border-bottom: 1px solid var(--line-soft);
   }
-  .fb-hd b { font-family: var(--serif); font-size: 16px; letter-spacing: 2px; }
-  .fb-body { padding: 14px 18px; overflow-y: auto; flex: 1 1 auto; }
-  .fb-step { display: flex; align-items: center; gap: 8px; margin: 12px 0 7px; }
-  .fb-step:first-child { margin-top: 0; }
-  .fb-step i {
-    font-style: normal; font-family: var(--serif); width: 22px; height: 22px; border-radius: 3px;
-    background: var(--cinnabar); color: #fff; font-size: 12px; font-weight: 700;
-    display: inline-flex; align-items: center; justify-content: center;
+  .fb-title-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
   }
-  .fb-step span { font-family: var(--serif); font-weight: 700; font-size: 13.5px; letter-spacing: 1px; }
-  .fb-feats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+  .fb-title-row h2 {
+    margin: 0; font: 700 25px/1.25 var(--serif); letter-spacing: .045em;
+  }
+  #btnFbClose { border-color: var(--line-soft); background: transparent; color: var(--ink-soft); min-height: 30px; }
+  .fb-tabs { display: flex; gap: 19px; margin-top: 8px; }
+  .fb-tab {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 9px 0 8px; border: 0; border-bottom: 2px solid transparent;
+    background: transparent; color: var(--muted-solid); cursor: pointer;
+  }
+  .fb-tab:hover, .fb-tab.active { color: var(--cinnabar-dark); }
+  .fb-tab.active { border-bottom-color: var(--cinnabar); font-weight: 600; }
+  #fbHistCnt {
+    min-width: 19px; padding: 0 5px; text-align: center; border-radius: 4px;
+    background: var(--gold-soft); color: var(--ink-soft); font: 11px/1.6 var(--mono);
+  }
+  .fb-body { padding: 17px 24px; overflow-y: auto; min-height: 0; flex: 1 1 auto; }
+  #fbFormView { display: grid; gap: 17px; }
+  .fb-section { min-width: 0; }
+  .fb-section-hd {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 10px; margin-bottom: 8px;
+  }
+  .fb-section-hd :is(h3, label) { margin: 0; font: 700 16px/1.35 var(--serif); }
+  .fb-section-hd small { color: var(--muted-solid); font-size: 11px; }
+  .fb-feats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
   .fb-feat {
-    border: 1px solid var(--line); background: #fffdf8; border-radius: 3px; padding: 7px 8px;
-    text-align: left; cursor: pointer; font-family: var(--serif); font-size: 12.5px; color: var(--ink); transition: .13s;
+    position: relative; min-width: 0; min-height: 57px;
+    border: 1px solid var(--line-soft); background: var(--paper-2); border-radius: 6px; padding: 8px 24px 8px 10px;
+    text-align: left; cursor: pointer; font: 700 13.5px/1.35 var(--serif); color: var(--ink); transition: .13s;
   }
-  .fb-feat small { display: block; font-family: var(--sans); font-size: 10.5px; color: var(--muted-solid); margin-top: 2px; }
-  .fb-feat:hover { border-color: var(--cinnabar); }
-  .fb-feat.sel { border-color: var(--cinnabar); background: var(--cinnabar-soft); color: var(--cinnabar-dark); box-shadow: inset 0 0 0 1px var(--cinnabar); }
-  .fb-stars { display: flex; align-items: center; gap: 6px; }
+  .fb-feat small { display: block; font: 400 11px/1.4 var(--sans); color: var(--muted-solid); margin-top: 3px; overflow-wrap: anywhere; }
+  .fb-feat:hover { border-color: var(--gold); }
+  .fb-feat.sel { border-color: #cb9684; background: #faeee6; color: var(--cinnabar-dark); }
+  .fb-feat.sel::after {
+    content: ""; position: absolute; right: 11px; top: 13px;
+    width: 8px; height: 4px; border: solid var(--cinnabar); border-width: 0 0 2px 2px; transform: rotate(-45deg);
+  }
+  .fb-experience {
+    display: grid; grid-template-columns: minmax(148px, 1fr) minmax(0, 2.6fr); gap: 16px;
+    padding-block: 14px; border-block: 1px solid var(--line-soft);
+  }
+  .fb-rating { border-right: 1px solid var(--line-soft); padding-right: 12px; }
+  .fb-stars { display: flex; align-items: center; gap: 2px; }
   .fb-star {
-    border: none; background: none; cursor: pointer; font-size: 24px; line-height: 1;
-    color: #d3c4a3; padding: 2px; transition: transform .12s;
+    width: 27px; height: 34px; border: 0; border-radius: 4px; background: transparent;
+    cursor: pointer; font-size: 23px; line-height: 1; color: #a28c62; padding: 0;
   }
-  .fb-star:hover { transform: scale(1.12); }
-  .fb-star.on { color: #d4962a; }
-  .fb-tags { display: flex; flex-wrap: wrap; gap: 6px; }
-  .fb-tag {
-    border: 1px solid var(--line); background: #fffdf8; color: var(--ink-soft);
-    border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; transition: .12s;
+  .fb-star:hover { background: var(--gold-soft); }
+  .fb-star.on { color: #945d17; }
+  #fbStarHint { margin: 5px 0 0; color: var(--ink-soft); font-size: 12px; }
+  .fb-tags, .fb-hist-tags { display: flex; flex-wrap: wrap; gap: 5px 6px; }
+  .fb-tag, .fb-hist-tag {
+    border: 1px solid var(--line-soft); background: var(--paper-2); color: var(--ink-soft);
+    border-radius: 999px; padding: 4px 9px; font-size: 11.5px;
   }
-  .fb-tag:hover { border-color: var(--cinnabar); color: var(--cinnabar-dark); }
-  .fb-tag.sel { background: var(--cinnabar); border-color: var(--cinnabar); color: #fff; }
+  .fb-tag { cursor: pointer; transition: .12s; }
+  .fb-tag:hover { border-color: var(--qing); }
+  .fb-tag.sel { background: var(--qing-soft); border-color: var(--qing); color: var(--qing-dark); }
   .fb-textarea {
-    width: 100%; min-height: 76px; resize: vertical; padding: 8px 10px; font: inherit; font-size: 13px;
-    border: 1px solid var(--line); border-radius: 3px; background: #fffdf8; color: var(--ink);
+    display: block; width: 100%; min-height: 84px; resize: vertical; padding: 10px 12px; font: inherit;
+    line-height: 1.6; border: 1px solid var(--line); border-radius: 6px; background: var(--paper-2); color: var(--ink);
   }
+  .fb-char-count { margin: 4px 0 0; text-align: right; font: 11px/1.4 var(--mono); color: var(--muted-solid); }
   .fb-foot {
-    padding: 10px 16px; border-top: 1px solid var(--line-soft); background: #f6eedc;
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    flex: 0 0 auto;
+    padding: 11px 24px; border-top: 1px solid var(--line-soft); background: var(--paper-2);
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
   }
+  #fbFootNote { color: var(--muted-solid); font-size: 11.5px; }
+  .fb-foot-actions { display: flex; gap: 7px; margin-left: auto; }
+  .fb-foot-actions .btn { min-height: 34px; padding-inline: 13px; border-radius: 5px; }
+  .fb-panel :is(button, textarea):focus-visible { outline: 2px solid var(--qing); outline-offset: 2px; }
+  #fbHistList { display: grid; gap: 10px; }
   .fb-hist-card {
-    border: 1px solid var(--line); border-left: 3.5px solid var(--qing); border-radius: 3px;
-    background: #fffdf8; padding: 9px 11px; margin-bottom: 8px; font-size: 12px; line-height: 1.6;
+    border: 1px solid var(--line-soft); border-radius: 7px;
+    background: var(--paper-2); padding: 13px 15px; line-height: 1.6;
+  }
+  .fb-hist-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 5px 10px; }
+  .fb-hist-head h3 { margin: 0; font: 700 16px/1.35 var(--serif); }
+  .fb-hist-score { color: #945d17; font-size: 12px; }
+  .fb-hist-meta { color: var(--muted-solid); font-size: 11.5px; overflow-wrap: anywhere; }
+  .fb-hist-text { margin: 8px 0; color: var(--ink-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .fb-hist-empty { margin: 0; padding: 30px 10px; text-align: center; color: var(--muted-solid); }
+
+  @media (max-width: 570px) {
+    .fb-mask { padding: 9px; }
+    .fb-hd, .fb-body, .fb-foot { padding-inline: 13px; }
+    .fb-feats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .fb-experience { grid-template-columns: minmax(0, 1fr); gap: 11px; }
+    .fb-rating { border-right: 0; padding-right: 0; }
   }
 
   @media (max-width: 1480px) {
     .sq-side { flex-basis: 235px; width: 235px; }
-    .cr-rooms { flex-basis: 215px; width: 215px; }
-    .cr-members { flex-basis: 175px; width: 175px; }
   }
 
   /* 全局轻提示 Toast */
@@ -1522,14 +1539,13 @@
     .qa-drawer { flex: 1 1 100%; height: 60vh; width: 100%; }
     .qa-handle { order: -1; flex: 1 1 100%; width: 100%; writing-mode: horizontal-tb; min-height: 37px; }
     .subbar { flex-wrap: wrap; }
-    #engineStatus { white-space: normal !important; }
   }
   @media (max-width: 680px) {
     .lib-pop { left: 0; right: auto; }
     .view-page { flex-wrap: wrap; align-content: flex-start; padding: 8px; }
-    .col-scan, .col-struct, .graph-main, .graph-side, .sq-main, .sq-side, .cr-rooms, .cr-main, .cr-members { flex: 1 1 100%; min-width: 0; width: 100%; }
-    .col-scan, .col-struct, .graph-main, .sq-main, .cr-main { height: 68vh; }
-    .graph-side, .sq-side, .cr-rooms, .cr-members { max-height: 39vh; }
+    .col-scan, .col-struct, .graph-main, .graph-side, .sq-main, .sq-side { flex: 1 1 100%; min-width: 0; width: 100%; }
+    .col-scan, .col-struct, .graph-main, .sq-main { height: 68vh; }
+    .graph-side, .sq-side { max-height: 39vh; }
     .scan-bottom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .qchip-list { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
     .subbar-left { align-items: flex-start; }
@@ -1577,8 +1593,8 @@
         </div>
       </div>
 
-      <button type="button" class="hdr-btn excerpt-entry" id="btnExcerpts" data-view="excerpts" aria-controls="viewExcerpts">古籍摘录</button>
-      <button type="button" class="hdr-btn demo-toggle" id="btnDemoBar" aria-expanded="false" aria-controls="demoBar">演示导览</button>
+      <button type="button" class="hdr-btn" id="btnExcerpts" data-view="excerpts" aria-controls="viewExcerpts">古籍收藏</button>
+      <button type="button" class="hdr-btn" id="btnReadingView" data-view="reading" aria-controls="viewPlainReading">古文今译</button>
       <button type="button" class="hdr-btn fb-toggle" id="btnFeedback">意见反馈</button>
 
       <div class="um-wrap" id="umWrap">
@@ -1589,15 +1605,16 @@
         </button>
         <div class="um-panel" id="umPanel" role="dialog" aria-labelledby="umTitle" hidden>
           <div class="um-hd">
-            <b id="umTitle">游客身份</b>
+            <h2 id="umTitle">游客身份</h2>
             <button type="button" class="um-x" id="umClose" aria-label="关闭身份面板">×</button>
           </div>
           <div class="um-cur">
             <span class="um-avatar lg" aria-hidden="true"></span>
-            <div><b data-um-name>游客</b><small>当前游客 · 未登录</small></div>
+            <div class="um-cur-info"><small>当前身份</small><b data-um-name>游客</b></div>
+            <button type="button" class="um-delete" id="umDeleteCurrent">删除记录</button>
           </div>
           <div class="um-sec">
-            <p>本机使用过的游客</p>
+            <h3>本机曾用身份</h3>
             <div class="um-list" id="umList" data-delete-guests></div>
           </div>
           <div class="um-act">
@@ -1621,8 +1638,9 @@
       <span class="mini-seal">謹白</span>
       <span><b>仅供参考、非诊疗建议。</b> 系统输出用于古籍文献整理与出处核验。</span>
     </div>
-    <div id="engineStatus" style="white-space:nowrap;font-family:var(--mono);font-size:11px">
-      正在读取服务状态…
+    <div class="subbar-actions">
+      <div id="engineStatus">正在读取服务状态…</div>
+      <button type="button" class="btn xs demo-toggle" id="btnDemoBar" aria-expanded="false" aria-controls="demoBar">演示导览</button>
     </div>
   </div>
 
@@ -1719,7 +1737,8 @@
             <div class="pane-toolbar">
               <input type="text" class="search-inp" id="lineSearch" aria-label="筛选本页原文" placeholder="筛选本页识别原文…">
               <button type="button" class="btn xs" id="btnExcerptRange" aria-pressed="false" title="依次点击首行和末行，选中中间所有行" disabled>选多行</button>
-              <button type="button" class="btn primary xs" id="btnAddExcerpt" disabled>加入摘录</button>
+              <button type="button" class="btn primary xs" id="btnAddExcerpt" disabled>加入收藏</button>
+              <button type="button" class="btn xs plain-read-trigger" id="btnPlainReading" aria-controls="viewPlainReading" title="在古文今译工作台翻译已选原文" disabled>翻译选段</button>
               <button type="button" class="btn xs" id="btnStructureExport">导出 JSON</button>
               <button type="button" class="btn xs" id="btnRemovePage" hidden>删除本页</button>
             </div>
@@ -1883,25 +1902,28 @@
             <button type="button" class="btn primary xs" id="btnSqNew">＋ 新对话</button>
           </div>
           <div class="pane-body">
-            <div class="sub-hd"><span>回答模式（三档）</span><span class="badge gold" id="sqModelBadge">读取中…</span></div>
+            <div class="sub-hd"><span id="sqModeTitle">回答模式（三档）</span><span class="badge gold" id="sqModelBadge">读取中…</span></div>
             <div class="sq-modes" id="sqModes">
               <button type="button" class="sq-mode-btn" data-mode="fast">⚡ 极速</button>
               <button type="button" class="sq-mode-btn active" data-mode="standard">⚖ 标准</button>
               <button type="button" class="sq-mode-btn" data-mode="expert">🔬 专家</button>
             </div>
-            <div class="sq-mode-note" id="sqModeNote">检索 + 本机大模型综合作答，兼顾速度与条理，附逐段原文出处。</div>
+            <div class="sq-mode-note" id="sqModeNote">检索古籍原文，由本机模型用白话解释，并附出处。</div>
 
-            <div class="sub-hd"><span>检索范围</span></div>
-            <select class="vlang-sel" id="sqScope" aria-label="检索范围" style="width:100%;padding:6px 8px;margin-bottom:12px">
+            <div class="sub-hd"><label for="sqScope">问答范围</label><span class="badge" id="sqIndexBadge">读取索引…</span></div>
+            <select class="vlang-sel" id="sqScope" style="width:100%;padding:6px 8px;margin-bottom:12px">
               <option value="library">全库检索</option>
               <option value="current">仅限当前古籍页</option>
+              <option value="chat">直接与 AI 对话</option>
             </select>
 
-            <div class="sub-hd"><span>问答指定页</span><span class="badge" id="sqPageBadge">未指定</span></div>
-            <select class="vlang-sel" id="sqPagePick" aria-label="问答指定古籍页" style="width:100%;padding:6px 8px;margin-bottom:6px">
-              <option value="">不指定页 · 全库</option>
-            </select>
-            <p class="local-note" id="sqPageHint" style="margin:0 0 12px">选一页后，把范围切到「仅限当前古籍页」即可只查这一页。</p>
+            <div id="sqPageControls" hidden>
+              <div class="sub-hd"><label for="sqPagePick">问答指定页</label><span class="badge" id="sqPageBadge">未指定</span></div>
+              <select class="vlang-sel" id="sqPagePick" style="width:100%;padding:6px 8px;margin-bottom:6px">
+                <option value="">请选择古籍页</option>
+              </select>
+              <p class="local-note" style="margin:0 0 12px">回答仅引用所选页的原文。</p>
+            </div>
 
             <div class="sub-hd"><span>最近会话记录</span><span class="badge" id="sqHistCnt">0</span></div>
             <div id="sqHistList"></div>
@@ -1920,7 +1942,7 @@
             </div>
           </div>
 
-          <div class="qa-presets">
+          <div class="qa-presets" id="sqPresets">
             <div class="qa-presets-label">
               <span>示例问题 · 点击答案中的 <b>[编号]</b> 核对原图</span>
             </div>
@@ -1952,18 +1974,18 @@
     <section class="view-page" id="viewChat">
       <aside class="cr-rooms">
         <div class="frame-card">
-          <div class="card-hd">
-            <h2 class="card-title">古籍研习聊天室</h2>
+          <header class="cr-panel-head">
+            <h2>古籍研习聊天室</h2>
             <button type="button" class="btn primary xs" id="btnCrNewRoom">＋ 自建房</button>
-          </div>
+          </header>
           <div class="cr-id-box">
-            <span>身份：<b id="crGuestName"></b></span>
+            <span class="cr-person"><span class="cr-person-mark" aria-hidden="true">客</span><b id="crGuestName"></b></span>
             <button type="button" class="btn xs" id="btnCrRename">切换身份</button>
           </div>
-          <div class="pane-body">
-            <div class="sub-hd"><span>官方 · 中药主题</span><span class="badge ok" id="crOfficialCnt">0</span></div>
+          <div class="pane-body cr-room-list">
+            <div class="cr-list-heading"><h3>官方主题房</h3><span class="cr-count" id="crOfficialCnt">0</span></div>
             <div id="crOfficialList"></div>
-            <div class="sub-hd" style="margin-top:10px"><span>游客自建房间</span><span class="badge" id="crGuestCnt">0</span></div>
+            <div class="cr-list-heading"><h3>自建房间</h3><span class="cr-count" id="crGuestCnt">0</span></div>
             <div id="crGuestList"></div>
             <div id="crInvites"></div>
           </div>
@@ -1972,21 +1994,28 @@
 
       <div class="cr-main">
         <div class="frame-card">
-          <div class="card-hd">
-            <div style="display:flex;align-items:center;gap:8px;min-width:0">
-              <h2 class="card-title" id="crRoomTitle">聊天室</h2>
-              <span class="badge ok" id="crRoomKind"></span>
+          <header class="cr-panel-head cr-main-head">
+            <div class="cr-room-heading">
+              <h2 id="crRoomTitle">聊天室</h2>
+              <span class="cr-room-kind" id="crRoomKind" hidden></span>
             </div>
-            <div class="hd-tools">
-              <input type="text" class="search-inp" id="crSearch" aria-label="搜索房间消息" placeholder="搜索本房间消息…" style="width:155px;flex:none;padding:4px 8px">
+          </header>
+
+          <div class="cr-tool-bar" role="group" aria-label="房间工具">
+            <div class="cr-tool-group">
+              <button type="button" class="btn xs" data-chat-tool="members" disabled>查看成员</button>
+              <button type="button" class="btn xs" data-chat-tool="files" disabled>查看文件</button>
+              <button type="button" class="btn xs" data-chat-tool="notice" disabled>查看公告</button>
+            </div>
+            <div class="cr-tool-group">
+              <button type="button" class="btn xs" data-chat-tool="invite" disabled>邀请成员</button>
+              <button type="button" class="btn xs" data-chat-tool="audit" disabled>审核邀请</button>
               <button type="button" class="btn xs" id="btnCrExport" disabled>导出记录</button>
-              <a class="btn xs" id="crManage" href="/lounge">房间管理</a>
             </div>
           </div>
 
-          <div class="cr-notice" id="crNoticeBar">
-            <span id="crNoticeTxt">正在读取房间公告…</span>
-            <button type="button" class="btn xs" id="btnCrEditNotice" hidden>编辑公告</button>
+          <div class="cr-notice" id="crNoticeBar" hidden>
+            <b>公告</b><span id="crNoticeTxt"></span>
           </div>
 
           <p id="crStatus" class="local-note chat-status" role="status"></p>
@@ -1997,9 +2026,17 @@
             <button type="button" class="btn xs" id="btnCrCancelReply">取消引用</button>
           </div>
 
-          <div class="qa-foot">
-            <button type="button" class="btn qing xs" id="btnCrAskBot" disabled title="向古籍知识库提问并把带出处答案发到当前房间">🤖 问古籍库</button>
-            <input type="text" class="qa-inp" id="crInput" aria-label="聊天室消息" placeholder="发消息参与讨论，或输入 @古籍问答助手 + 问题 直接查古籍原文…">
+          <div class="cr-tool-bar cr-tool-bar-compose" role="group" aria-label="消息工具">
+            <div class="cr-tool-group">
+              <button type="button" class="btn xs" data-chat-tool="upload" disabled>上传文件</button>
+              <button type="button" class="btn xs" data-chat-tool="search" disabled>搜索消息</button>
+              <button type="button" class="btn xs" id="btnCrEditNotice" data-chat-tool="edit" disabled>设置公告</button>
+            </div>
+            <button type="button" class="btn qing xs" id="btnCrAskBot" disabled title="向古籍知识库提问并把带出处答案发到当前房间">问古籍库</button>
+          </div>
+
+          <div class="qa-foot cr-compose">
+            <input type="text" class="qa-inp" id="crInput" aria-label="聊天室消息" placeholder="输入消息，或用 @古籍问答助手 提问…">
             <button type="button" class="btn primary" id="btnCrSend" disabled>发送</button>
           </div>
         </div>
@@ -2007,48 +2044,47 @@
 
       <aside class="cr-members">
         <div class="frame-card">
-          <div class="card-hd">
-            <h2 class="card-title">房内成员</h2>
-            <span class="badge ok" id="crMemberCnt">0 在线</span>
-          </div>
-          <div class="pane-body">
+          <header class="cr-panel-head">
+            <h2>房内成员</h2>
+            <span class="cr-count" id="crMemberCnt">0 在线</span>
+          </header>
+          <div class="pane-body cr-member-panel">
             <div id="crMemberList"></div>
           </div>
         </div>
       </aside>
     </section>
 
-    <section class="view-page" id="viewExcerpts" aria-label="古籍摘录">
+    <section class="view-page" id="viewExcerpts" aria-labelledby="excerptHeading">
       <div class="excerpt-shell">
-        <div class="excerpt-heading">
-          <div>
-            <h1>古籍摘录</h1>
-            <p>按专题收藏古籍原文，整理成带出处的笔记。</p>
-          </div>
+        <header class="excerpt-heading">
+          <h1 id="excerptHeading">古籍收藏</h1>
           <button type="button" class="btn" id="excerptBrowse">返回古籍识别</button>
-        </div>
+        </header>
         <div class="excerpt-layout">
-          <aside class="excerpt-topics" aria-label="摘录专题">
+          <aside class="excerpt-topics" aria-label="收藏专题">
             <div class="excerpt-section-heading">
               <h2>我的专题</h2>
               <button type="button" class="btn xs" id="excerptNewTopic">＋ 新建专题</button>
             </div>
             <div id="excerptTopicList"></div>
-            <p class="excerpt-storage-note">摘录保存在当前浏览器。</p>
-            <div class="excerpt-backup">
-              <button type="button" class="btn xs" id="excerptBackup">备份 JSON</button>
-              <button type="button" class="btn xs" id="excerptRestore">导入备份</button>
-              <input type="file" id="excerptBackupInput" accept=".json,application/json" hidden>
-            </div>
+            <footer class="excerpt-topic-footer">
+              <p class="excerpt-storage-note">收藏保存在当前浏览器。</p>
+              <div class="excerpt-backup">
+                <button type="button" class="btn xs" id="excerptBackup">备份 JSON</button>
+                <button type="button" class="btn xs" id="excerptRestore">导入备份</button>
+                <input type="file" id="excerptBackupInput" accept=".json,application/json" hidden>
+              </div>
+            </footer>
           </aside>
           <section class="excerpt-content" aria-labelledby="excerptTopicTitle">
             <div class="excerpt-section-heading">
-              <div><h2 id="excerptTopicTitle"></h2><p id="excerptCount"></p></div>
+              <div class="excerpt-topic-heading"><h2 id="excerptTopicTitle"></h2><p id="excerptCount"></p></div>
               <div class="excerpt-actions">
                 <button type="button" class="btn xs" id="excerptRenameTopic">重命名</button>
-                <button type="button" class="btn xs excerpt-danger" id="excerptDeleteTopic">删除专题</button>
                 <button type="button" class="btn xs" id="excerptCheckSources">检查校改</button>
                 <button type="button" class="btn primary xs" id="excerptExport">导出笔记</button>
+                <button type="button" class="btn xs excerpt-danger" id="excerptDeleteTopic">删除专题</button>
               </div>
             </div>
             <div id="excerptCards"></div>
@@ -2056,12 +2092,111 @@
         </div>
       </div>
     </section>
+    <section class="view-page" id="viewPlainReading" aria-labelledby="plainReadingTitle">
+      <div class="plain-reading">
+        <header class="plain-reading-head">
+          <div class="plain-reading-identity">
+            <h1 id="plainReadingTitle" tabindex="-1">古文今译工作台</h1>
+            <div class="plain-reading-book">
+              <p id="plainReadingSource"></p>
+              <span class="plain-page-number" id="plainReadingPage" hidden></span>
+              <span class="plain-source-version" id="plainReadingVersion" hidden></span>
+            </div>
+          </div>
+          <div class="plain-reading-actions">
+            <button type="button" class="btn primary plain-reading-library" id="btnReadingLibrary" aria-controls="libPop">选择古籍页</button>
+            <button type="button" class="btn" id="btnReadingBack">返回古籍识别</button>
+          </div>
+        </header>
+        <div class="plain-reading-columns">
+          <section class="plain-panel" aria-labelledby="plainOriginalTitle">
+            <header class="plain-panel-head">
+              <h2 id="plainOriginalTitle">古籍原文</h2>
+              <button type="button" class="plain-clear-selection" id="btnClearReadingSelection" hidden>清除选段</button>
+            </header>
+            <div class="plain-panel-context">
+              <p>点一行即可选中，点另一行可选中两行之间的原文。点行号查看原图。</p>
+              <p id="plainReadingWarning" hidden></p>
+            </div>
+            <div class="plain-panel-body plain-source-list" id="plainReadingLines" aria-label="古籍原文与行号"></div>
+            <footer class="plain-panel-foot">
+              <span id="plainSelectionCount" aria-live="polite"></span>
+              <button type="button" class="btn primary" id="btnTranslatePassage" disabled>翻译</button>
+            </footer>
+          </section>
+          <section class="plain-panel plain-result" aria-labelledby="plainTranslationTitle">
+            <header class="plain-panel-head">
+              <h2 id="plainTranslationTitle">白话译文</h2>
+              <span class="plain-model-label">AI 辅助译读</span>
+            </header>
+            <div class="plain-panel-body" id="plainResultBody">
+              <div class="plain-reading-status" id="plainReadingStatus" role="status" aria-atomic="true" hidden>
+                <strong id="plainReadingStatusTitle"></strong>
+                <p id="plainReadingStatusText"></p>
+              </div>
+              <div class="plain-reading-output" id="plainReadingOutput" hidden>
+                <p class="plain-result-source" id="plainTranslationSource"></p>
+                <p class="plain-reading-text" id="plainTranslation"></p>
+                <details id="plainPunctuation" hidden>
+                  <summary>查看 AI 断句</summary>
+                  <p id="plainPunctuatedText"></p>
+                </details>
+                <details id="plainGlossary" hidden>
+                  <summary>查看术语释义</summary>
+                  <dl id="plainGlossaryList"></dl>
+                </details>
+              </div>
+              <button type="button" class="btn xs" id="btnRetryPlainReading" hidden>重新译读</button>
+            </div>
+            <footer class="plain-panel-foot" id="plainReadingDisclaimer">仅供参考、非诊疗建议</footer>
+          </section>
+        </div>
+      </div>
+    </section>
   </main>
 </div>
 
+<dialog class="cr-tool-dialog" id="crToolDialog" aria-labelledby="crToolTitle">
+  <header class="cr-tool-dialog-head">
+    <div>
+      <h2 id="crToolTitle"></h2>
+      <p id="crToolRoom"></p>
+    </div>
+    <form method="dialog"><button type="submit" class="btn xs">关闭</button></form>
+  </header>
+  <div class="cr-tool-dialog-body">
+    <form id="crToolSearchForm" class="cr-tool-form" hidden>
+      <label for="crSearch">搜索关键词</label>
+      <div class="cr-tool-field">
+        <input type="search" id="crSearch" class="search-inp" maxlength="30" required placeholder="输入消息或提问里的关键词">
+        <button type="submit" class="btn primary">搜索</button>
+      </div>
+    </form>
+    <form id="crToolInviteForm" class="cr-tool-form" hidden>
+      <label for="crToolGuest">被邀请人的游客编号</label>
+      <div class="cr-tool-field">
+        <input type="text" id="crToolGuest" class="search-inp" maxlength="5" inputmode="numeric" pattern="[0-9]{5}" required placeholder="输入 5 位编号">
+        <button type="submit" class="btn primary">发送邀请</button>
+      </div>
+    </form>
+    <form id="crToolNoticeForm" class="cr-tool-form" hidden>
+      <label for="crToolNoticeText">公告内容</label>
+      <textarea id="crToolNoticeText" rows="5" maxlength="300" placeholder="填写房间公告，留空保存可撤下"></textarea>
+      <div class="cr-tool-form-actions"><button type="submit" class="btn primary">保存公告</button></div>
+    </form>
+    <div class="cr-tool-form-actions" id="crToolFileActions" hidden>
+      <span class="local-note" id="crToolFileLimits"></span>
+      <button type="button" class="btn primary" id="crToolChooseFiles">上传文件</button>
+      <input type="file" id="crToolFiles" multiple hidden>
+    </div>
+    <p class="local-note cr-tool-status" id="crToolStatus" role="status"></p>
+    <div class="cr-tool-list" id="crToolList"></div>
+  </div>
+</dialog>
+
 <dialog class="excerpt-dialog" id="excerptCapture" aria-labelledby="excerptCaptureTitle">
   <form id="excerptCaptureForm">
-    <h2 id="excerptCaptureTitle">加入古籍摘录</h2>
+    <h2 id="excerptCaptureTitle">加入古籍收藏</h2>
     <p class="excerpt-source" id="excerptCaptureSource"></p>
     <blockquote id="excerptCaptureQuote"></blockquote>
     <label>保存到专题<select id="excerptDestination"></select></label>
@@ -2070,7 +2205,7 @@
     <p class="excerpt-error" role="status"></p>
     <div class="excerpt-actions">
       <button type="button" class="btn" data-excerpt-close>取消</button>
-      <button type="submit" class="btn primary">保存摘录</button>
+      <button type="submit" class="btn primary">保存收藏</button>
     </div>
   </form>
 </dialog>
@@ -2101,55 +2236,66 @@
     <a class="btn" id="excerptReviewLink">查看原文</a>
     <button type="button" class="btn" data-excerpt-close>关闭</button>
     <button type="button" class="btn" id="excerptKeepVersion">保留此版</button>
-    <button type="button" class="btn primary" id="excerptUpdateVersion">更新摘录</button>
+    <button type="button" class="btn primary" id="excerptUpdateVersion">更新收藏</button>
   </div>
 </dialog>
 
-<!-- ============ 意见反馈弹窗（四步式 + 历史记录） ============ -->
+<!-- ============ 意见反馈弹窗 ============ -->
 <div class="fb-mask" id="fbMask" hidden>
   <div class="fb-panel" role="dialog" aria-modal="true" aria-labelledby="fbTitle">
-    <div class="fb-hd">
-      <div style="display:flex;align-items:center;gap:10px">
-        <b id="fbTitle">意见反馈</b>
-        <button type="button" class="btn xs active" id="btnFbTabForm">填写反馈</button>
-        <button type="button" class="btn xs" id="btnFbTabHist">提交记录 <span id="fbHistCnt">0</span></button>
+    <header class="fb-hd">
+      <div class="fb-title-row">
+        <h2 id="fbTitle">意见反馈</h2>
+        <button type="button" class="btn xs" id="btnFbClose">关闭</button>
       </div>
-      <button type="button" class="btn xs" id="btnFbClose">✕ 关闭</button>
-    </div>
+      <div class="fb-tabs" role="group" aria-label="反馈视图">
+        <button type="button" class="fb-tab active" id="btnFbTabForm" aria-controls="fbFormView" aria-pressed="true">填写反馈</button>
+        <button type="button" class="fb-tab" id="btnFbTabHist" aria-controls="fbHistView" aria-pressed="false">提交记录 <span id="fbHistCnt">0</span></button>
+      </div>
+    </header>
 
     <div class="fb-body" id="fbFormView">
-      <div class="fb-step"><i>壹</i><span>选择功能模块</span></div>
-      <div class="fb-feats" id="fbFeats"></div>
+      <section class="fb-section">
+        <div class="fb-section-hd"><h3 id="fbFeatTitle">反馈模块</h3></div>
+        <div class="fb-feats" id="fbFeats" role="group" aria-labelledby="fbFeatTitle"></div>
+      </section>
 
-      <div class="fb-step"><i>贰</i><span>体验评分</span></div>
-      <div class="fb-stars" id="fbStars">
-        <button type="button" class="fb-star" data-v="1">★</button>
-        <button type="button" class="fb-star" data-v="2">★</button>
-        <button type="button" class="fb-star" data-v="3">★</button>
-        <button type="button" class="fb-star" data-v="4">★</button>
-        <button type="button" class="fb-star" data-v="5">★</button>
-        <span id="fbStarHint" style="font-size:12.5px;color:var(--ink-soft);margin-left:6px">请点选星级</span>
+      <div class="fb-experience">
+        <section class="fb-section fb-rating">
+          <div class="fb-section-hd"><h3 id="fbRatingTitle">体验评分</h3></div>
+          <div class="fb-stars" id="fbStars" role="group" aria-labelledby="fbRatingTitle">
+            <button type="button" class="fb-star" data-v="1" aria-label="1 星">☆</button>
+            <button type="button" class="fb-star" data-v="2" aria-label="2 星">☆</button>
+            <button type="button" class="fb-star" data-v="3" aria-label="3 星">☆</button>
+            <button type="button" class="fb-star" data-v="4" aria-label="4 星">☆</button>
+            <button type="button" class="fb-star" data-v="5" aria-label="5 星">☆</button>
+          </div>
+          <p id="fbStarHint" role="status">请选择星级</p>
+        </section>
+        <section class="fb-section">
+          <div class="fb-section-hd"><h3 id="fbTagsTitle">快捷标签</h3><small>最多选 4 项</small></div>
+          <div class="fb-tags" id="fbTags" role="group" aria-labelledby="fbTagsTitle"></div>
+        </section>
       </div>
 
-      <div class="fb-step"><i>叁</i><span>快捷标签（最多选 4 项）</span></div>
-      <div class="fb-tags" id="fbTags"></div>
-
-      <div class="fb-step"><i>肆</i><span>详细说明（选填，500 字以内）</span></div>
-      <textarea class="fb-textarea" id="fbText" maxlength="500" placeholder="哪里好用或哪里不便，请写下具体页面、问题或建议…"></textarea>
-      <div style="text-align:right;font-size:11px;color:var(--muted-solid);margin-top:3px"><span id="fbCharCnt">0</span> / 500</div>
+      <section class="fb-section">
+        <div class="fb-section-hd"><label for="fbText">详细说明</label><small>选填</small></div>
+        <textarea class="fb-textarea" id="fbText" maxlength="500" aria-describedby="fbChars" placeholder="可以写下遇到问题的页面、操作步骤，或你希望改进的地方。"></textarea>
+        <p class="fb-char-count" id="fbChars"><span id="fbCharCnt">0</span> / 500</p>
+      </section>
     </div>
 
     <div class="fb-body" id="fbHistView" hidden>
       <div id="fbHistList"></div>
     </div>
 
-    <div class="fb-foot">
-      <span style="font-size:11.5px;color:var(--muted-solid)" id="fbFootNote">反馈记录保存在当前浏览器</span>
-      <div style="display:flex;gap:8px">
+    <footer class="fb-foot">
+      <span id="fbFootNote">反馈记录保存在当前浏览器</span>
+      <div class="fb-foot-actions">
         <button type="button" class="btn" id="btnFbCancel">取消</button>
         <button type="button" class="btn primary" id="btnFbSubmit">提交反馈</button>
       </div>
-    </div>
+    </footer>
   </div>
 </div>
 
@@ -2157,10 +2303,12 @@
 
 <script src="/static/workbench-image.js" defer></script>
 <script src="/static/collation-review.js?v=3" defer></script>
-<script src="/static/guest-identity.js?v=2" defer></script>
-<script src="/static/workbench.js?v=audit-4" defer></script>
-<script src="/static/excerpts-source.js?v=1" defer></script>
-<script src="/static/excerpts.js?v=4" defer></script>
-<script src="/static/workbench-views.js?v=excerpt-2" defer></script>
+<script src="/static/guest-identity.js?v=3" defer></script>
+<script src="/static/workbench.js?v=plain-workbench-3" defer></script>
+<script src="/static/excerpts-source.js?v=2" defer></script>
+<script src="/static/excerpts.js?v=6" defer></script>
+<script src="/static/plain-reading.js?v=workbench-4" defer></script>
+<script src="/static/chat-tools.js?v=2" defer></script>
+<script src="/static/workbench-views.js?v=room-tools-3" defer></script>
 </body>
 </html>

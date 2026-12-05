@@ -66,7 +66,7 @@ def chat_messages(messages: List[dict],
     失败（超时 / 连接失败 / 模型缺失 / 返回空）一律返回 None，由上层降级，
     绝不返回伪造文本。
     """
-    if not CONFIG.llm.enabled:
+    if not CONFIG.llm.enabled or not CONFIG.llm.is_local():
         return None
     if not messages:
         return None
@@ -100,7 +100,7 @@ def chat(query: str, evidences: List[Evidence]) -> Optional[str]:
 
     超时、连接失败、模型缺失等都吞掉并返回 None，调用方据此回退。
     """
-    if not CONFIG.llm.enabled:
+    if not CONFIG.llm.enabled or not CONFIG.llm.is_local():
         return None
     if not (evidences or []):
         return None
@@ -139,4 +139,4 @@ def chat(query: str, evidences: List[Evidence]) -> Optional[str]:
 
 def llm_available() -> bool:
     """轻量探活：只判断配置是否启用，不实际调用模型（避免每次问答都发探测请求）。"""
-    return CONFIG.llm.enabled
+    return CONFIG.llm.enabled and CONFIG.llm.is_local()
