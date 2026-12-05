@@ -6,7 +6,7 @@ import numpy as np
 
 from app.schemas import Block, source_hash_of
 from ocr import layout
-from ocr.frame import detect_body_frames, recognize_with_frame_isolation
+from ocr.frame import _find_spread_split_x, detect_body_frames, recognize_with_frame_isolation
 
 
 def make_block(name, bbox, kind="paragraph"):
@@ -33,6 +33,52 @@ class TestFrameIsolation(unittest.TestCase):
         for frame, expected in zip(frames, ([520, 100, 998, 540], [2, 100, 480, 540])):
             for actual, target in zip(frame["bbox"], expected):
                 self.assertLessEqual(abs(actual - target), 5)
+
+    def test_offset_gutter_preserves_both_frames(self):
+        for left_end, right_start in ((430, 470), (530, 570)):
+            with self.subTest(left_end=left_end):
+                img = np.full((600, 1000, 3), 255, np.uint8)
+                for x0, x1 in ((20, left_end), (right_start, 980)):
+                    cv2.rectangle(img, (x0, 100), (x1, 540), (0, 0, 0), 1)
+                frames = detect_body_frames(img)
+                self.assertEqual([f['half'] for f in frames], ['R', 'L'])
+                self.assertLessEqual(abs(frames[0]['bbox'][0] - right_start), 5)
+                self.assertLessEqual(abs(frames[1]['bbox'][2] - left_end), 5)
+                self.assertLess(frames[1]['bbox'][2], frames[0]['bbox'][0])
+
+    def test_no_evidence_for_gutter_falls_back_to_center(self):
+        binary = np.zeros((600, 1000), np.uint8)
+        self.assertEqual(_find_spread_split_x(binary, binary, 600, 1000), 500)
+        binary[24:72, 445:455] = 255
+        self.assertEqual(_find_spread_split_x(binary, np.zeros_like(binary), 600, 1000), 500)
+        binary[552:588, 445:455] = 255
+        self.assertEqual(_find_spread_split_x(binary, np.zeros_like(binary), 600, 1000), 450)
+        self.assertEqual(detect_body_frames(np.full((600, 1000), 255, np.uint8)), [])
+
+    def test_broken_corners_recover_outer_bounds(self):
+        img = np.full((600, 1000, 3), 255, np.uint8)
+        for x0, x1 in ((20, 480), (520, 980)):
+            for x in (x0, x1):
+                cv2.line(img, (x, 100), (x, 540), (0, 0, 0), 2)
+            for y in (100, 540):
+                cv2.line(img, (x0, y), (x0 + 42, y + 2), (0, 0, 0), 2)
+                cv2.line(img, (x0 + 52, y + 2), (x1 - 52, y + 2), (0, 0, 0), 2)
+                cv2.line(img, (x1 - 42, y + 2), (x1, y), (0, 0, 0), 2)
+        frames = detect_body_frames(img)
+        self.assertEqual(len(frames), 2)
+        for frame, (left, right) in zip(frames, ((520, 980), (20, 480))):
+            self.assertLessEqual(frame["bbox"][0], left + 4)
+            self.assertGreaterEqual(frame["bbox"][2], right - 4)
+
+    def test_short_border_fragment_does_not_expand_without_corner_evidence(self):
+        img = np.full((600, 1000, 3), 255, np.uint8)
+        for x0, x1 in ((65, 435), (565, 935)):
+            cv2.rectangle(img, (x0, 100), (x1, 540), (0, 0, 0), 2)
+        # A short vertical remnant and an unrelated line only at the top.
+        cv2.line(img, (20, 220), (20, 300), (0, 0, 0), 2)
+        cv2.line(img, (20, 100), (55, 100), (0, 0, 0), 2)
+        frames = detect_body_frames(img)
+        self.assertGreaterEqual(frames[1]["bbox"][0], 60)
 
     def test_no_frame(self):
         img = np.full((600, 500, 3), 255, np.uint8)

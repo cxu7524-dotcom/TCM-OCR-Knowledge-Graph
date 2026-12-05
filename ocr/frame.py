@@ -13,6 +13,35 @@ from .recognize import RecognizeResult, _box_to_bbox
 from .vertical import imread_unicode
 
 
+def _find_spread_split_x(binary: np.ndarray, lines: np.ndarray, h: int, w: int) -> int:
+    """Find a gutter supported by page margins or by a gap in both borders."""
+    start, end = int(w * .40), int(w * .60)
+    # A binding shadow can be dark rather than a low-ink valley.  Require it
+    # to extend into both outer margins, away from body columns and borders.
+    top = np.mean(binary[int(h * .04):int(h * .12)] != 0, axis=0)
+    bottom = np.mean(binary[int(h * .92):int(h * .98)] != 0, axis=0)
+    shadow = np.minimum(top, bottom) > .65
+    runs = np.flatnonzero(np.diff(np.r_[False, shadow[start:end], False])) + start
+    candidates = [(a, b) for a, b in zip(runs[::2], runs[1::2])
+                  if max(2, int(w * .002)) <= b - a <= w * .025]
+    if candidates:
+        a, b = min(candidates, key=lambda run: abs((run[0] + run[1]) / 2 - w / 2))
+        return int((a + b) // 2)
+
+    # Both upper and lower horizontal frame lines should stop at the gutter.
+    upper = np.any(lines[int(h * .04):int(h * .45)] != 0, axis=0)
+    lower = np.any(lines[int(h * .55):int(h * .98)] != 0, axis=0)
+    covered = upper | lower
+    runs = np.flatnonzero(np.diff(np.r_[False, ~covered[start:end], False])) + start
+    candidates = [(a, b) for a, b in zip(runs[::2], runs[1::2])
+                  if b - a >= max(4, int(w * .01)) and a > start and b < end
+                  and upper[a - 1] and lower[a - 1] and upper[b] and lower[b]]
+    if candidates:
+        a, b = max(candidates, key=lambda run: run[1] - run[0])
+        return int((a + b) // 2)
+    return w // 2
+
+
 def detect_body_frames(img: np.ndarray) -> List[Dict[str, Any]]:
     if img is None or not isinstance(img, np.ndarray) or img.size == 0 or img.ndim not in (2, 3):
         return []
@@ -24,7 +53,11 @@ def detect_body_frames(img: np.ndarray) -> List[Dict[str, Any]]:
                                    cv2.THRESH_BINARY_INV, 31, 15)
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(40, w // 6), 1))
     lines = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel)
-    regions = [("R", w // 2, w), ("L", 0, w // 2)] if w >= h * .98 else [("ALL", 0, w)]
+    if w >= h * .98:
+        split_x = _find_spread_split_x(binary, lines, h, w)
+        regions = [("R", split_x, w), ("L", 0, split_x)]
+    else:
+        regions = [("ALL", 0, w)]
     frames = []
     for half, hx0, hx1 in regions:
         hw = hx1 - hx0
@@ -45,6 +78,37 @@ def detect_body_frames(img: np.ndarray) -> List[Dict[str, Any]]:
         fx0, fx1 = int(xs[0]) + hx0, int(xs[-1]) + hx0
         if fx1 - fx0 < hw * .68:
             continue
+        if len(regions) == 2:
+            # Compare short horizontal segments in wider bands at both ends.
+            # Agreement at both ends keeps isolated marks and the gutter from
+            # extending a frame; the search is bounded to a fraction of a leaf.
+            depth = max(6, int((by - ty) * .05))
+            short_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(20, int(hw * .06)), 1))
+            short_lines = cv2.morphologyEx(binary[:, hx0:hx1], cv2.MORPH_OPEN, short_kernel)
+            supports = []
+            for y in (ty, by):
+                strip = short_lines[max(0, y - depth):min(h, y + depth + 1)]
+                supports.append(np.any(strip, axis=0))
+            common = supports[0] & supports[1]
+            vertical_kernel = cv2.getStructuringElement(cv2.MORPH_RECT,
+                                                        (1, max(40, int((by - ty) * .25))))
+            vertical = cv2.morphologyEx(binary[ty:by, hx0:hx1], cv2.MORPH_OPEN, vertical_kernel)
+            vertical_candidates = np.count_nonzero(vertical, axis=0) >= .45 * (by - ty)
+            # Allow a small corner gap when associating a vertical edge with
+            # the independently detected horizontal lines.
+            corner = max(2, int(hw * .035))
+            near = [cv2.dilate(v.astype(np.uint8)[None, :],
+                               np.ones((1, 2 * corner + 1), np.uint8))[0].astype(bool)
+                    for v in supports]
+            common |= vertical_candidates & near[0] & near[1]
+            candidates = np.flatnonzero(common) + hx0
+            limit = int(hw * .20)
+            left = candidates[(candidates >= max(hx0, fx0 - limit)) & (candidates < fx0)]
+            right = candidates[(candidates > fx1) & (candidates <= min(hx1 - 1, fx1 + limit))]
+            if len(left):
+                fx0 = int(left[0])
+            if len(right):
+                fx1 = int(right[-1])
         if len(regions) == 1:
             if np.any(proj[0:max(0, ty - 20)] > hw * 0.35):
                 return []

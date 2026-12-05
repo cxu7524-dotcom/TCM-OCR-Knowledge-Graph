@@ -38,8 +38,9 @@ class OcrConfigDefaultsTests(unittest.TestCase):
             "int(CONFIG.summary()['ocr_col_seg_jiazhu']), int(o.deshowthrough), "
             "int(CONFIG.summary()['ocr_deshowthrough']))"
         )
-        self.assertEqual(subprocess.check_output([sys.executable, "-c", code], env=env, text=True).strip(), "1 0 0 0 0 1 1 1 1")
+        self.assertEqual(subprocess.check_output([sys.executable, "-c", code], env=env, text=True).strip(), "1 1 0 0 0 1 1 1 1")
         env["TCM_OCR_CTC_RERANK"] = "0"
+        env["TCM_OCR_FRAME_ISOLATE"] = "0"
         env["TCM_OCR_COL_SEG_JIAZHU"] = "0"
         env["TCM_OCR_DESHOWTHROUGH"] = "0"
         self.assertEqual(subprocess.check_output([sys.executable, "-c", code], env=env, text=True).strip(), "0 0 0 0 0 0 0 0 0")

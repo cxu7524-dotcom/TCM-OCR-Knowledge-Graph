@@ -129,7 +129,8 @@ class OcrConfig:
     ctc_rerank: bool = _env_bool("OCR_CTC_RERANK", True)
     # 竖排逐列检测（P1）：竖排页先切列再逐列识别；=0 时完全回到整页识别，便于 A/B
     vertical_split: bool = _env_bool("OCR_VERTICAL_SPLIT", True)
-    frame_isolate: bool = _env_bool("OCR_FRAME_ISOLATE", False)
+    # 2026-12-05：经 8 部医书跨书回归晋升默认；TCM_OCR_FRAME_ISOLATE=0 可关闭。
+    frame_isolate: bool = _env_bool("OCR_FRAME_ISOLATE", True)
     remove_grid: bool = _env_bool("OCR_REMOVE_GRID", False)
     strip_kunten: bool = _env_bool("OCR_STRIP_KUNTEN", False)
     # Soft show-through suppression defaults on; set TCM_OCR_DESHOWTHROUGH=0 to disable.
