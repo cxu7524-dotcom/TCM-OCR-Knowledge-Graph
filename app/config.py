@@ -112,6 +112,14 @@ class OcrConfig:
     auto_fallback=True 时，声明的后端依赖不可用会自动降级到 stub 并显式标注。
     """
 
+    vlm_review_enabled: bool = _env_bool("OCR_VLM_REVIEW", False)
+    vlm_review_max_per_page: int = _env_int("OCR_VLM_MAX_PER_PAGE", 4)
+    vlm_review_pad_x: int = _env_int("OCR_VLM_PAD_X", 8)
+    vlm_review_pad_y: int = _env_int("OCR_VLM_PAD_Y", 16)
+    vlm_review_min_conf: float = _env_float("OCR_VLM_MIN_CONF", 0.70)
+    vlm_review_timeout: int = _env_int("OCR_VLM_TIMEOUT", 60)
+    vlm_review_workers: int = _env_int("OCR_VLM_WORKERS", 4)
+    vlm_review_cache_dir: str = _env("OCR_VLM_CACHE_DIR", "data/store/vlm_cache")
     backend: str = _env("OCR_BACKEND", "rapidocr")
     lang: str = _env("OCR_LANG", "ch")
     # 低置信过滤阈值。早期实测：默认 0.50 会把表格页 score≈0.37~0.47 的

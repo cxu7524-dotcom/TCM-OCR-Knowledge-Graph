@@ -232,6 +232,45 @@ def _attach_dual_track(image_path: str, pid: str, blocks, rec: RecognizeResult,
             "dual_track_run": bool(out.get("attempted"))}
 
 
+def _apply_vlm_review(image_path, blocks, dual):
+    if not CONFIG.ocr.vlm_review_enabled:
+        return blocks, {"vlm_review_status": "not_run", "vlm_review_audit": None}
+    try:
+        from copy import deepcopy
+        from .vertical import imread_unicode
+        from .vlm_review import run_vlm_review
+        image = imread_unicode(image_path)
+        if image is None:
+            raise ValueError("image unavailable")
+        candidate = deepcopy(blocks)
+        cfg = CONFIG.ocr
+        status, audit = run_vlm_review(
+            image, candidate, dual_track_evidence=dual.get("dual_track_evidence"),
+            dual_track_audit=dual.get("dual_track_audit"),
+            max_per_page=cfg.vlm_review_max_per_page, pad_x=cfg.vlm_review_pad_x,
+            pad_y=cfg.vlm_review_pad_y, min_conf=cfg.vlm_review_min_conf,
+            timeout=cfg.vlm_review_timeout, workers=cfg.vlm_review_workers,
+            cache_dir=cfg.vlm_review_cache_dir)
+        changes = {a["block_ref"]: a for a in audit if a["applied"]}
+        updated = []
+        for block in candidate:
+            if block.block_ref in changes:
+                a = changes[block.block_ref]
+                if block.text != a["before_ocr"]:
+                    raise ValueError("review target changed")
+                if not block.text_original:
+                    block.text_original = block.text
+                block.text = block.quote = a["applied_ocr"]
+                block.text_norm = block.text
+                block.source_hash = source_hash_of(block.page_id, block.line_id, block.bbox, block.text)
+                updated.append(block)
+        if updated and cfg.normalize_enabled:
+            normalize.normalize_blocks(updated)
+        return candidate, {"vlm_review_status": status, "vlm_review_audit": audit}
+    except Exception:
+        return blocks, {"vlm_review_status": "failed", "vlm_review_audit": []}
+
+
 def run_ocr(image_path: str = "", page_id: Optional[str] = None,
             backend: Optional[str] = None) -> OCRResult:
     """OCR 流水线入口。
@@ -342,6 +381,7 @@ def run_ocr(image_path: str = "", page_id: Optional[str] = None,
                 notes.append(f"列内分段夹注重组：{len(traces)} 块（scale={CONFIG.ocr.col_seg_jiazhu_scale}, thin={CONFIG.ocr.col_seg_jiazhu_thin}）")
             except Exception as exc:
                 notes.append(f"列内分段夹注重组：异常已隔离（{type(exc).__name__}）")
+        blocks, vlm = _apply_vlm_review(image_path, blocks, dual)
         return OCRResult(
             page_id=pid, image_path=image_path, width=width, height=height,
             blocks=blocks, tables=tables, layout=lay,
@@ -349,7 +389,7 @@ def run_ocr(image_path: str = "", page_id: Optional[str] = None,
             source_hash=source_hash_of("ocr", pid, image_path, rec.engine),
             notes=notes + ([] if not rec.is_demo else [CONFIG.demo_badge]),
             created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            **dual,
+            **dual, **vlm,
         )
     except Exception as exc:
         demo = load_demo_ocr(pid, image_path)

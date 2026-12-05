@@ -38,6 +38,7 @@ CURATION_KINDS = ("continuation_link", "formula_field_edit", "unresolved_resolve
 # 双轨小字（阶段七）：状态枚举 + 无证据的三种状态。
 # 语义以状态为准；dual_track_run 只表示「本次是否尝试运行」，不参与展示判断。
 DUAL_TRACK_STATUSES = ("not_run", "completed", "partial", "failed", "skipped")
+VLM_REVIEW_STATUSES = ("not_run", "completed", "partial", "failed", "skipped")
 DUAL_TRACK_NO_EVIDENCE = ("not_run", "failed", "skipped")
 
 
@@ -288,10 +289,14 @@ class OCRResult(_Record):
     dual_track_evidence: Optional[List[Dict[str, Any]]] = None
     dual_track_audit: Optional[List[Dict[str, Any]]] = None
     dual_track_run: bool = False
+    vlm_review_status: str = "not_run"
+    vlm_review_audit: Optional[List[Dict[str, Any]]] = None
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any] | None):
         d = dict(d or {})
+        d.setdefault("vlm_review_status", "not_run")
+        d.setdefault("vlm_review_audit", None)
         d["blocks"] = [b if isinstance(b, Block) else Block.from_dict(b)
                        for b in d.get("blocks", [])]
         d["tables"] = [t if isinstance(t, TableStruct) else TableStruct.from_dict(t)
