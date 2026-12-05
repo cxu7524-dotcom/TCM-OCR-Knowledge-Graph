@@ -23,12 +23,16 @@ from app.config import CONFIG, PROJECT_ROOT
 from .column_jiazhu import has_herb_entity
 from .normalize import normalize_text
 
-PROMPT_VERSION = 'targeted-vlm-v2'
+PROMPT_VERSION = 'targeted-vlm-v3'
 _FORMULA_TITLE_RE = re.compile(r'^[\u3400-\u9fff\uf900-\ufaff]{1,15}[湯汤散丸膏丹飲饮方劑剂][加減减]?$')
 NOISE = re.compile(r'[A-Za-z0-9!?/\\()\-\ufffd]')
 UNITS = re.compile(r'[兩两錢钱分厘銖铢升合斗枚粒片箇个斤盞盏]')
 CJK = re.compile(r'[\u3400-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f]')
+PUNCT = re.compile(r'[，。、；：？！「」『』《》〈〉（）]')
 SYSTEM = '逐字对照裁剪原图与原 OCR，仅修正肉眼清晰可辨的错字或漏识的双行小字夹注。裁剪图左右边缘若露出相邻列残字，严禁抄录相邻列，仅对照并修正原 OCR 对应的主列文本。按古籍竖排从右到左、从上到下输出，after_ocr 必须输出单行连续文本，不含换行符和多余空格，不含解释。模糊或不可辨字符保留原 OCR 或设 needs_review 为 true。严禁凭医学常识脑补图上没有的药材或剂量。只返回严格 JSON：{"after_ocr":"...","changed":true,"needs_review":false,"confidence":0.9,"notes":"..."}。'
+
+
+SYSTEM += '原图无标点时严禁自行添加逗号、句号、顿号、问号等现代标点符号。严格保持原图繁简字形，不要将原图繁体字擅自改为简体字。若遇双行小字夹注，按先右小行、后左小行依次输出。'
 
 
 def _evidence_hits(block, evidence):
@@ -66,8 +70,10 @@ def select_vlm_candidates(blocks, image_shape, *, extra_line_ids=None, dual_trac
             if reasons:
                 selected.append({'block': b, 'line_id': b.line_id, 'block_ref': b.block_ref, 'bbox': list(b.bbox), 'trigger_reasons': reasons, 'priority_score': score, '_order': i})
             continue
-        tracks = any(isinstance(s, dict) and any(s.get(k) in ('dual_right', 'dual_left', 'single_track') for k in ('seg_type', 'kind', 'type', 'role', 'track')) for s in b.segments or [])
-        if (tracks and conf < .78) or _evidence_hits(b, (dual_track_evidence or []) + (dual_track_audit or [])) or (med and b.bbox[2] - b.bbox[0] < .72 * med):
+        segment_types = {s.get(k) for s in b.segments or [] if isinstance(s, dict) for k in ('seg_type', 'kind', 'type', 'role', 'track') if isinstance(s.get(k), str)}
+        dual_tracks = bool(segment_types & {'dual_right', 'dual_left'})
+        single_track = 'single_track' in segment_types
+        if (dual_tracks and conf < .92) or (single_track and conf < .86) or _evidence_hits(b, (dual_track_evidence or []) + (dual_track_audit or [])) or (med and b.bbox[2] - b.bbox[0] < .72 * med):
             reasons.append('jiazhu_or_ocr_anomaly'); score += 100
         uncommon = any(unicodedata.category(ch) in ('Co', 'Cn') or 0xf900 <= ord(ch) <= 0xfaff or 0x3400 <= ord(ch) < 0x4e00 or ch == '\ufffd' for ch in text)
         if _FORMULA_TITLE_RE.fullmatch(text.strip()) and (conf < .94 or uncommon or NOISE.search(text)):
@@ -124,8 +130,11 @@ def apply_vlm_guard(before_ocr, response_obj, *, min_conf=.70):
     else:
         after = re.sub(r'\s+', '', after)
         before = re.sub(r'\s+', '', before_ocr)
+        if not PUNCT.search(before):
+            after = PUNCT.sub('', after)
         bc, ac = len(CJK.findall(before)), len(CJK.findall(after))
-        if after == before: reason = 'unchanged_text'
+        if not after: reason = 'empty_or_multiline'
+        elif after == before: reason = 'unchanged_text'
         elif bc >= 6 and len(NOISE.findall(before)) / max(len(before), 1) < .5 and len(after) < .45 * len(before): reason = 'excessive_truncation'
         elif normalize_text(after) == normalize_text(before): reason = 'variant_only'
         elif (Counter(NOISE.findall(after)) - Counter(NOISE.findall(before))) or ac == 0 or (ac / max(len(after), 1) < bc / max(len(before), 1) - .15 and ac / max(len(after), 1) < .75): reason = 'cjk_ratio_drop_or_ascii_noise'

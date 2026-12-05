@@ -42,7 +42,7 @@ def transport_result(obj):
 class VlmReviewTests(unittest.TestCase):
     def test_guard_cases(self):
         before = '甘草黃芩人參白术'
-        cases = [({'changed': False}, 'changed_not_true'), ({'needs_review': True}, 'needs_review_or_missing'), ({'confidence': .4}, 'invalid_or_low_confidence'), ({'confidence': True}, 'invalid_or_low_confidence'), ({'confidence': float('nan')}, 'invalid_or_low_confidence'), ({'after_ocr': '解释：这是甘草'}, 'explanation_or_markdown'), ({'after_ocr': '```甘草```'}, 'explanation_or_markdown'), ({'after_ocr': '甘' * 100}, 'excessive_length'), ({'after_ocr': '甘草'}, 'excessive_truncation'), ({'after_ocr': '甘草黃芩人參白术A'}, 'cjk_ratio_drop_or_ascii_noise'), ({'after_ocr': '！！！！！！！！'}, 'cjk_ratio_drop_or_ascii_noise')]
+        cases = [({'changed': False}, 'changed_not_true'), ({'needs_review': True}, 'needs_review_or_missing'), ({'confidence': .4}, 'invalid_or_low_confidence'), ({'confidence': True}, 'invalid_or_low_confidence'), ({'confidence': float('nan')}, 'invalid_or_low_confidence'), ({'after_ocr': '解释：这是甘草'}, 'explanation_or_markdown'), ({'after_ocr': '```甘草```'}, 'explanation_or_markdown'), ({'after_ocr': '甘' * 100}, 'excessive_length'), ({'after_ocr': '甘草'}, 'excessive_truncation'), ({'after_ocr': '甘草黃芩人參白术A'}, 'cjk_ratio_drop_or_ascii_noise'), ({'after_ocr': '！！！！！！！！'}, 'empty_or_multiline')]
         for change, reason in cases:
             with self.subTest(reason=reason, change=change):
                 r = response('甘草黃芩人參白朮'); r.update(change)
@@ -50,6 +50,24 @@ class VlmReviewTests(unittest.TestCase):
                 self.assertFalse(got['applied']); self.assertEqual(got['fallback_reason'], reason); self.assertEqual(got['applied_ocr'], before)
         self.assertEqual(apply_vlm_guard('甘草兩錢', response('甘草两钱'))['fallback_reason'], 'variant_only')
         self.assertTrue(apply_vlm_guard('甘草黃芩', response('甘草黃連'))['applied'])
+
+    def test_guard_punctuation(self):
+        unchanged = apply_vlm_guard('甘草黃芩', response('甘草，黃芩。'))
+        self.assertFalse(unchanged['applied'])
+        self.assertEqual(unchanged['fallback_reason'], 'unchanged_text')
+
+        variant = apply_vlm_guard('甘草三錢', response('甘草三钱。'))
+        self.assertFalse(variant['applied'])
+        self.assertEqual(variant['fallback_reason'], 'variant_only')
+
+        corrected = apply_vlm_guard('甘草黃芩', response('甘草，黃连。'))
+        self.assertTrue(corrected['applied'])
+        self.assertEqual(corrected['applied_ocr'], '甘草黃连')
+
+        existing = apply_vlm_guard('甘草，黃芩', response('甘草，黃连。'))
+        self.assertTrue(existing['applied'])
+        self.assertEqual(existing['applied_ocr'], '甘草，黃连。')
+        self.assertEqual(apply_vlm_guard('甘草', response('，。'))['fallback_reason'], 'empty_or_multiline')
 
     def test_crop_neighbours(self):
         center = block(bbox=[20, 10, 30, 90]); left = block('l', bbox=[8, 10, 18, 90]); right = block('r', bbox=[32, 10, 42, 90])
@@ -64,6 +82,17 @@ class VlmReviewTests(unittest.TestCase):
         self.assertEqual(len(rows), 2); self.assertEqual(rows[0]['line_id'], 'c'); self.assertGreater(rows[0]['priority_score'], rows[1]['priority_score'])
         a.segments = [{'seg_type': 'dual_right'}]
         self.assertIn('jiazhu_or_ocr_anomaly', select_vlm_candidates([a], (100, 100))[0]['trigger_reasons'])
+
+    def test_track_confidence_thresholds(self):
+        for track, confidence, expected in [('dual_right', .85, True), ('dual_right', .95, False),
+                                             ('dual_left', .91, True), ('dual_left', .92, False),
+                                             ('single_track', .85, True), ('single_track', .86, False)]:
+            with self.subTest(track=track, confidence=confidence):
+                b = block(text='普通文字', conf=confidence)
+                b.segments = [{'seg_type': track}]
+                rows = select_vlm_candidates([b], (100, 100))
+                reasons = [reason for row in rows for reason in row['trigger_reasons']]
+                self.assertEqual('jiazhu_or_ocr_anomaly' in reasons, expected)
 
     def test_cache_and_errors(self):
         im = Image.new('RGB', (100, 100)); b = block(); calls = []
