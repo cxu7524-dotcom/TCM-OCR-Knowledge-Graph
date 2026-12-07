@@ -1,4 +1,5 @@
 import json
+import io
 import os
 from dataclasses import replace
 from pathlib import Path
@@ -40,6 +41,76 @@ def transport_result(obj):
 
 
 class VlmReviewTests(unittest.TestCase):
+    def test_targeted_triggers_and_focus(self):
+        b = block(text='雨二', bbox=[10, 10, 40, 70], conf=.99)
+        row = select_vlm_candidates([b], (1200, 100))[0]
+        self.assertIn('dose_unit_glyph_confusion', row['trigger_reasons'])
+        self.assertIn('dose_order_or_numeral_confusion', row['trigger_reasons'])
+        self.assertEqual((row['focus_bbox'], row['focus_span']), (b.bbox, (0, 2)))
+        b = block(text='白芍人參半夏石膏麥冬入各', bbox=[10, 0, 40, 1156], conf=.99)
+        row = select_vlm_candidates([b], (1200, 100))[0]
+        self.assertIn('dose_order_or_numeral_confusion', row['trigger_reasons'])
+        self.assertEqual(row['focus_span'], (len(b.text)-2, len(b.text)))
+        self.assertGreater(row['focus_bbox'][1], 800)
+        b = block(text='亦權宜之用方見小見急驚門', conf=.99)
+        b.segments = [{'seg_type':'large', 'text':'亦權宜之用', 'bbox':[10, 0, 40, 40]},
+                      {'seg_type':'dual_right', 'text':'方見小見急驚門', 'bbox':[25, 40, 40, 90]}]
+        row = select_vlm_candidates([b], (100, 100))[0]
+        self.assertIn('xref_jiazhu_glyph_confusion', row['trigger_reasons'])
+        self.assertEqual(row['focus_bbox'], [25, 40, 40, 90])
+        self.assertEqual(b.text[slice(*row['focus_span'])], '小見')
+        for text in ['雨水', '雨後', '為末入藥溫服', '方見本門', '二兩', '各八', '小兒', '方見小兒急驚門', '一錢二分', '三分五厘', '二兩五錢']:
+            with self.subTest(text=text):
+                rows = select_vlm_candidates([block(text=text, conf=.99)], (100, 100))
+                self.assertFalse(any('glyph_confusion' in r or r == 'dose_order_or_numeral_confusion' for row in rows for r in row['trigger_reasons']))
+
+    def test_focus_guard_and_mutation(self):
+        self.assertEqual(apply_vlm_guard('雨二', response('二'))['fallback_reason'], 'short_block_truncation')
+        self.assertFalse(apply_vlm_guard('雨二', response('不可辨二'))['applied'])
+        r = response('二兩'); r['needs_review'] = True
+        self.assertFalse(apply_vlm_guard('雨二', r)['applied'])
+        self.assertTrue(apply_vlm_guard('雨二', response('二兩'))['dose_mutation'])
+        self.assertFalse(apply_vlm_guard('方見小見', response('方見小兒'))['dose_mutation'])
+        before = '白芍人參半夏石膏麥冬入各'
+        r = apply_vlm_guard(before, response('人參半夏石膏麥冬各八'), focus_span=(len(before)-2, len(before)))
+        self.assertEqual(r['fallback_reason'], 'non_target_body_modified')
+
+    def test_dual_images_and_cache_inputs(self):
+        image = Image.new('RGB', (100, 100), 'white'); b = block(text='雨二', conf=.99)
+        calls = []
+        def send(payload):
+            calls.append(payload); return transport_result(response('二兩'))
+        with writable_tempdir() as tmp:
+            _, first = run_vlm_review(image, [b], cache_dir=tmp, transport=send)
+            _, cached = run_vlm_review(image, [b], cache_dir=tmp, transport=send)
+            self.assertTrue(first[0]['dual_image']); self.assertTrue(cached[0]['cache_hit'])
+            content = calls[0]['messages'][1]['content']
+            images = [item for item in content if item['type'] == 'image_url']
+            self.assertEqual(len(images), 2)
+            import base64
+            focused = Image.open(io.BytesIO(base64.b64decode(images[1]['image_url']['url'].split(',')[1])))
+            self.assertEqual(focused.size, (66, 276))
+            with patch('ocr.vlm_review.crop_focus_for_vlm', return_value=([0, 0, 1, 1], b'changed')):
+                run_vlm_review(image, [b], cache_dir=tmp, transport=send)
+            with patch('ocr.vlm_review.PROMPT_VERSION', 'another-version'):
+                run_vlm_review(image, [b], cache_dir=tmp, transport=send)
+            self.assertEqual(len(calls), 3)
+
+    def test_pipeline_segment_sync_and_unsafe_alignment(self):
+        b = block(text='亦權宜之用方見小見急驚門')
+        b.segments = [{'text':'亦權宜之用'}, {'text':'方見小見急驚門', 'seg_type':'dual_right'}]
+        cfg = replace(pipeline.CONFIG.ocr, vlm_review_enabled=True)
+        review = {'line_id':'a', 'block_ref':b.block_ref, 'before_ocr':b.text, 'applied_ocr':'亦權宜之用方見小兒急驚門', 'applied':True}
+        with patch.object(pipeline, 'CONFIG', replace(pipeline.CONFIG, ocr=cfg)), patch('ocr.vertical.imread_unicode', return_value=Image.new('RGB', (100,100))), patch('ocr.vlm_review.run_vlm_review', return_value=('completed', [review])):
+            updated, fields = pipeline._apply_vlm_review('unused', [b], {})
+        self.assertEqual(''.join(s['text'] for s in updated[0].segments), updated[0].text)
+        self.assertTrue(updated[0].segments[1]['vlm_reviewed'])
+        self.assertEqual(updated[0].segments[1]['text_norm'], pipeline.normalize.normalize_text('方見小兒急驚門'))
+        b.segments[0]['text'] = '不匹配'
+        with patch.object(pipeline, 'CONFIG', replace(pipeline.CONFIG, ocr=cfg)), patch('ocr.vertical.imread_unicode', return_value=Image.new('RGB', (100,100))), patch('ocr.vlm_review.run_vlm_review', return_value=('completed', [review])):
+            updated, fields = pipeline._apply_vlm_review('unused', [b], {})
+        self.assertEqual(updated[0].text, b.text)
+        self.assertEqual(fields['vlm_review_audit'][0]['fallback_reason'], 'segment_alignment_failed')
     def test_guard_cases(self):
         before = '甘草黃芩人參白术'
         cases = [({'changed': False}, 'changed_not_true'), ({'needs_review': True}, 'needs_review_or_missing'), ({'confidence': .4}, 'invalid_or_low_confidence'), ({'confidence': True}, 'invalid_or_low_confidence'), ({'confidence': float('nan')}, 'invalid_or_low_confidence'), ({'after_ocr': '解释：这是甘草'}, 'explanation_or_markdown'), ({'after_ocr': '```甘草```'}, 'explanation_or_markdown'), ({'after_ocr': '甘' * 100}, 'excessive_length'), ({'after_ocr': '甘草'}, 'excessive_truncation'), ({'after_ocr': '甘草黃芩人參白术A'}, 'cjk_ratio_drop_or_ascii_noise'), ({'after_ocr': '！！！！！！！！'}, 'empty_or_multiline')]

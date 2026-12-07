@@ -23,7 +23,7 @@ from app.config import CONFIG, PROJECT_ROOT
 from .column_jiazhu import has_herb_entity
 from .normalize import normalize_text
 
-PROMPT_VERSION = 'targeted-vlm-v3'
+PROMPT_VERSION = 'targeted-vlm-v4'
 _FORMULA_TITLE_RE = re.compile(r'^[\u3400-\u9fff\uf900-\ufaff]{1,15}[湯汤散丸膏丹飲饮方劑剂][加減减]?$')
 NOISE = re.compile(r'[A-Za-z0-9!?/\\()\-\ufffd]')
 UNITS = re.compile(r'[兩两錢钱分厘銖铢升合斗枚粒片箇个斤盞盏]')
@@ -33,6 +33,50 @@ SYSTEM = '逐字对照裁剪原图与原 OCR，仅修正肉眼清晰可辨的错
 
 
 SYSTEM += '原图无标点时严禁自行添加逗号、句号、顿号、问号等现代标点符号。严格保持原图繁简字形，不要将原图繁体字擅自改为简体字。若遇双行小字夹注，按先右小行、后左小行依次输出。'
+SYSTEM += '请开放转写可见字形，不要从预设词表强制选择。原图模糊或无法确定时必须返回 needs_review: true，且 after_ocr 保持原 OCR。'
+
+_NUM = '一二三四五六七八九十半'
+_DOSE_UNIT = re.compile(r'[' + _NUM + r']雨|雨[' + _NUM + r']|[' + _NUM + r']丙|[錢钱分兩两][−\-]')
+_DOSE_ORDER = re.compile(r'入各|各入|雨[' + _NUM + r']|[錢钱分片][' + _NUM + r']')
+_XREF = re.compile(r'小見(?=.{0,8}(?:門|急驚))')
+
+
+def _targeted_hits(block):
+    text = block.text or ''
+    hits = []
+    for pattern, reason, score in ((_DOSE_UNIT, 'dose_unit_glyph_confusion', 220),
+                                   (_DOSE_ORDER, 'dose_order_or_numeral_confusion', 200)):
+        for match in pattern.finditer(text):
+            start, end = match.span()
+            if start and text[start-1] in _NUM and text[start] in '錢钱分片':
+                continue
+            if len(text) > 4 and (end != len(text) or not has_herb_entity(text[:start])):
+                continue
+            hits.append((reason, score, match.span()))
+    if any(x in text for x in ('方見', '詳見', '卷')) or re.search(r'見.{0,12}門', text):
+        hits.extend(('xref_jiazhu_glyph_confusion', 160, m.span()) for m in _XREF.finditer(text))
+    result = []
+    for reason, score, span in hits:
+        bbox = None
+        offset = 0
+        segments = block.segments or []
+        if ''.join(str(seg.get('text', '')) for seg in segments) == text:
+            for seg in segments:
+                segtext = seg.get('text', '')
+                if offset <= span[0] and span[1] <= offset + len(segtext) and len(seg.get('bbox') or []) == 4:
+                    bbox = list(seg['bbox'])
+                    break
+                offset += len(segtext)
+        if bbox is None:
+            x1, y1, x2, y2 = block.bbox
+            if len(text) <= 4:
+                bbox = list(block.bbox)
+            else:
+                height = y2 - y1
+                bbox = [x1, max(y1, math.floor(y1 + height * span[0] / len(text)) - 6),
+                        x2, min(y2, math.ceil(y1 + height * span[1] / len(text)) + 6)]
+        result.append((reason, score, span, bbox))
+    return result
 
 
 def _evidence_hits(block, evidence):
@@ -82,8 +126,15 @@ def select_vlm_candidates(blocks, image_shape, *, extra_line_ids=None, dual_trac
             reasons.append('herb_missing_dose'); score += 40
         if conf < .78 or NOISE.search(text):
             reasons.append('low_confidence_or_noise'); score += 20
+        hits = _targeted_hits(b)
+        for reason, weight, _, _ in hits:
+            if reason not in reasons:
+                reasons.append(reason); score += weight
         if reasons:
-            selected.append({'block': b, 'line_id': b.line_id, 'block_ref': b.block_ref, 'bbox': list(b.bbox), 'trigger_reasons': reasons, 'priority_score': score, '_order': i})
+            row = {'block': b, 'line_id': b.line_id, 'block_ref': b.block_ref, 'bbox': list(b.bbox), 'trigger_reasons': reasons, 'priority_score': score, '_order': i}
+            if hits:
+                _, _, row['focus_span'], row['focus_bbox'] = max(hits, key=lambda h: h[1])
+            selected.append(row)
     selected.sort(key=lambda x: (-x['priority_score'], x['_order']))
     for row in selected:
         del row['_order']
@@ -117,7 +168,24 @@ def crop_block_for_vlm(image, block, all_blocks, *, pad_x=8, pad_y=16):
     return bounds, data.getvalue()
 
 
-def apply_vlm_guard(before_ocr, response_obj, *, min_conf=.70):
+def crop_focus_for_vlm(image, focus_bbox, *, pad=6, scale=3):
+    if pad < 0 or scale <= 0:
+        raise ValueError('invalid focus crop parameters')
+    if not isinstance(image, Image.Image):
+        import cv2
+        image = Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB) if len(image.shape) == 3 else image)
+    x1, y1, x2, y2 = focus_bbox
+    bounds = [max(0, math.floor(x1-pad)), max(0, math.floor(y1-pad)),
+              min(image.width, math.ceil(x2+pad)), min(image.height, math.ceil(y2+pad))]
+    if bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
+        raise ValueError('empty focus crop')
+    crop = image.crop(bounds)
+    crop = crop.resize((round(crop.width * scale), round(crop.height * scale)), Image.Resampling.LANCZOS)
+    data = io.BytesIO(); crop.save(data, format='PNG')
+    return bounds, data.getvalue()
+
+
+def apply_vlm_guard(before_ocr, response_obj, *, min_conf=.70, focus_span=None, trigger_reasons=None):
     r = response_obj if isinstance(response_obj, dict) else {}
     after, conf = r.get('after_ocr'), r.get('confidence')
     reason = None
@@ -125,7 +193,7 @@ def apply_vlm_guard(before_ocr, response_obj, *, min_conf=.70):
     elif r.get('needs_review') is not False: reason = 'needs_review_or_missing'
     elif isinstance(conf, bool) or not isinstance(conf, (int, float)) or not math.isfinite(conf) or not min_conf <= conf <= 1: reason = 'invalid_or_low_confidence'
     elif not isinstance(after, str) or not after.strip(): reason = 'empty_or_multiline'
-    elif any(s in after for s in ('无法辨认','无法判断','模糊','原图','无法识别','无法确定','看不清','识别结果','以下是','这是','修正后','修改后','可能是','解释','说明','```','`','**','##')): reason = 'explanation_or_markdown'
+    elif any(s in after for s in ('不可辨','无法辨认','无法判断','模糊','原图','无法识别','无法确定','看不清','识别结果','以下是','这是','修正后','修改后','可能是','解释','说明','```','`','**','##')): reason = 'explanation_or_markdown'
     elif len(after) > max(3 * len(before_ocr) + 16, 48): reason = 'excessive_length'
     else:
         after = re.sub(r'\s+', '', after)
@@ -135,10 +203,17 @@ def apply_vlm_guard(before_ocr, response_obj, *, min_conf=.70):
         bc, ac = len(CJK.findall(before)), len(CJK.findall(after))
         if not after: reason = 'empty_or_multiline'
         elif after == before: reason = 'unchanged_text'
+        elif bc in (2, 3, 4) and ((bc <= 3 and ac < bc) or (bc == 4 and ac < 2)): reason = 'short_block_truncation'
+        elif bc in (2, 3, 4) and len(before) == bc and len(after) != ac: reason = 'cjk_ratio_drop_or_ascii_noise'
+        elif focus_span is not None and bc >= 6 and (not after.startswith(before_ocr[:focus_span[0]]) or not after.endswith(before_ocr[focus_span[1]:])): reason = 'non_target_body_modified'
         elif bc >= 6 and len(NOISE.findall(before)) / max(len(before), 1) < .5 and len(after) < .45 * len(before): reason = 'excessive_truncation'
         elif normalize_text(after) == normalize_text(before): reason = 'variant_only'
         elif (Counter(NOISE.findall(after)) - Counter(NOISE.findall(before))) or ac == 0 or (ac / max(len(after), 1) < bc / max(len(before), 1) - .15 and ac / max(len(after), 1) < .75): reason = 'cjk_ratio_drop_or_ascii_noise'
-    return {'applied_ocr': before_ocr if reason else after, 'applied': reason is None, 'fallback_reason': reason}
+    from difflib import SequenceMatcher
+    proposed = after if isinstance(after, str) else before_ocr
+    dose_chars = set('一二三四五六七八九十百千半兩两錢钱分厘銖铢升合斗枚粒片箇个斤盞盏雨入')
+    mutation = any(set(before_ocr[i:j] + proposed[k:l]) & dose_chars for tag, i, j, k, l in SequenceMatcher(None, before_ocr, proposed).get_opcodes() if tag != 'equal')
+    return {'applied_ocr': before_ocr if reason else after, 'applied': reason is None, 'fallback_reason': reason, 'dose_mutation': bool(mutation)}
 
 
 def _connection():
@@ -170,22 +245,31 @@ def run_vlm_review(image, blocks, *, extra_line_ids=None, dual_track_evidence=No
     if not candidates: return 'completed', []
     connection = _connection()
     if connection is None and transport is None:
-        return 'skipped', [dict(line_id=c['line_id'], block_ref=c['block_ref'], bbox=c['bbox'], padded_bbox=None, trigger_reasons=c['trigger_reasons'], priority_score=c['priority_score'], before_ocr=c['block'].text, after_ocr=None, applied_ocr=c['block'].text, applied=False, fallback_reason='missing_or_invalid_configuration', confidence=None, cache_hit=False, latency_ms=0, prompt_tokens=0, completion_tokens=0) for c in candidates]
+        return 'skipped', [dict(line_id=c['line_id'], block_ref=c['block_ref'], bbox=c['bbox'], padded_bbox=None, trigger_reasons=c['trigger_reasons'], priority_score=c['priority_score'], before_ocr=c['block'].text, after_ocr=None, applied_ocr=c['block'].text, applied=False, fallback_reason='missing_or_invalid_configuration', confidence=None, cache_hit=False, latency_ms=0, prompt_tokens=0, completion_tokens=0, focus_bbox=c.get('focus_bbox'), focus_span=c.get('focus_span'), dual_image=False, dose_mutation=False) for c in candidates]
     base, model, key = connection or ('', os.getenv('TCM_VLM_MODEL', '').strip() or 'mock', '')
     cache = Path(cache_dir or CONFIG.ocr.vlm_review_cache_dir)
     if not cache.is_absolute(): cache = PROJECT_ROOT / cache
     def one(c):
         start = time.perf_counter(); b = c['block']; before = b.text
-        row = dict(line_id=b.line_id, block_ref=b.block_ref, bbox=list(b.bbox), padded_bbox=None, trigger_reasons=c['trigger_reasons'], priority_score=c['priority_score'], before_ocr=before, after_ocr=None, applied_ocr=before, applied=False, fallback_reason=None, confidence=None, cache_hit=False, latency_ms=0, prompt_tokens=0, completion_tokens=0)
+        row = dict(line_id=b.line_id, block_ref=b.block_ref, bbox=list(b.bbox), padded_bbox=None, trigger_reasons=c['trigger_reasons'], priority_score=c['priority_score'], before_ocr=before, after_ocr=None, applied_ocr=before, applied=False, fallback_reason=None, confidence=None, cache_hit=False, latency_ms=0, prompt_tokens=0, completion_tokens=0, focus_bbox=c.get('focus_bbox'), focus_span=c.get('focus_span'), dual_image=False, dose_mutation=False)
         try:
             bounds, raw = crop_block_for_vlm(image, b, blocks, pad_x=pad_x, pad_y=pad_y); row['padded_bbox'] = bounds
             digest = hashlib.sha256(raw).hexdigest()
-            cache_key = hashlib.sha256(json.dumps([model, digest, before, PROMPT_VERSION], ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+            focus_raw = None
+            if c.get('focus_bbox') is not None:
+                _, focus_raw = crop_focus_for_vlm(image, c['focus_bbox'])
+                row['dual_image'] = True
+            focus_digest = hashlib.sha256(focus_raw).hexdigest() if focus_raw else None
+            cache_key = hashlib.sha256(json.dumps([model, digest, focus_digest, c.get('focus_bbox'), before, c['trigger_reasons'], PROMPT_VERSION], ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
             path = cache / (cache_key + '.json')
             if path.exists():
                 saved = json.loads(path.read_text(encoding='utf-8')); response = saved['response']; usage = saved.get('usage', {}); row['cache_hit'] = True
             else:
                 payload = {'model': model, 'temperature': 0, 'response_format': {'type': 'json_object'}, 'messages': [{'role':'system','content':SYSTEM}, {'role':'user','content':[{'type':'text','text':'原 OCR 文本：'+before+'\n请输出规定 JSON。'}, {'type':'image_url','image_url':{'url':'data:image/png;base64,'+base64.b64encode(raw).decode('ascii')}}]}]}
+                if focus_raw:
+                    content = payload['messages'][1]['content']
+                    content[0]['text'] += '\n第二张为重点区域放大图；重点核对原文位置 %s，按右起从上到下开放转写整列。' % (c['focus_span'],)
+                    content.append({'type':'image_url','image_url':{'url':'data:image/png;base64,'+base64.b64encode(focus_raw).decode('ascii')}})
                 if transport is not None: result = transport(payload)
                 else:
                     req = urllib.request.Request(base.rstrip('/')+'/chat/completions', data=json.dumps(payload, ensure_ascii=False).encode('utf-8'), headers={'Content-Type':'application/json','Authorization':'Bearer '+key}, method='POST')
@@ -197,7 +281,7 @@ def run_vlm_review(image, blocks, *, extra_line_ids=None, dual_track_evidence=No
                 if not isinstance(response, dict): raise ValueError('response is not an object')
                 _atomic_json(path, {'response':response, 'usage':usage})
             row.update(after_ocr=response.get('after_ocr'), confidence=response.get('confidence'), prompt_tokens=usage.get('prompt_tokens', 0), completion_tokens=usage.get('completion_tokens', 0))
-            row.update(apply_vlm_guard(before, response, min_conf=min_conf))
+            row.update(apply_vlm_guard(before, response, min_conf=min_conf, focus_span=c.get('focus_span'), trigger_reasons=c['trigger_reasons']))
         except Exception as exc:
             row['fallback_reason'] = 'request_or_response_error:' + type(exc).__name__
         row['latency_ms'] = round((time.perf_counter()-start)*1000, 2)

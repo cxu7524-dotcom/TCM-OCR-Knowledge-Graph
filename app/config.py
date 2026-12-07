@@ -139,6 +139,7 @@ class OcrConfig:
     vertical_split: bool = _env_bool("OCR_VERTICAL_SPLIT", True)
     # 2026-12-05：经 8 部医书跨书回归晋升默认；TCM_OCR_FRAME_ISOLATE=0 可关闭。
     frame_isolate: bool = _env_bool("OCR_FRAME_ISOLATE", True)
+    cross_column_split: bool = _env_bool("OCR_CROSS_COL_SPLIT", True)
     remove_grid: bool = _env_bool("OCR_REMOVE_GRID", False)
     strip_kunten: bool = _env_bool("OCR_STRIP_KUNTEN", False)
     # Soft show-through suppression defaults on; set TCM_OCR_DESHOWTHROUGH=0 to disable.

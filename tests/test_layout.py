@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -57,6 +58,92 @@ class TestDirection(unittest.TestCase):
 
 
 class TestColumns(unittest.TestCase):
+    def test_chain_drift_cannot_span_two_columns(self):
+        bs = [block(str(i), [x, i * 70, x + 40, i * 70 + 50], str(i))
+              for i, x in enumerate([100, 88, 76, 64, 52, 40])]
+        cols = layout.project_columns(bs)
+        self.assertGreaterEqual(len(cols), 2)
+        for c in cols:
+            for i in c['members']:
+                bs[i].col_id = c['col_id']
+        self.assertTrue(all(b.bbox[2] - b.bbox[0] <= 64
+                            for b in layout.merge_fragments(bs)))
+
+    def test_wide_detector_box_stays_independent(self):
+        bs = [block('a', [787, 914, 846, 1041], 'a'),
+              block('wide', [763, 1022, 957, 1104], 'wide'),
+              block('b', [783, 1157, 844, 1280], 'b')]
+        self.assertEqual([b.text for b in layout.merge_fragments(bs)], ['a', 'wide', 'b'])
+
+    def test_side_by_side_with_two_or_three_pixel_overlap(self):
+        for x in (719, 720):
+            bs = [block('a', [674, 1277, 722, 1396], 'a'),
+                  block('b', [x, 1280, x + 46, 1455], 'b')]
+            self.assertEqual(len(layout.merge_fragments(bs)), 2)
+
+    def test_short_and_long_height_gaps(self):
+        for h, gap in ((20, 50), (491, 210)):
+            bs = [block('a', [100, 0, 140, h], 'a'),
+                  block('b', [100, h + gap, 140, 2 * h + gap], 'b')]
+            self.assertEqual([b.text for b in layout.merge_fragments(bs)], ['ab'])
+
+    def test_centered_single_column_annotation_merges(self):
+        bs = [block('a', [115, 0, 150, 200], 'a'),
+              block('note', [101, 295, 164, 470], 'note'),
+              block('other', [200, 0, 235, 200], 'other', 1)]
+        merged = layout.merge_fragments(bs)
+        self.assertEqual([b.text for b in merged], ['anote', 'other'])
+        self.assertEqual(merged[0].bbox, [101, 0, 164, 470])
+
+    def test_74px_annotation_fits_observed_column_pitch(self):
+        bs = [block('a', [100, 0, 134, 200], 'a'),
+              block('note', [80, 210, 154, 410], 'note'),
+              block('b', [143, 0, 177, 200], 'b', 1),
+              block('c', [186, 0, 220, 200], 'c', 2),
+              block('d', [229, 0, 263, 200], 'd', 3)]
+        merged = layout.merge_fragments(bs)
+        self.assertEqual([b.text for b in merged], ['anote', 'b', 'c', 'd'])
+
+    def test_annotation_containing_two_narrow_fragments_merges(self):
+        bs = [block('a', [900, 239, 932, 327], 'a'),
+              block('b', [908, 341, 925, 374], 'b'),
+              block('note', [883, 396, 943, 580], 'note'),
+              block('other', [1000, 239, 1032, 500], 'other', 1)]
+        self.assertEqual([b.text for b in layout.merge_fragments(bs)], ['abnote', 'other'])
+
+    def test_chain_expansion_is_limited_by_largest_member(self):
+        bs = [block('a', [674, 0, 716, 100], 'a'),
+              block('b', [693, 110, 747, 210], 'b'),
+              block('c', [719, 220, 767, 320], 'c')]
+        merged = layout.merge_fragments(bs)
+        self.assertEqual([b.text for b in merged], ['ab', 'c'])
+
+    def test_chain_with_wider_last_member_needs_shared_core(self):
+        bs = [block('a', [557, 423, 598, 474], 'a'),
+              block('b', [521, 543, 581, 728], 'b'),
+              block('c', [505, 706, 586, 780], 'c')]
+        self.assertEqual([b.text for b in layout.merge_fragments(bs)], ['ab', 'c'])
+
+    def test_detected_spread_keeps_halves_separate(self):
+        bs = [block('R', [95, 10, 115, 90], 'R'),
+              block('L', [85, 95, 105, 175], 'L')]
+        frames = [{'half': 'R', 'bbox': [100, 0, 200, 200]},
+                  {'half': 'L', 'bbox': [0, 0, 100, 200]}]
+        with patch('ocr.frame.imread_unicode', return_value=object()), \
+             patch('ocr.frame.detect_body_frames', return_value=frames):
+            result, _ = layout.analyze_layout(bs, direction='vertical-rtl', image_path='spread')
+        self.assertEqual([b.text for b in result], ['R', 'L'])
+        self.assertLess(result[0].col_id, result[1].col_id)
+
+    def test_horizontal_table_cells_are_not_merged_vertically(self):
+        bs = [block(f'{row}{col}', [100 + col * 240, 230 + row * 92,
+                                     164 + col * 240, 267 + row * 92],
+                    f'{row}-{col}')
+              for row in range(3) for col in range(3)]
+        result, _ = layout.analyze_layout(bs, direction='horizontal-ltr')
+        self.assertEqual(len(result), len(bs))
+        self.assertEqual([len(row) for row in table.cluster_rows(result)], [3, 3, 3])
+
     def test_right_to_left_order(self):
         bs = [block("甲", [100, 200, 140, 500], "L01"),
               block("乙", [360, 200, 400, 500], "L02"),

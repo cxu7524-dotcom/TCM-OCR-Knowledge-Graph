@@ -28,23 +28,64 @@ _DIRECTIONS = {
 }
 
 
-def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], call: dict, *, is_demo: bool = True, _scopes: dict | None = None) -> ValidationResult:
+def is_pronoun_formula_name(name: str) -> bool:
+    """Match only a complete generic reference, never a longer formula name."""
+    if not isinstance(name, str):
+        return False
+    text = normalize_text(name).strip(" \t\r\n，。、；：,.!?！？:;（）()《》「」『』")
+    return bool(re.fullmatch(r"(?:此|前|本|原|上|其|该|該|是|右|一|又)(?:方|药|藥)", text))
+
+
+def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], call: dict, *, is_demo: bool = True, _scopes: dict | None = None, context_blocks: Iterable[Block] | None = None, target_page_id: str | None = None, isolate_undeclared_refs: bool = False, allow_fixed_derivation: bool = False, reject_pronoun_anchors: bool = False) -> ValidationResult:
     """仅核验契约与原文位置，不推定模型的医学语义正确。"""
     blocks = list(blocks)
-    by_ref = {b.block_ref: b for b in blocks}
+    context = list(context_blocks) if context_blocks is not None else []
+    all_blocks = context + blocks
+    by_ref = {b.block_ref: b for b in all_blocks}
     targets = set(target_refs)
-    if (not blocks or len(by_ref) != len(blocks) or any(not b.block_ref or not b.page_id or not b.line_id for b in blocks)
-            or len({b.page_id for b in blocks}) != 1 or not targets or not targets.issubset(by_ref)):
+    block_refs = {b.block_ref for b in blocks}
+    if (not blocks or len(by_ref) != len(all_blocks)
+            or any(not b.block_ref or not b.page_id or not b.line_id for b in all_blocks)
+            or len({b.page_id for b in blocks}) != 1
+            or not targets or not targets.issubset(block_refs)):
         return ValidationResult("failure", error="invalid_input")
     page_id = blocks[0].page_id
+    if target_page_id is not None and target_page_id != page_id:
+        return ValidationResult("failure", error="invalid_input")
     if not isinstance(call, dict) or call.get("error") or not isinstance(call.get("output"), dict):
         return ValidationResult("failure", error=(call.get("error") or "invalid_output") if isinstance(call, dict) else "invalid_output")
     data = call["output"]
     if set(data) != {"entities", "relations", "unresolved"} or any(not isinstance(data[k], list) for k in data):
         return ValidationResult("failure", error="invalid_protocol")
 
+    isolated = []
+    if isolate_undeclared_refs:
+        import json
+        from extract.llm_extraction import parse_output
+        try:
+            data = parse_output(json.dumps(data, ensure_ascii=False), isolate_undeclared_refs=True, _isolated=isolated)
+        except (ValueError, TypeError):
+            return ValidationResult("failure", error="invalid_protocol")
+        isolated = list((call.get("diagnostics") or {}).get("isolated_relations", [])) + isolated
+
+    # Preserve page identity while ordering context before the target page.
+    # Segmentation accepts one page at a time, including same-page context.
+    pages = {}
+    for block in all_blocks:
+        pages.setdefault(block.page_id, []).append(block)
+    page_order = [p for p in pages if p != page_id] + [page_id]
+    for p in page_order:
+        pages[p].sort(key=lambda b: (b.reading_order, b.line_id, b.block_ref))
     try:
-        scopes = _scopes if _scopes is not None else extract_entry_scopes(blocks)
+        page_scopes = [
+            _scopes if p == page_id and _scopes is not None
+            else extract_entry_scopes(pages[p])
+            for p in page_order
+        ]
+        scopes = {
+            "entries": [entry for scope in page_scopes for entry in scope["entries"]],
+            "continuation": [item for scope in page_scopes for item in scope["continuation"]],
+        }
     except Exception:
         return ValidationResult("failure", error="scope_detection_failed")
 
@@ -52,12 +93,16 @@ def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], cal
     def audit(reason, refs=(), entry_id="", relation="", tail=""):
         ref = next((r.get("block_ref") for r in refs if isinstance(r, dict) and r.get("block_ref") in by_ref), "")
         b = by_ref.get(ref)
-        audits.append({"page_id": page_id, "block_ref": ref, "line_id": b.line_id if b else "",
+        audits.append({"page_id": b.page_id if b else page_id, "block_ref": ref, "line_id": b.line_id if b else "",
                        "bbox": list(b.bbox) if b else [], "source_hash": b.source_hash if b else "",
                        "reading_order": b.reading_order if b else 0, "entry_id": entry_id,
                        "reason": reason, "relation": relation, "tail": tail,
                        "quote": next((r.get("quote", "") for r in refs if isinstance(r, dict)), ""),
                        "evidence": refs})
+
+    for item in isolated:
+        audit(item["reason"], item.get("evidence", []), relation=item.get("relation", ""))
+        audits[-1].update(item)
 
     def locate(evidence, target_only=False):
         if not isinstance(evidence, list) or not evidence:
@@ -94,6 +139,10 @@ def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], cal
                           "quote": quote, "start": start, "end": start + len(quote)})
         return found
 
+    pronoun_formula_ids = {item.get("id") for item in data["entities"]
+                           if reject_pronoun_anchors and isinstance(item, dict)
+                           and isinstance(item.get("id"), str) and item.get("type") == "方剂"
+                           and is_pronoun_formula_name(item.get("name"))}
     candidates = {}
     invalid_ids = set()
     def name_spans(name, evidence):
@@ -139,8 +188,10 @@ def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], cal
     referenced = set()
     def stable_entry(ident):
         item, evidence = candidates[ident]
-        return "entry-" + source_hash_of(page_id, normalize_text(item["name"]),
-                                         *name_spans(item["name"], evidence))
+        spans = name_spans(item["name"], evidence)
+        anchor_ref = spans[0].rsplit(":", 2)[0]
+        return "entry-" + source_hash_of(by_ref[anchor_ref].page_id, normalize_text(item["name"]),
+                                         *spans)
 
     def overlap(a, b):
         return (a["block_ref"] == b["block_ref"] and a["start"] < b["block_raw_range"][1]
@@ -166,12 +217,16 @@ def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], cal
                     return matched
         return []
 
-    ordered = sorted(blocks, key=lambda b: (b.reading_order, b.line_id, b.block_ref))
+    ordered = [block for p in page_order for block in pages[p]]
     offsets = {}
     raw_text = ""
+    previous_page = None
     for block in ordered:
+        if previous_page is not None and block.page_id != previous_page:
+            raw_text += "\n"
         offsets[block.block_ref] = len(raw_text)
         raw_text += block.text
+        previous_page = block.page_id
     boundaries = [offsets[src["block_ref"]] + src["block_raw_range"][1]
                   for entry in scopes["entries"] for src in entry["sources"] if src["block_ref"] in offsets]
     # A preparation instruction establishes a local boundary; it does not prove
@@ -236,6 +291,121 @@ def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], cal
                 return "conditional", condition, context_blocks
             return "role_uncertain", "", context_blocks
         return "", "", []
+    def fixed_previous_formula_addition(anchor_id, herb_id):
+        """仅识别跨半叶、紧接独立方题的明确固定化裁。"""
+        body_kinds = {"table_cell", "small_column_evidence"}
+        if not context or any(b.page_id == page_id for b in context):
+            return False
+        # context 的页序必须连续分组；最后一组是调用方提供的最近前一半叶。
+        context_page_order = []
+        for block in context:
+            if not context_page_order or context_page_order[-1] != block.page_id:
+                if block.page_id in context_page_order:
+                    return False
+                context_page_order.append(block.page_id)
+        previous_page = context_page_order[-1]
+        previous_body = [b for b in pages[previous_page]
+                         if b.text and b.kind not in body_kinds]
+        target_body = [b for b in pages[page_id]
+                       if b.text and b.kind not in body_kinds]
+        if not previous_body or not target_body:
+            return False
+        title_block, first_block = previous_body[-1], target_body[0]
+        if first_block.block_ref not in targets:
+            return False
+
+        def parsed_spans(ident):
+            item, evidence = candidates[ident]
+            result = []
+            for span in name_spans(item["name"], evidence):
+                ref, start, end = span.rsplit(":", 2)
+                result.append((ref, int(start), int(end)))
+            return result
+
+        anchor_spans = parsed_spans(anchor_id)
+        herb_spans = parsed_spans(herb_id)
+        if len(anchor_spans) != 1 or len(herb_spans) != 1:
+            return False
+        title_ref, title_start, title_end = anchor_spans[0]
+        herb_ref, herb_start, herb_end = herb_spans[0]
+        if (title_ref != title_block.block_ref or herb_ref != first_block.block_ref
+                or herb_ref not in targets):
+            return False
+        if (title_block.text[:title_start].strip(" \t\r\n，。；：、,:;")
+                or title_block.text[title_end:].strip(" \t\r\n，。；：、,:;")):
+            return False
+
+        # 标题源区间须与锚实体完全一致；仅相交不足以确认归属。
+        title_entries = []
+        for entry in scopes["entries"]:
+            sources = entry.get("sources", [])
+            if any(src.get("block_ref") == title_ref for src in sources):
+                title_entries.append(entry)
+        if len(title_entries) != 1:
+            return False
+        sources = title_entries[0].get("sources", [])
+        if (len(sources) != 1
+                or sources[0].get("block_ref") != title_ref
+                or sources[0].get("block_raw_range") != [title_start, title_end]
+                or sources[0].get("mapping_precision") not in {"exact", "aligned"}
+                or normalize_text(title_entries[0].get("text", ""))
+                != normalize_text(candidates[anchor_id][0]["name"])):
+            return False
+
+        # 同一标题或药名位置出现多个实体候选时不作豁免。
+        for ident, (item, _) in candidates.items():
+            if ident == anchor_id or ident == herb_id:
+                continue
+            if item["type"] not in {"方剂", "药材"}:
+                continue
+            for ref, start, end in parsed_spans(ident):
+                if ((item["type"] == "方剂" and ref == title_ref
+                     and start < title_end and title_start < end)
+                        or (item["type"] == "药材" and ref == herb_ref
+                            and start < herb_end and herb_start < end)):
+                    return False
+
+        prefix = first_block.text[:herb_start]
+        if not re.fullmatch(r'\s*[即卽](?:前|上)方加\s*', prefix):
+            return False
+        # 不把药名之后的条件倒置成固定配伍。
+        if re.search(r'若|如|如果|不加|勿加|禁加', first_block.text[herb_end:]):
+            return False
+        return True
+
+    def fixed_previous_formula_dose(anchor_id, herb_id, dose_id):
+        """Allow only an unambiguous dose immediately following the fixed addition."""
+        if not fixed_previous_formula_addition(anchor_id, herb_id):
+            return False
+
+        def spans(ident):
+            item, evidence = candidates[ident]
+            return [(ref, int(start), int(end)) for ref, start, end in
+                    (span.rsplit(':', 2) for span in name_spans(item['name'], evidence))]
+
+        herbs, doses = spans(herb_id), spans(dose_id)
+        if len(herbs) != 1 or len(doses) != 1:
+            return False
+        herb_ref, _, herb_end = herbs[0]
+        dose_ref, dose_start, dose_end = doses[0]
+        body = [b for b in pages[page_id] if b.text and b.kind not in {'table_cell', 'small_column_evidence'}]
+        if not body or herb_ref != body[0].block_ref or dose_ref != herb_ref or dose_start < herb_end:
+            return False
+        between = body[0].text[herb_end:dose_start]
+        if len(between) > 6 or not re.fullmatch(r'[\s，,、：:（）()製制炙炒煨炮各生熟酒薑姜蜜鹽盐]*', between):
+            return False
+        for ident, (item, _) in candidates.items():
+            if ident in {anchor_id, herb_id, dose_id} or item['type'] not in {'药材', '剂量'}:
+                continue
+            for ref, start, end in spans(ident):
+                if ref != herb_ref:
+                    continue
+                if item['type'] == '药材' and start < dose_start and herb_end < end:
+                    return False
+                if item['type'] == '剂量' and start < dose_end and dose_start < end:
+                    return False
+        return True
+
     def make_entity(ident, entry):
         item, evidence = candidates[ident]
         key = (entry, normalize_text(item["name"]), item["type"])
@@ -264,6 +434,8 @@ def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], cal
         subject_evidence, relation_evidence, condition_evidence, scope_evidence = [], [], [], []
         try:
             sid, oid, aid = (relation[k] for k in ("subject_id", "object_id", "entry_anchor_id"))
+            if any(x in pronoun_formula_ids for x in (sid, oid, aid) if isinstance(x, str)):
+                raise ValueError("pronoun_formula_anchor")
             if any(not isinstance(x, str) or x not in candidates for x in (sid, oid, aid)):
                 raise ValueError("unknown_endpoint_or_anchor")
             typ = relation["type"]
@@ -314,7 +486,11 @@ def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], cal
                 elif kind == "role_uncertain":
                     if (not any(word in qualifier for word in ("引药", "引藥", "制法", "送服", "炮制", "炮製"))
                             or any(word in qualifier for word in ("基础配伍", "基本组成"))):
-                        raise ValueError("addition_role_uncertain")
+                        if not (allow_fixed_derivation and (
+                                (typ == "组成" and fixed_previous_formula_addition(aid, oid))
+                                or (typ == "剂量" and anchor["type"] == "方剂"
+                                    and fixed_previous_formula_dose(aid, sid, oid)))):
+                            raise ValueError("addition_role_uncertain")
                 if typ == "组成":
                     role_boundary = discussion_boundary(aid, oid, relation_evidence)
                     if role_boundary and kind != "conditional":
@@ -347,6 +523,8 @@ def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], cal
                 triple.evidence_refs = list(dict.fromkeys(triple.evidence_refs + [e["block_ref"] for e in relation_evidence]))
         except (ValueError, TypeError, KeyError) as exc:
             audit(str(exc), refs, entry_id=entry, relation=str(relation.get("type", "")))
+            if str(exc) == "pronoun_formula_anchor":
+                audits[-1]["candidate_relation"] = dict(relation)
             if str(exc) in {"continuation_entry_conflict", "condition_missing", "addition_role_uncertain", "negated_addition", "composition_after_preparation_uncertain", "uncertain_ocr_herb", "composition_herb_evidence_mismatch"} and all(isinstance(relation.get(k), str) and relation[k] in candidates for k in ("subject_id", "object_id", "entry_anchor_id")):
                 sid, oid, aid = (relation[k] for k in ("subject_id", "object_id", "entry_anchor_id"))
                 audits[-1].update({"candidate_anchor": {"name": candidates[aid][0]["name"], "entry_id": entry},
@@ -378,9 +556,14 @@ def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], cal
         except (ValueError, TypeError) as exc:
             audit(str(exc), refs)
 
+    for ident in sorted(pronoun_formula_ids - referenced):
+        item = next((x for x in data["entities"] if isinstance(x, dict) and x.get("id") == ident), {})
+        audit("pronoun_formula_anchor", item.get("evidence", []) if isinstance(item.get("evidence"), list) else [])
+        audits[-1]["candidate_entity"] = dict(item)
+
     if triples or not data["relations"]:
         for ident, (item, evidence) in candidates.items():
-            if ident not in referenced and any(loc["block_ref"] in targets for loc in evidence):
+            if ident not in pronoun_formula_ids and ident not in referenced and any(loc["block_ref"] in targets for loc in evidence):
                 make_entity(ident, stable_entry(ident))
 
     result_status = "success_with_results" if entities or triples else "success_empty"

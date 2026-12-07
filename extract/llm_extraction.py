@@ -44,20 +44,65 @@ OUTPUT_SCHEMA = _object({
 })
 
 
-def build_input(blocks: Iterable[Block], target_refs: Iterable[str] | None = None) -> dict:
-    """整页有序输入可保留不确定边界前的上下文；目标块由调用方划定。"""
-    ordered = sorted(blocks, key=lambda b: (b.reading_order, b.line_id, b.block_ref))
-    if not ordered:
+def build_input(
+    blocks: Iterable[Block],
+    target_refs: Iterable[str] | None = None,
+    *,
+    context_blocks: Iterable[Block] | None = None,
+    target_page_id: str | None = None,
+) -> dict:
+    """构造目标半叶及上下文输入。
+
+    blocks 只包含目标半叶的块。context_blocks 是额外上下文，按调用方
+    提供的半叶及叶内顺序置于目标块之前；两者不能重复包含同一引用。
+    不提供上下文时保留原有单页排序和输出格式。
+    """
+    target_blocks = list(blocks)
+    if not target_blocks:
         raise ValueError("blocks must not be empty")
-    pages = {b.page_id for b in ordered}
-    refs = [b.block_ref for b in ordered]
-    if len(pages) != 1 or not next(iter(pages)) or any(not b.line_id or not b.block_ref for b in ordered) or len(set(refs)) != len(refs):
+    target_pages = {b.page_id for b in target_blocks}
+    if len(target_pages) != 1 or not next(iter(target_pages)):
         raise ValueError("blocks require one page and unique block references and line IDs")
-    targets = set(refs if target_refs is None else target_refs)
-    if not targets or not targets.issubset(refs):
-        raise ValueError("target references must identify input blocks")
-    scopes = extract_entry_scopes(ordered)
-    hints = scopes["segmentation_hints"]
+    actual_target_page_id = next(iter(target_pages))
+    if target_page_id is not None and target_page_id != actual_target_page_id:
+        raise ValueError("target_page_id must identify the target blocks' page")
+
+    if context_blocks is None:
+        ordered = sorted(target_blocks, key=lambda b: (b.reading_order, b.line_id, b.block_ref))
+    else:
+        ordered = list(context_blocks) + target_blocks
+
+    refs = [b.block_ref for b in ordered]
+    if (any(not b.page_id or not b.line_id or not b.block_ref for b in ordered)
+            or len(set(refs)) != len(refs)):
+        raise ValueError("blocks require page IDs, line IDs and unique block references")
+    target_block_refs = {b.block_ref for b in target_blocks}
+    targets = set(target_block_refs if target_refs is None else target_refs)
+    if not targets or not targets.issubset(target_block_refs):
+        raise ValueError("target references must identify target blocks")
+
+    # _Stream 的区间和原文映射均为单页坐标，不能把不同半叶拼成一个流。
+    # 按首次出现顺序逐页提取，再合并带真实 block_ref 的线索。
+    page_blocks = {}
+    for block in ordered:
+        page_blocks.setdefault(block.page_id, []).append(block)
+    page_scopes = [extract_entry_scopes(items) for items in page_blocks.values()]
+    if len(page_scopes) == 1:
+        scopes = page_scopes[0]
+        hints = scopes["segmentation_hints"]
+    else:
+        scopes = {
+            key: [item for page_scope in page_scopes for item in page_scope[key]]
+            for key in ("continuation", "entries", "entry_passages")
+        }
+        page_hints = [page_scope["segmentation_hints"] for page_scope in page_scopes]
+        hints = {
+            "pages": page_hints,
+            "candidates": [item for page in page_hints for item in page["candidates"]],
+            "continuation_hints": [
+                item for page in page_hints for item in page["continuation_hints"]
+            ],
+        }
     covered = {ref: [] for ref in refs}
     # Passage ranges remain candidate hints; exclude only reliably mapped portions
     # from the complementary list of ranges with no segmentation clue.
@@ -76,7 +121,7 @@ def build_input(blocks: Iterable[Block], target_refs: Iterable[str] | None = Non
         if cursor < len(block.text):
             unknown.append({"block_ref": block.block_ref, "block_raw_range": [cursor, len(block.text)]})
     return {
-        "page_id": ordered[0].page_id,
+        "page_id": actual_target_page_id,
         "prompt_version": PROMPT_VERSION,
         "protocol_version": PROTOCOL_VERSION,
         "target_block_refs": [ref for ref in refs if ref in targets],
@@ -93,12 +138,14 @@ def build_input(blocks: Iterable[Block], target_refs: Iterable[str] | None = Non
     }
 
 
-def build_messages(payload: dict) -> list[dict]:
-    return [{"role": "system", "content": SYSTEM_PROMPT},
+def build_messages(payload: dict, *, system_prompt_addendum: str = "") -> list[dict]:
+    addendum = system_prompt_addendum.strip()
+    system_content = SYSTEM_PROMPT + "\n\n" + addendum if addendum else SYSTEM_PROMPT
+    return [{"role": "system", "content": system_content},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
 
 
-def parse_output(content: str) -> dict:
+def parse_output(content: str, *, isolate_undeclared_refs: bool = False, _isolated: list | None = None) -> dict:
     """校验输出协议及临时 ID 引用，原文证据核验留给后续步骤。"""
     data = json.loads(content)
     def check(value, schema):
@@ -122,19 +169,42 @@ def parse_output(content: str) -> dict:
     if any(not value for value in ids) or len(ids) != len(set(ids)):
         raise ValueError("invalid entity IDs")
     valid = set(ids)
+    isolated = _isolated if _isolated is not None else []
+    kept = []
     for relation in data["relations"]:
-        if any(relation[key] not in valid for key in ("subject_id", "object_id", "entry_anchor_id")):
-            raise ValueError("unknown relation entity ID")
+        missing = list(dict.fromkeys(relation[k] for k in ("subject_id", "object_id", "entry_anchor_id") if relation[k] not in valid))
+        if missing:
+            if not isolate_undeclared_refs:
+                raise ValueError("unknown relation entity ID")
+            isolated.append({"reason": "undeclared_entity_ref", **{k: relation[k] for k in ("subject_id", "object_id", "entry_anchor_id", "qualifier", "subject_evidence")}, "undeclared_ids": missing, "relation": relation["type"], "evidence": relation["relation_evidence"]})
+        else:
+            kept.append(relation)
+    data["relations"] = kept
     for item in data["unresolved"]:
-        if not set(item["candidate_subject_ids"]).issubset(valid):
-            raise ValueError("unknown candidate entity ID")
+        missing = list(dict.fromkeys(x for x in item["candidate_subject_ids"] if x not in valid))
+        if missing:
+            if not isolate_undeclared_refs:
+                raise ValueError("unknown candidate entity ID")
+            isolated.append({"reason": "undeclared_entity_ref", "undeclared_ids": missing, "candidate_subject_ids": list(item["candidate_subject_ids"]), "evidence": item["evidence"]})
+            item["candidate_subject_ids"] = [x for x in item["candidate_subject_ids"] if x in valid]
     return data
 
 
-def extract_candidates(blocks: Iterable[Block], target_refs: Iterable[str] | None = None, client=None) -> dict:
-    payload = build_input(blocks, target_refs)
+def extract_candidates(
+    blocks: Iterable[Block],
+    target_refs: Iterable[str] | None = None,
+    client=None,
+    *,
+    context_blocks: Iterable[Block] | None = None,
+    target_page_id: str | None = None,
+    isolate_undeclared_refs: bool = False,
+    system_prompt_addendum: str = "",
+) -> dict:
+    payload = build_input(
+        blocks, target_refs, context_blocks=context_blocks, target_page_id=target_page_id
+    )
     client = client or LocalLLMExtractor()
-    result = client.chat_result(build_messages(payload), OUTPUT_SCHEMA)
+    result = client.chat_result(build_messages(payload, system_prompt_addendum=system_prompt_addendum), OUTPUT_SCHEMA)
     diagnostics = {key: getattr(result, key, None) for key in
                    ("finish_reason", "response_model", "completion_tokens", "reasoning_tokens", "content_length")}
     if result.error:
@@ -142,7 +212,10 @@ def extract_candidates(blocks: Iterable[Block], target_refs: Iterable[str] | Non
     secret = os.environ.get("TCM_LLM_API_KEY", "")
     raw_output = result.content.replace(secret, "[redacted]") if secret else result.content
     try:
-        output = parse_output(result.content)
+        isolated = []
+        output = parse_output(result.content, isolate_undeclared_refs=isolate_undeclared_refs, _isolated=isolated)
+        if isolate_undeclared_refs:
+            diagnostics["isolated_relations"] = isolated
     except (ValueError, TypeError):
         return {"error": "invalid_protocol", "status": result.status, "output": None, "raw_output": raw_output, "diagnostics": diagnostics}
     return {"error": "", "status": result.status, "output": output, "raw_output": raw_output, "diagnostics": diagnostics}

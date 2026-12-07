@@ -63,7 +63,9 @@ def project_columns(blocks: Sequence[Block],
         cx = (boxes[idx][0] + boxes[idx][2]) / 2
         placed = False
         for c in cols:
-            if abs(cx - c["center"]) <= threshold:
+            centers = [(boxes[m][0] + boxes[m][2]) / 2 for m in c["members"]]
+            if (abs(cx - c["center"]) <= threshold
+                    and max(max(centers), cx) - min(min(centers), cx) <= 1.5 * threshold):
                 c["members"].append(idx)
                 # 用成员均值更新列中心（避免长列漂移）
                 c["center"] = sum((boxes[m][0] + boxes[m][2]) / 2
@@ -302,7 +304,7 @@ def merge_fragments(blocks: Sequence[Block],
                     gap_ratio: float = MERGE_GAP_RATIO) -> List[Block]:
     """同列内被检测器切碎的相邻框合并（列内断行 / 跨行续字）。
 
-    合并条件：同 col_id、y 间隙 <= 中位框高 × gap_ratio、x 区间有重叠。
+    用框高控制纵向间距，以列宽、成员宽度和核心重叠限制横向串栏。
     合并后 quote 为原文按 y 顺序拼接，bbox 取并集，conf 取最小值（保守）。
     """
     items = [b for b in blocks if isinstance(b, Block)]
@@ -310,11 +312,19 @@ def merge_fragments(blocks: Sequence[Block],
         return list(items)
     boxes = [_box(b) for b in items]
     med_h = _median([y2 - y1 for _, y1, _, y2 in boxes], 40.0)
-    threshold = med_h * gap_ratio
+    med_w = _median([x2 - x1 for x1, _, x2, _ in boxes], 40.0)
 
     buckets: Dict[int, List[int]] = {}
     for i, b in enumerate(items):
         buckets.setdefault(int(b.col_id or 0), []).append(i)
+    centers = sorted(statistics.median((boxes[i][0] + boxes[i][2]) / 2 for i in ids)
+                     for cid, ids in buckets.items() if cid >= 0)
+    pitches = [b - a for a, b in zip(centers, centers[1:]) if b > a]
+    pitch = _median(pitches, med_w) if pitches else None
+    threshold = max(med_w * 1.5, med_h * gap_ratio)
+    max_col_w = 2.2 * med_w
+    if pitch is not None:
+        max_col_w = min(max_col_w, max(1.70 * med_w, 1.75 * pitch))
     out: List[Block] = []
     for cid in sorted(buckets):
         idxs = sorted(buckets[cid], key=lambda i: boxes[i][1])
@@ -323,8 +333,28 @@ def merge_fragments(blocks: Sequence[Block],
             prev = boxes[group[-1]]
             cur = boxes[i]
             gap = cur[1] - prev[3]
-            overlap = min(cur[2], prev[2]) - max(cur[0], prev[0]) > 0
-            if gap <= threshold and overlap:
+            gx1 = min(boxes[j][0] for j in group)
+            gx2 = max(boxes[j][2] for j in group)
+            core_x1 = statistics.median(boxes[j][0] for j in group)
+            core_x2 = statistics.median(boxes[j][2] for j in group)
+            cur_w, prev_w = cur[2] - cur[0], prev[2] - prev[0]
+            cand_w = max(gx2, cur[2]) - min(gx1, cur[0])
+            max_member_w = max(cur_w, *(boxes[j][2] - boxes[j][0] for j in group))
+            # 三框以上还需共享足够宽的交集，防止较宽末框掩盖逐步偏移。
+            shared_overlap = (min(cur[2], *(boxes[j][2] for j in group))
+                              - max(cur[0], *(boxes[j][0] for j in group)))
+            contains_group = cur[0] <= gx1 and cur[2] >= gx2
+            core_overlap = min(cur[2], core_x2) - max(cur[0], core_x1)
+            prev_overlap = min(cur[2], prev[2]) - max(cur[0], prev[0])
+            y_overlap = min(cur[3], prev[3]) - max(cur[1], prev[1])
+            side_by_side = (y_overlap > .45 * min(cur[3] - cur[1], prev[3] - prev[1])
+                            and prev_overlap < .50 * min(cur_w, max(1.0, prev_w)))
+            if (gap <= threshold and cand_w <= max_col_w
+                    and cand_w <= 1.48 * max_member_w
+                    and (len(group) < 2 or contains_group
+                         or shared_overlap >= .30 * max_member_w)
+                    and core_overlap >= .30 * min(cur_w, max(1.0, core_x2 - core_x1))
+                    and not side_by_side):
                 group.append(i)
             else:
                 out.append(_merge_group(items, boxes, group, cid))
@@ -381,7 +411,7 @@ def analyze_layout(blocks: Iterable[Block], page_id: str = "",
         detail = detect_direction_detail(items, image_path=image_path)
         direct = direction or detail["direction"]
 
-        # 若上游（ocr/vertical.py）已给出列结构，直接消费，不重复聚类、不再合并碎片
+        # 若上游已给出列结构，直接沿用，不重复检测版框或聚类。
         given = {int(b.col_id or 0) for b in items}
         if len(given) >= 3 and max(given) >= 2:
             gc = group_columns(items)
@@ -396,24 +426,42 @@ def analyze_layout(blocks: Iterable[Block], page_id: str = "",
             )
             return items, lay
 
+        # 只有两侧版框均可靠检出时启用物理中缝；检测失败保持原流程。
+        seam = None
+        if image_path:
+            try:
+                from ocr import frame
+                frames = frame.detect_body_frames(frame.imread_unicode(image_path))
+                halves = {f.get("half"): f for f in frames}
+                if len(frames) == 2 and set(halves) == {"R", "L"}:
+                    seam = (halves["L"]["bbox"][2] + halves["R"]["bbox"][0]) / 2
+            except Exception:
+                pass
+
         # 阶段七 P1 竖列重组：`project_columns()` 按列中心 x 从右向左分配 col_id，
         # `merge_fragments()` 合并同列相邻碎片（quote 按 y 顺序拼接、bbox 取并集、conf 取最小），
         # `assign_reading_order()` 在 vertical-rtl 分支按 (col_id, y, x) 排序。
         # 曾试过「固定锚点不漂移」的 `_stable_columns()`，A/B 显示它在 4 页上把阅读顺序
         # 明显改坏（严格 CER 变差而顺序无关 CER 不变），已回退；函数保留供回归对照。
-        cols = project_columns(items)
-        col_of = {}
-        for c in cols:
-            for idx in c["members"]:
-                col_of[id(items[idx])] = c["col_id"]
-        for b in items:
-            b.col_id = col_of.get(id(b), 0)
-            # 页眉 / 页脚（宽高比很大的横排块）单独置为 -1 列，阅读顺序排在最前
-            bx1, by1, bx2, by2 = _box(b)
-            if (bx2 - bx1) / max(1.0, by2 - by1) >= HEADER_ASPECT:
-                b.col_id = -1
-        if merge:
-            items = merge_fragments(items)
+        regions = ([b for b in items if (_box(b)[0] + _box(b)[2]) / 2 >= seam],
+                   [b for b in items if (_box(b)[0] + _box(b)[2]) / 2 < seam]) if seam is not None else (items,)
+        cols = []
+        result = []
+        for region in regions:
+            local_cols = project_columns(region)
+            offset = len(cols)
+            for c in local_cols:
+                c["col_id"] += offset
+                for idx in c["members"]:
+                    region[idx].col_id = c["col_id"]
+            cols.extend(local_cols)
+            for b in region:
+                bx1, by1, bx2, by2 = _box(b)
+                if (bx2 - bx1) / max(1.0, by2 - by1) >= HEADER_ASPECT:
+                    b.col_id = -1
+            # 纵向碎片合并只适用于竖排；横排表格的跨行单元格不能合成一列。
+            result.extend(merge_fragments(region) if merge and direct == "vertical-rtl" else region)
+        items = result
         items = assign_reading_order(items, direct)
         lay = LayoutResult(
             page_id=page_id,

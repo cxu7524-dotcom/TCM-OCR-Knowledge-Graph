@@ -25,6 +25,48 @@ def dual(im, y, n=2):
 
 
 class ColumnSegmentsTests(unittest.TestCase):
+    def test_unequal_dual_track_continuations(self):
+        for left_count, right_count in ((3, 4), (4, 3), (5, 3), (3, 5)):
+            with self.subTest(left=left_count, right=right_count):
+                im = np.full((220, 80), 245, np.uint8)
+                for i in range(max(left_count, right_count)):
+                    y = 15 + 30 * i
+                    if i < left_count:
+                        rect(im, 20 if i < 3 else 18, y, 35 if i < 3 else 36, y + 22)
+                    if i < right_count:
+                        rect(im, 48 if i < 3 else 46, y, 63 if i < 3 else 64, y + 22)
+                a = segment_column(im)
+                self.assertEqual([s.seg_type for s in a.segments], ['dual_track'])
+                s = a.segments[0]
+                self.assertEqual(s.left_box[3], 15 + 30 * (left_count - 1) + 22)
+                self.assertEqual(s.right_box[3], 15 + 30 * (right_count - 1) + 22)
+                self.assertEqual(s.left_box[1], 15)
+                self.assertEqual(s.right_box[1], 15)
+                self.assertLessEqual(s.left_box[2], s.split_x)
+                self.assertGreaterEqual(s.right_box[0], s.split_x)
+
+    def test_centered_large_after_dual_is_not_absorbed(self):
+        im = np.full((200, 80), 245, np.uint8)
+        for y in (10, 40, 70):
+            rect(im, 20, y, 35, y + 22)
+            rect(im, 48, y, 63, y + 22)
+        rect(im, 20, 100, 63, 140)
+        a = segment_column(im)
+        self.assertEqual([(s.seg_type, s.y1, s.y2) for s in a.segments],
+                         [('dual_track', 10, 92), ('large', 100, 140)])
+
+    def test_two_tail_characters_above_core_keep_core_seam(self):
+        im = np.full((200, 80), 245, np.uint8)
+        for i, y in enumerate((10, 40, 70, 100, 130)):
+            if i >= 2:
+                rect(im, 20, y, 35, y + 22)
+            rect(im, 46 if i < 2 else 48, y, 64 if i < 2 else 63, y + 22)
+        segment, = segment_column(im).segments
+        self.assertEqual(segment.seg_type, 'dual_track')
+        self.assertEqual(segment.right_box[1:4:2], (10, 152))
+        self.assertEqual(segment.left_box[1:4:2], (70, 152))
+        self.assertTrue(36 <= segment.split_x <= 46)
+
     def test_detached_edge_ink_does_not_shift_dual_seam(self):
         im = np.full((220, 100), 245, np.uint8)
         rect(im, 1, 45, 4, 51)
@@ -89,9 +131,11 @@ class ColumnSegmentsTests(unittest.TestCase):
         im = np.full((560, 80), 245, np.uint8)
         large(im, 10)
         rect(im, 52, 90, 70, 115); rect(im, 52, 122, 70, 147)
-        dual(im, 160)
-        large(im, 245)
-        rect(im, 29, 330, 50, 355); rect(im, 29, 363, 50, 388)
+        # Leave a gap beyond the dual-continuation limit so the preceding
+        # right-hand run remains a separate segment.
+        dual(im, 180)
+        large(im, 265)
+        rect(im, 29, 350, 50, 375); rect(im, 29, 383, 50, 408)
         a = segment_column(cv2.cvtColor(im, cv2.COLOR_GRAY2BGR), keep_bw=True)
         self.assertEqual([s.seg_type for s in a.segments], ['large','single_track','dual_track','large','single_track'])
         self.assertEqual(a.segments[1].alignment, 'right')
@@ -300,6 +344,23 @@ class ColumnSegmentsTests(unittest.TestCase):
         self.assertEqual(RuleSegmentClassifier().classify(f)[0], 'dual_track')
         self.assertEqual([s.seg_type for s in a.segments], ['large', 'large'])
         self.assertEqual(a.segments[1].y2, 128)
+
+    def test_large_radicals_do_not_absorb_right_small_note(self):
+        im = np.full((240, 100), 245, np.uint8)
+        rect(im, 20, 10, 80, 60)  # Establish the large-character height.
+        rect(im, 21, 90, 42, 128)
+        rect(im, 58, 90, 79, 128)  # One component on each side of the seam.
+        for y in (138, 166, 194):
+            rect(im, 58, y, 79, y + 20)
+
+        a = segment_column(im, keep_bw=True)
+        from ocr.column_segments import _features
+        f = _features(a.clean_bw[90:128, a.inner_x1:a.inner_x2], 60)
+        self.assertEqual(RuleSegmentClassifier().classify(f)[0], 'dual_track')
+        self.assertEqual((f.left_sub_blobs, f.right_sub_blobs), (1, 1))
+        self.assertEqual([(s.seg_type, s.alignment, s.y1, s.y2) for s in a.segments],
+                         [('large', 'center', 10, 60), ('large', 'center', 90, 128),
+                          ('single_track', 'right', 138, 214)])
 
     def test_dual_merge_precedes_large_review_and_single_track_merge(self):
         im = np.full((500, 100), 245, np.uint8)

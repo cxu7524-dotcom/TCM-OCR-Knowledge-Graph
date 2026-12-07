@@ -14,6 +14,7 @@ ocr/pipeline.py —— ① 图像 → 带 bbox 的 OCRResult（真实链路）
 from __future__ import annotations
 
 import json
+import unicodedata
 from datetime import datetime
 from typing import List, Optional
 
@@ -129,7 +130,7 @@ def _write_review_queue(page_id: str, image_path: str,
 
 
 def _postprocess(blocks, page_id: str, notes: List[str], is_demo: bool,
-                 image_path: str = ""):
+                 image_path: str = "", has_explicit_table_region: bool = False):
     """版面 → 表格补格 → 字形纠错 → 归一化 → 表格还原。"""
     # 顺序要点：
     #  ① 版面合并会重建 Block，必须最先做；
@@ -141,10 +142,13 @@ def _postprocess(blocks, page_id: str, notes: List[str], is_demo: bool,
 
     filled = []
     if CONFIG.ocr.table_enabled:
-        try:
-            blocks, filled = table.fill_missing_cells(image_path, blocks, page_id)
-        except Exception as exc:
-            notes.append(f"表格补格降级（不影响识别结果）：{type(exc).__name__}")
+        if lay.direction == "vertical-rtl" and not has_explicit_table_region:
+            notes.append("表格补格：竖排正文页跳过")
+        else:
+            try:
+                blocks, filled = table.fill_missing_cells(image_path, blocks, page_id)
+            except Exception as exc:
+                notes.append(f"表格补格降级（不影响识别结果）：{type(exc).__name__}")
 
     if CONFIG.ocr.correct_enabled:
         blocks, corrections = correct.correct_blocks(blocks)
@@ -174,7 +178,11 @@ def _postprocess(blocks, page_id: str, notes: List[str], is_demo: bool,
         notes.append(f"表格补格：{len(filled)} 处二次识别"
                      f"（例：{got}，rule={sample.get('rule', '')}）")
 
-    tables = table.restore_tables(blocks, page_id) if CONFIG.ocr.table_enabled else []
+    if CONFIG.ocr.table_enabled and lay.direction == "vertical-rtl" and not has_explicit_table_region:
+        tables = []
+        notes.append("表格还原：竖排正文页跳过")
+    else:
+        tables = table.restore_tables(blocks, page_id) if CONFIG.ocr.table_enabled else []
     notes.append(f"表格：bbox 行列聚类还原 {len(tables)} 张方剂/剂量表")
     return blocks, lay, tables
 
@@ -232,6 +240,33 @@ def _attach_dual_track(image_path: str, pid: str, blocks, rec: RecognizeResult,
             "dual_track_run": bool(out.get("attempted"))}
 
 
+def _sync_segment_text(segments, before, after, *, reviewed=False):
+    """Apply edits only when each can be assigned unambiguously to one segment."""
+    from difflib import SequenceMatcher
+    if ''.join(s.get('text', '') for s in segments) != before:
+        return False
+    spans, offset = [], 0
+    for segment in segments:
+        end = offset + len(segment.get('text', ''))
+        spans.append((offset, end)); offset = end
+    edits = []
+    for tag, start, end, new_start, new_end in SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        if tag == 'equal':
+            continue
+        matches = [i for i, (a, b) in enumerate(spans)
+                   if a <= start and end <= b and (start < end or a < start < b)]
+        if len(matches) != 1:
+            return False
+        edits.append((matches[0], start, end, after[new_start:new_end]))
+    for i, start, end, replacement in reversed(edits):
+        segment = segments[i]; a, _ = spans[i]
+        segment['text'] = segment['text'][:start-a] + replacement + segment['text'][end-a:]
+        segment['text_norm'] = normalize.normalize_text(segment['text'])
+        if reviewed:
+            segment['vlm_reviewed'] = True
+    return ''.join(s.get('text', '') for s in segments) == after
+
+
 def _apply_vlm_review(image_path, blocks, dual):
     if not CONFIG.ocr.vlm_review_enabled:
         return blocks, {"vlm_review_status": "not_run", "vlm_review_audit": None}
@@ -258,6 +293,9 @@ def _apply_vlm_review(image_path, blocks, dual):
                 a = changes[block.block_ref]
                 if block.text != a["before_ocr"]:
                     raise ValueError("review target changed")
+                if block.segments and not _sync_segment_text(block.segments, block.text, a['applied_ocr'], reviewed=True):
+                    a.update(applied=False, applied_ocr=block.text, fallback_reason='segment_alignment_failed')
+                    continue
                 if not block.text_original:
                     block.text_original = block.text
                 block.text = block.quote = a["applied_ocr"]
@@ -303,6 +341,23 @@ def run_ocr(image_path: str = "", page_id: Optional[str] = None,
                 notes.append(f"低置信过滤：剔除 {len(low)} 块（阈值 {CONFIG.ocr.min_conf}），"
                              f"已写入人工复核队列 {q}")
 
+        split_child_bboxes = []
+        if CONFIG.ocr.cross_column_split and not rec.is_demo and image_path:
+            try:
+                from .vertical import imread_unicode
+                from .cross_column_split import split_cross_column_blocks
+                image = imread_unicode(image_path)
+                if image is None:
+                    raise ValueError("图像不可读")
+                blocks, audit = split_cross_column_blocks(image, blocks)
+                adopted = [item for item in audit if item.get("adopted")]
+                split_child_bboxes = [box for item in adopted for box in item.get("child_boxes", [])]
+                if adopted:
+                    absorbed = sum(len(item.get("absorbed_line_ids", [])) for item in adopted)
+                    notes.append(f"跨栏宽框切分：{len(adopted)} 框拆分为 {2*len(adopted)} 子框（吸收碎框 {absorbed} 个）")
+            except Exception as exc:
+                notes.append(f"跨栏宽框切分：异常已隔离（{type(exc).__name__}）")
+
         blocks, lay, tables = _postprocess(blocks, pid, notes, is_demo=rec.is_demo,
                                            image_path=image_path)
         dual = _attach_dual_track(image_path, pid, blocks, rec, width, height, notes)
@@ -338,9 +393,21 @@ def run_ocr(image_path: str = "", page_id: Optional[str] = None,
                 if image is None:
                     raise ValueError("图像不可读")
                 candidate, traces = apply_deshowthrough(image, deepcopy(blocks))
-                line_ids = {t["line_id"] for t in traces if t.get("line_id")}
+                from .column_jiazhu import _cjk_count
+                def protected(old, new):
+                    x1, y1, x2, y2 = old.bbox
+                    overlaps = any(x1 < box[2] and box[0] < x2 and y1 < box[3] and box[1] < y2
+                                   for box in split_child_bboxes)
+                    old_text, new_text = old.text or '', new.text or ''
+                    punctuation = lambda text: sum(unicodedata.category(c).startswith('P') or c in '～~' for c in text)
+                    return overlaps and (_cjk_count(new_text) < _cjk_count(old_text)
+                                         or punctuation(new_text) > punctuation(old_text))
                 changed = [i for i, (old, new) in enumerate(zip(blocks, candidate))
-                           if old.text != new.text]
+                           if old.text != new.text and not protected(old, new)]
+                protected_ids = {old.line_id for old, new in zip(blocks, candidate)
+                                 if old.text != new.text and protected(old, new)}
+                line_ids = {t["line_id"] for t in traces
+                            if t.get("line_id") and t["line_id"] not in protected_ids}
                 updated = [candidate[i] for i in changed]
                 if updated and CONFIG.ocr.correct_enabled:
                     updated, _ = correct.correct_blocks(updated)
@@ -369,7 +436,11 @@ def run_ocr(image_path: str = "", page_id: Optional[str] = None,
                            if old.text != new.text or old.segments != new.segments]
                 updated = [candidate[i] for i in changed]
                 if updated and CONFIG.ocr.correct_enabled:
+                    segment_before = [block.text for block in updated]
                     updated, _ = correct.correct_blocks(updated)
+                    for block, before in zip(updated, segment_before):
+                        if block.segments and before != block.text and not _sync_segment_text(block.segments, before, block.text):
+                            block.text = block.quote = before
                 if updated and CONFIG.ocr.normalize_enabled:
                     updated = normalize.normalize_blocks(updated)
                 for block in updated:

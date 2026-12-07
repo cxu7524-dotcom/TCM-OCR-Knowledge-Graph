@@ -1,7 +1,9 @@
 import unittest
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 
 from app.config import CONFIG
@@ -83,6 +85,55 @@ class TestCrops(unittest.TestCase):
 
 
 class TestReassembly(unittest.TestCase):
+    def test_figure5_real_model_reassembly(self):
+        from ocr.column_jiazhu import reassemble_column_block
+        from ocr.column_segments import segment_column
+
+        crop_path = Path(r'C:\Users\xuchen\.gemini\antigravity\brain\c3493fc1-0068-4b9b-bc29-4d93aaacf5ed\.user_uploaded\media_1796538706928_8cd5224d.png')
+        model_path = Path(__file__).resolve().parents[1] / '模型权重/PP-OCRv5_server_rec_official.onnx'
+        if not crop_path.is_file() or not model_path.is_file():
+            self.skipTest('figure 5 crop or frozen recognition model unavailable')
+        image = cv2.imdecode(np.frombuffer(crop_path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+        self.assertIsNotNone(image)
+        analysis = segment_column(image)
+        self.assertEqual([s.seg_type for s in analysis.segments], ['dual_track'])
+        segment = analysis.segments[0]
+        self.assertEqual(segment.right_box[3], 126)
+        self.assertEqual(segment.left_box[3], 95)
+        block = Block(line_id='figure5', bbox=[0, 0, image.shape[1], image.shape[0]],
+                      text='', conf=.2)
+        result, _ = reassemble_column_block(image, block)
+        self.assertIsNotNone(result)
+        self.assertEqual([s['seg_type'] for s in result['segments']], ['dual_right', 'dual_left'])
+        right, left = result['segments']
+        self.assertEqual(left['text'], '急驚門')
+        self.assertGreaterEqual(left['bbox'][3], segment.left_box[3])
+        self.assertLess(left['bbox'][3], segment.right_box[3])
+        self.assertEqual(len(right['text']), 4)
+        self.assertIn('見小', right['text'][:3])
+        self.assertEqual(result['text'], right['text'] + left['text'])
+
+    def test_unequal_dual_tracks_use_own_vertical_bounds(self):
+        from ocr.column_jiazhu import GateDecision, reassemble_column_block
+
+        image = np.full((150, 70, 3), 245, np.uint8)
+        block = Block(line_id='unequal', bbox=[10, 10, 50, 130], text='', conf=.2)
+        seg = ColumnSegment('dual_track', 5, 100, 2, 38,
+                            (22, 5, 38, 100), (2, 5, 18, 70), 20)
+        analysis = ColumnSegmentAnalysis(40, 120, 2, 38, 40, [seg])
+        gate = GateDecision(True, ['low_conf'], ctc(), 1, 0, 0)
+        rec = Mock(side_effect=[('方見小兒', .9), ('急驚門', .9)])
+        with patch('ocr.column_jiazhu.evaluate_column_gate', return_value=gate):
+            result, _ = reassemble_column_block(image, block, seg_fn=Mock(return_value=analysis), rec_fn=rec)
+        self.assertIsNotNone(result)
+        self.assertEqual(result['text'], '方見小兒急驚門')
+        self.assertEqual([s['seg_type'] for s in result['segments']], ['dual_right', 'dual_left'])
+        right, left = result['segments']
+        limit = round(.16 * (analysis.inner_x2 - analysis.inner_x1))
+        self.assertEqual(left['bbox'][3], block.bbox[1] + seg.left_box[3] + limit)
+        self.assertLess(left['bbox'][3], block.bbox[1] + seg.right_box[3])
+        self.assertEqual(right['bbox'][3], block.bbox[1] + seg.right_box[3] + limit)
+
     def test_wide_column_thresholds_and_default_thin_mode(self):
         image = np.full((300, 300, 3), 245, np.uint8)
         widths_and_text = [(100, ''), (100, ''), (178, ''), (185, '漢' * 24),
@@ -466,6 +517,14 @@ class TestClosingConstraints(unittest.TestCase):
         self.assertTrue(all(call.kwargs['cursive_strict'] for call in run.call_args_list))
 
 
+class TestDoseCorrectionOrder(unittest.TestCase):
+    def test_correct_blocks_keeps_order_sensitive_rule(self):
+        from ocr import correct
+        blocks = [Block(text=t) for t in ('二雨', '雨二', '雨水')]
+        corrected, _ = correct.correct_blocks(blocks)
+        self.assertEqual([b.text for b in corrected], ['二兩', '雨二', '雨水'])
+
+
 class TestPipeline(unittest.TestCase):
     def run_case(self, enabled, apply):
         from ocr import pipeline
@@ -503,6 +562,82 @@ class TestPipeline(unittest.TestCase):
         self.assertEqual(result.blocks[0].text, '原文')
         self.assertTrue(any('异常已隔离' in n for n in result.notes))
         self.assertFalse(result.is_demo)
+
+
+class TestShortDualControlled(unittest.TestCase):
+    def image(self, height=60):
+        image = np.full((height, 80, 3), 255, np.uint8)
+        cv2.rectangle(image, (10, height-35), (29, height-8), (0, 0, 0), -1)
+        cv2.rectangle(image, (49, height-35), (68, height-8), (0, 0, 0), -1)
+        return image
+
+    def run_block(self, text, answers, height=60, confidence=.8):
+        image = self.image(height)
+        block = Block(bbox=[0, 0, 80, height], text=text, conf=confidence)
+        rec = Mock(side_effect=answers)
+        with patch('ocr.column_jiazhu.reassemble_column_block', return_value=(None, None)):
+            _, traces = apply_column_seg_jiazhu(image, [block], rec_fn=rec)
+        return block, traces, rec
+
+    def test_standalone_reversed_dosage(self):
+        for before, right, left in [('錢一', '一', '錢'), ('分五', '五', '分'),
+                                    ('分八', '八', '分'), ('片十', '十', '片')]:
+            with self.subTest(before=before):
+                b, traces, _ = self.run_block(before, [(right, .9), (left, .9)])
+                self.assertEqual(b.text, right + left)
+                self.assertEqual(traces[0]['rule'], 'short_dual_block')
+
+    def test_embedded_reversed_dosage(self):
+        for before, raw, right, left, expected in [
+                ('肉桂分八', '分八', '八', '分', '肉桂八分'),
+                ('甘草分五', '分五', '五', '分', '甘草五分'),
+                ('淡竹葉片十生地黃', '片十', '十', '片', '淡竹葉十片生地黃'),
+                ('生地黃錢一', '錢一', '一', '錢', '生地黃一錢'),
+                ('生地黃錢−', '錢−', '一', '錢', '生地黃一錢')]:
+            with self.subTest(before=before):
+                b, traces, _ = self.run_block(before, [(raw, .9), (right, .9), (left, .9)], height=120)
+                self.assertEqual(b.text, expected)
+                self.assertEqual(traces[0]['rule'], 'short_dual_embedded')
+
+    def test_large_characters_and_words_never_split(self):
+        for text in ['明', '銀', '清', '散', '熱', '藥', '林', '桂', '清明', '銀花', '清心散', '茯苓']:
+            with self.subTest(text=text):
+                b, traces, _ = self.run_block(text, [('日', .99), ('月', .99)])
+                self.assertEqual(b.text, text)
+                self.assertEqual(traces, [])
+
+    def test_valid_continuous_doses_are_not_changed(self):
+        for text in ['各一錢二分半', '三分五厘', '二兩五錢', '每服一錢五分']:
+            with self.subTest(text=text):
+                b, traces, rec = self.run_block(text, [], height=120)
+                self.assertEqual(b.text, text)
+                self.assertEqual(traces, [])
+                rec.assert_not_called()
+
+    def test_confidence_noise_and_nonmatching_evidence_rejected(self):
+        for original, answers in [('分五', [('五', .54), ('分', .99)]),
+                                  ('分五', [('五', .6), ('分', .75)]),
+                                  ('分五', [('五A', .99), ('分', .99)]),
+                                  ('清明', [('五', .99), ('分', .99)])]:
+            with self.subTest(original=original, answers=answers):
+                b, traces, _ = self.run_block(original, answers)
+                self.assertEqual(b.text, original)
+                self.assertEqual(traces, [])
+
+    def test_real_page_18_frozen_model(self):
+        from ocr.recognize import resolve_rec_model
+        page = Path(r'D:\A中医药赛题\output\ocr_diag_v2\p0_table_guard\pages\page_018_painongneituosan.png')
+        model = Path(resolve_rec_model()[0])
+        if not page.is_file() or not model.is_file():
+            self.skipTest('page 18 or frozen model is unavailable')
+        image = cv2.imdecode(np.fromfile(str(page), dtype=np.uint8), cv2.IMREAD_COLOR)
+        for bbox, before, expected in [([583, 429, 687, 615], '肉桂分八', '肉桂八分'),
+                                       ([756, 1400, 855, 1580], '甘草分五', '甘草五分')]:
+            with self.subTest(before=before):
+                b = Block(bbox=bbox, text=before, conf=.85)
+                _, traces = apply_column_seg_jiazhu(image, [b])
+                self.assertEqual(b.text, expected)
+                self.assertEqual(traces[0]['rule'], 'short_dual_embedded')
 
 
 if __name__ == '__main__':

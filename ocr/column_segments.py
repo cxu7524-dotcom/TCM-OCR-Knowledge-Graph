@@ -283,7 +283,8 @@ def _features(mask: np.ndarray, width: int) -> SegmentFeatures:
 
 
 def _make_segment(kind: str, y1: int, y2: int, x1: int, x2: int, bw: np.ndarray,
-                  score: float, align: str, features: SegmentFeatures) -> ColumnSegment:
+                  score: float, align: str, features: SegmentFeatures,
+                  split_x: Optional[int] = None) -> ColumnSegment:
     region = bw[y1:y2, x1:x2]
     yy, xx = np.nonzero(region)
     if kind == "large" or not xx.size:
@@ -291,7 +292,7 @@ def _make_segment(kind: str, y1: int, y2: int, x1: int, x2: int, bw: np.ndarray,
     ink1, ink2 = x1 + int(xx.min()), x1 + int(xx.max()) + 1
     if kind != "dual_track":
         return ColumnSegment(kind, y1, y2, ink1, ink2, alignment=align, score=score, features=features)
-    split = x1 + int(round(features.ink_x1_rel * (x2-x1) + features.valley_pos * (features.ink_x2_rel-features.ink_x1_rel) * (x2-x1)))
+    split = split_x if split_x is not None else x1 + int(round(features.ink_x1_rel * (x2-x1) + features.valley_pos * (features.ink_x2_rel-features.ink_x1_rel) * (x2-x1)))
     split = min(max(split, ink1+1), ink2-1)
     def box(a: int, b: int) -> Optional[Tuple[int,int,int,int]]:
         ys, xs = np.nonzero(bw[y1:y2, a:b])
@@ -353,28 +354,70 @@ def segment_column(crop: np.ndarray, *, classifier: Optional[SegmentClassifier] 
                      and .55*wi <= b-a <= 1.35*wi]
     large_char_h = float(np.median(large_heights)) if large_heights else float(wi)
 
-    # Attach a one-sided continuation only when its ink fits a neighboring
-    # dual row's actual track, on either side of that row.
-    for i, ((a, b), res) in enumerate(zip(bands, results)):
-        if res[0] != 'single_track':
+    # Freeze the seam and track extents from each confirmed dual core before
+    # extending it; a succession of one-sided glyphs must not shift either.
+    cores = []
+    i = 0
+    while i < len(bands):
+        if results[i][0] != 'dual_track':
+            i += 1
             continue
-        xs = np.flatnonzero(np.any(clean[a:b, x1:x2] > 0, axis=0))
-        for j in (i-1, i+1):
-            if not (0 <= j < len(results)) or results[j][0] != 'dual_track':
-                continue
-            if max(a-bands[j][1], bands[j][0]-b) > .45*wi:
-                continue
-            g = feats[j]
-            cut = int(round((g.ink_x1_rel + g.valley_pos *
-                             (g.ink_x2_rel-g.ink_x1_rel))*wi))
-            row = clean[bands[j][0]:bands[j][1], x1:x2] > 0
-            for track in (np.flatnonzero(np.any(row[:, :cut], axis=0)),
-                          np.flatnonzero(np.any(row[:, cut:], axis=0)) + cut):
-                if track.size and xs.size and track[0] <= xs[0] and xs[-1] <= track[-1]:
-                    results[i] = ('dual_track', min(res[1], results[j][1]), 'center')
+        start = i
+        while (i + 1 < len(bands) and results[i+1][0] == 'dual_track'
+               and bands[i+1][0] - bands[i][1] <= .45*wi):
+            i += 1
+        end = i
+        a, b = bands[start][0], bands[end][1]
+        core = clean[a:b, x1:x2] > 0
+        f = _features(core, wi)
+        # A single large clean-seam glyph must reach the later large-character
+        # review unchanged; otherwise an absorbed tail can mask its shape.
+        if (start == end and max(f.left_sub_blobs, f.right_sub_blobs) <= 1
+                and (b-a >= .76*large_char_h or f.height_ratio > .68)):
+            i += 1
+            continue
+        cut = int(round((f.ink_x1_rel + f.valley_pos * (f.ink_x2_rel-f.ink_x1_rel))*wi))
+        profile = core.sum(axis=0)
+        # Use the middle of a flat valley to leave room for wider tail glyphs.
+        valley_start = valley_end = cut
+        while valley_start > 0 and profile[valley_start-1] == profile[cut]:
+            valley_start -= 1
+        while valley_end + 1 < wi and profile[valley_end+1] == profile[cut]:
+            valley_end += 1
+        cut = (valley_start + valley_end + 1) // 2
+        left = np.flatnonzero(np.any(core[:, :cut], axis=0))
+        right = np.flatnonzero(np.any(core[:, cut:], axis=0)) + cut
+        if left.size and right.size:
+            cores.append((start, end, cut, (left[0], left[-1]), (right[0], right[-1])))
+        i += 1
+
+    for start, end, cut, left, right in cores:
+        for step, edge in ((-1, start), (1, end)):
+            j = edge + step
+            while 0 <= j < len(bands) and results[j][0] == 'single_track':
+                a, b = bands[j]
+                if max(a-bands[edge][1], bands[edge][0]-b) > .45*wi:
                     break
-            if results[i][0] == 'dual_track':
-                break
+                f = feats[j]
+                if f.height_ratio > .72 or f.width_ratio > .58:
+                    break
+                # Preserve the isolated non-right large-character safeguard
+                # when a single short dual row is its only evidence.
+                if (start == end and results[j][2] != 'right'
+                        and b-a > 1.2*(bands[start][1]-bands[start][0])):
+                    break
+                ys, xs = np.nonzero(clean[a:b, x1:x2])
+                if not xs.size:
+                    break
+                on_left = np.count_nonzero(xs < cut) >= .85*xs.size
+                on_right = np.count_nonzero(xs >= cut) >= .85*xs.size
+                track = left if on_left else right if on_right else None
+                margin = max(3, int(round(.10*wi)))
+                if (track is None or not track[0] <= xs.mean() <= track[1]
+                        or xs.min() < track[0]-margin or xs.max() > track[1]+margin):
+                    break
+                results[j] = ('dual_track', min(results[j][1], results[edge][1]), 'center')
+                edge, j = j, j + step
 
     # Merge dual rows before judging whether a clean seam belongs to one
     # large character. Recompute features over the complete merged group.
@@ -428,7 +471,10 @@ def segment_column(crop: np.ndarray, *, classifier: Optional[SegmentClassifier] 
     segments = []
     for a,b,(kind,score,align) in reviewed:
         f = _features(clean[a:b, x1:x2], wi)
-        segments.append(_make_segment(kind,a,b,x1,x2,clean,float(np.clip(score,0,1)),align,f))
+        matching = [core for core in cores if a <= bands[core[0]][0] and bands[core[1]][1] <= b]
+        main = max(matching, key=lambda core: bands[core[1]][1]-bands[core[0]][0], default=None)
+        split = x1 + main[2] if kind == 'dual_track' and main else None
+        segments.append(_make_segment(kind,a,b,x1,x2,clean,float(np.clip(score,0,1)),align,f,split))
     return ColumnSegmentAnalysis(w,h,x1,x2,large_char_h,segments,clean if keep_bw else None)
 
 
