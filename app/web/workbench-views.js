@@ -12,7 +12,7 @@ const FB_TAGS = [
   "答案有出处，好核对", "跨页跳转很直观", "古籍排版还原得好", "图谱关系看得懂", "专家自查很有亮点",
   "答案偏长，想再精简", "识别偶有错字或待核", "字号/对比度可再调大", "入口还能更顺手"
 ];
-const FB_STAR_WORD = ["请点选星级", "1 分 · 很差", "2 分 · 一般", "3 分 · 还行", "4 分 · 满意", "5 分 · 很满意"];
+const FB_STAR_WORD = ["请选择星级", "1 分 · 很差", "2 分 · 一般", "3 分 · 还行", "4 分 · 满意", "5 分 · 很满意"];
 const FB = { feat: "ocr", rating: 0, tags: [], list: [] };
 
 function fbInit() {
@@ -21,22 +21,30 @@ function fbInit() {
     if (Array.isArray(saved)) FB.list = saved;
   } catch (e) {}
 
-  $("fbFeats").innerHTML = FB_FEATS.map(f => `<button type="button" class="fb-feat ${f.key === FB.feat ? "sel" : ""}" data-k="${f.key}">${esc(f.name)}<small>${esc(f.sub)}</small></button>`).join("");
+  $("fbFeats").innerHTML = FB_FEATS.map(f => `<button type="button" class="fb-feat ${f.key === FB.feat ? "sel" : ""}" data-k="${f.key}" aria-pressed="${f.key === FB.feat}">${esc(f.name)}<small>${esc(f.sub)}</small></button>`).join("");
   $("fbFeats").querySelectorAll(".fb-feat").forEach(b => {
     b.onclick = () => {
       FB.feat = b.dataset.k;
-      $("fbFeats").querySelectorAll(".fb-feat").forEach(x => x.classList.toggle("sel", x === b));
+      $("fbFeats").querySelectorAll(".fb-feat").forEach(x => {
+        x.classList.toggle("sel", x === b);
+        x.setAttribute("aria-pressed", String(x === b));
+      });
     };
   });
 
   const paintStars = () => {
-    $("fbStars").querySelectorAll(".fb-star").forEach(s => s.classList.toggle("on", +s.dataset.v <= FB.rating));
+    $("fbStars").querySelectorAll(".fb-star").forEach(s => {
+      const value = Number(s.dataset.v);
+      s.classList.toggle("on", value <= FB.rating);
+      s.textContent = value <= FB.rating ? "★" : "☆";
+      s.setAttribute("aria-pressed", String(value === FB.rating));
+    });
     $("fbStarHint").textContent = FB_STAR_WORD[FB.rating] || "";
   };
   $("fbStars").querySelectorAll(".fb-star").forEach(s => { s.onclick = () => { FB.rating = +s.dataset.v; paintStars(); }; });
   paintStars();
 
-  $("fbTags").innerHTML = FB_TAGS.map((t, i) => `<button type="button" class="fb-tag" data-i="${i}">${esc(t)}</button>`).join("");
+  $("fbTags").innerHTML = FB_TAGS.map((t, i) => `<button type="button" class="fb-tag" data-i="${i}" aria-pressed="false">${esc(t)}</button>`).join("");
   $("fbTags").querySelectorAll(".fb-tag").forEach(b => {
     b.onclick = () => {
       const t = FB_TAGS[+b.dataset.i];
@@ -44,16 +52,40 @@ function fbInit() {
       else if (FB.tags.length < 4) FB.tags.push(t);
       else { toast("最多选择 4 个快捷标签"); return; }
       b.classList.toggle("sel", FB.tags.includes(t));
+      b.setAttribute("aria-pressed", String(FB.tags.includes(t)));
     };
   });
 
   $("fbText").oninput = () => { $("fbCharCnt").textContent = $("fbText").value.length; };
-  const openFb = () => { $("fbMask").hidden = false; fbShowTab("form"); fbRenderHist(); };
-  const closeFb = () => { $("fbMask").hidden = true; };
+  const openFb = () => {
+    $("fbMask").hidden = false;
+    fbShowTab("form");
+    fbRenderHist();
+    $("btnFbTabForm").focus();
+  };
+  const closeFb = () => {
+    $("fbMask").hidden = true;
+    $("btnFeedback").focus();
+  };
   $("btnFeedback").onclick = openFb;
   $("btnFbClose").onclick = closeFb;
   $("btnFbCancel").onclick = closeFb;
   $("fbMask").onclick = e => { if (e.target === $("fbMask")) closeFb(); };
+  document.addEventListener("keydown", e => {
+    if ($("fbMask").hidden) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeFb();
+    } else if (e.key === "Tab") {
+      const controls = [...$("fbMask").querySelectorAll("button:enabled, textarea:enabled")]
+        .filter(element => element.getClientRects().length);
+      const edge = e.shiftKey ? controls[0] : controls.at(-1);
+      if (document.activeElement === edge) {
+        e.preventDefault();
+        (e.shiftKey ? controls.at(-1) : controls[0])?.focus();
+      }
+    }
+  });
   $("btnFbTabForm").onclick = () => fbShowTab("form");
   $("btnFbTabHist").onclick = () => fbShowTab("hist");
 
@@ -70,34 +102,47 @@ function fbInit() {
     });
     try { localStorage.setItem("tcm.workbench.feedback", JSON.stringify(FB.list.slice(0, 20))); } catch (e) {}
     FB.tags = [];
-    $("fbTags").querySelectorAll(".fb-tag").forEach(b => b.classList.remove("sel"));
+    $("fbTags").querySelectorAll(".fb-tag").forEach(b => {
+      b.classList.remove("sel");
+      b.setAttribute("aria-pressed", "false");
+    });
     $("fbText").value = ""; $("fbCharCnt").textContent = "0";
     fbRenderHist();
     fbShowTab("hist");
+    $("btnFbTabHist").focus();
     toast("感谢反馈！已保存到本机记录");
   };
   fbRenderHist();
 }
 
 function fbShowTab(tab) {
-  $("fbFormView").hidden = tab !== "form";
-  $("fbHistView").hidden = tab !== "hist";
-  $("btnFbTabForm").classList.toggle("active", tab === "form");
-  $("btnFbTabHist").classList.toggle("active", tab === "hist");
-  $("btnFbSubmit").style.display = tab === "form" ? "" : "none";
+  const form = tab === "form";
+  $("fbFormView").hidden = !form;
+  $("fbHistView").hidden = form;
+  for (const [id, active] of [["btnFbTabForm", form], ["btnFbTabHist", !form]]) {
+    $(id).classList.toggle("active", active);
+    $(id).setAttribute("aria-pressed", String(active));
+  }
+  $("btnFbSubmit").hidden = !form;
+  $("btnFbCancel").textContent = form ? "取消" : "关闭";
 }
 
 function fbRenderHist() {
   $("fbHistCnt").textContent = FB.list.length;
-  $("fbHistList").innerHTML = FB.list.length ? FB.list.map((it, i) => `
-    <div class="fb-hist-card">
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <b>#${FB.list.length - i} · ${esc(it.feat)} · ${"★".repeat(it.rating)}</b>
-        <span style="font-size:11px;color:var(--muted-solid)">${esc(it.time)}（来自${esc(it.view)}）</span>
-      </div>
-      ${it.tags.length ? `<div style="margin:4px 0;display:flex;gap:4px;flex-wrap:wrap">${it.tags.map(t => `<span class="badge red">${esc(t)}</span>`).join("")}</div>` : ""}
-      <div style="color:var(--ink-soft)">${esc(it.text)}</div>
-    </div>`).join("") : `<div style="padding:24px;text-align:center;color:var(--muted-solid)">暂无提交记录</div>`;
+  $("fbHistList").innerHTML = FB.list.length ? FB.list.map(it => {
+    const score = Math.max(0, Math.min(5, Number(it.rating) || 0));
+    const tags = Array.isArray(it.tags) ? it.tags : [];
+    return `
+    <article class="fb-hist-card">
+      <header class="fb-hist-head">
+        <h3>${esc(it.feat)}</h3>
+        <span class="fb-hist-score" aria-label="${score} 星">${"★".repeat(score)}${"☆".repeat(5 - score)}</span>
+      </header>
+      <div class="fb-hist-meta">${esc(it.time)} · 来自${esc(it.view)}</div>
+      <p class="fb-hist-text">${esc(it.text)}</p>
+      ${tags.length ? `<div class="fb-hist-tags">${tags.map(t => `<span class="fb-hist-tag">${esc(t)}</span>`).join("")}</div>` : ""}
+    </article>`;
+  }).join("") : '<p class="fb-hist-empty">暂无提交记录</p>';
 }
 
 
@@ -323,9 +368,9 @@ $("btnKgJson").onclick = () => {
 };
 
 const QA_MODES = {
-  fast: { label: "极速", note: "优先返回已检索到的古籍原文摘录。" },
-  standard: { label: "标准", note: "结合检索结果组织答案，保留原文出处。" },
-  expert: { label: "专家", note: "生成模型可用时扩大检索范围并执行逐句自查。" }
+  fast: { label: "极速", note: "直接返回检索到的原文摘录。" },
+  standard: { label: "标准", note: "检索古籍原文，由本机模型用白话解释，并附出处。" },
+  expert: { label: "专家", note: "检索更多原文，由本机模型对照解释，并逐句自查。" }
 };
 const SESSION_KEY = "tcm.workbench.sessions";
 let sessions = [];
@@ -346,6 +391,7 @@ let session = sessions[0] || newSession();
 let qaMode = "standard";
 const drawerQA = { turns: [] };
 const pendingQA = new Set();
+let pendingQAPage;
 
 function newSession() {
   return { id: String(Date.now()) + "-" + Math.random().toString(36).slice(2), turns: [] };
@@ -367,12 +413,18 @@ function renderAnswer(answer) {
       ? '<button type="button" class="loc-link" data-source="' + indices.get(+value) + '">' + raw + "</button>"
       : raw);
   const check = answer.retrieval?.self_check;
+  const retrievalLabel = { vector: "语义向量检索", keyword: "关键词检索", graph: "图谱检索" }[answer.retrieval?.retrieval_method];
+  const answerType = {
+    about: "助手说明", stub: "原文摘录", boundary: "诊疗安全边界", graph: "图谱检索",
+    rag: (retrievalLabel || "语义检索") + " · 本机模型解释",
+    "rag-fast": (retrievalLabel || "语义检索") + " · 原文摘录",
+    "rag-extractive": (retrievalLabel || "语义检索") + " · 原文摘录",
+    "rag-open": "常识补充 · 无原文出处",
+    "direct-chat": "本机模型对话 · 未检索古籍"
+  }[answer.backend];
   const stats = [
     answer.refused ? "已拒答" : "",
-    ({
-      stub: "原文摘录", boundary: "诊疗安全边界", graph: "图谱检索", rag: "语义检索",
-      "rag-open": "常识补充"
-    })[answer.backend] || answer.backend,
+    answer.refused ? (answer.backend === "boundary" ? answerType : "") : answerType || answer.backend,
     Number.isFinite(answer.elapsed) ? answer.elapsed + " 秒" : "",
     check?.marked ? "自查标出 " + check.marked + " 句未获原文支持"
       : check?.ran ? "已执行自查 · " + (check.cited || 0) + " 句有原文依据" : ""
@@ -380,27 +432,31 @@ function renderAnswer(answer) {
   return (stats.length ? '<div class="local-note">' + esc(stats.join(" · ")) + "</div>" : "") +
     '<div class="answer-text">' + text + "</div>" +
     (sources.length ? '<div class="src-list">' + sources.map((source, i) =>
-      '<button type="button" class="src-card" data-source="' + i + '"' + (source.page_id ? "" : " disabled") +
+      '<div class="src-entry"><button type="button" class="src-card" data-source="' + i + '"' + (source.page_id ? "" : " disabled") +
       "><b>[" + esc(source.index || i + 1) + "] " + esc([source.label || [source.book, source.page_id].filter(Boolean).join(" · "),
         source.line_span || source.line_id || source.line].filter(Boolean).join(" · ")) +
-      '</b><span class="src-card-quote">' + esc(source.quote) + "</span></button>").join("") +
+      '</b><span class="src-card-quote">' + esc(source.quote) + "</span></button>" +
+      (source.page_id && String(source.quote || "").trim()
+        ? '<button type="button" class="btn xs src-capture" data-capture-source="' + i + '">加入收藏</button>' : "") +
+      "</div>").join("") +
       "</div>" : "");
 }
 
-function renderConversation(stream, item) {
+function renderConversation(stream, item, directChat = false) {
   const html = item.turns.map((turn, i) => '<div class="msg user"><div class="avatar">問</div>' +
     '<div class="bubble">' + esc(turn.question) + "</div></div>" + (turn.answer
     ? '<div class="msg ai" data-turn="' + i + '"><div class="avatar">醫</div><div class="bubble ' +
       (turn.answer.refused ? "refused" : "") + '">' + renderAnswer(turn.answer) + "</div></div>"
     : '<div class="msg ai"><div class="avatar">醫</div><div class="bubble">' +
-      esc(turn.error || "正在检索古籍…") + "</div></div>")).join("");
-  stream.innerHTML = html || '<p class="local-note">提问后可点击引用或出处卡片核对原文。</p>';
+      esc(turn.error || (turn.scope === "chat" ? "本机模型正在回复…" : "正在检索古籍…")) + "</div></div>")).join("");
+  stream.innerHTML = html || '<p class="local-note">' +
+    (directChat ? "可以闲聊，也可以问古籍术语和背景。" : "提问后可点击引用或出处卡片核对原文。") + "</p>";
   stream.scrollTop = stream.scrollHeight;
   stream.onclick = e => {
-    const button = e.target.closest("[data-source]");
+    const button = e.target.closest("[data-source], [data-capture-source]");
     if (!button) return;
     const turn = item.turns[+button.closest("[data-turn]").dataset.turn];
-    jumpToCitation(answerSources(turn.answer)[+button.dataset.source]);
+    actOnAnswerSource(button, answerSources(turn.answer));
   };
 }
 
@@ -418,6 +474,16 @@ async function refreshSmartQaPages() {
   }
 }
 
+async function actOnAnswerSource(button, sources) {
+  if (button.hasAttribute("data-capture-source")) {
+    button.disabled = true;
+    try { await captureAnswerSource(sources[+button.dataset.captureSource]); }
+    finally { button.disabled = false; }
+  } else {
+    await jumpToCitation(sources[+button.dataset.source]);
+  }
+}
+
 function renderSmartQA() {
   const list = $("sqHistList");
   $("sqHistCnt").textContent = sessions.length;
@@ -427,27 +493,38 @@ function renderSmartQA() {
       '" data-session="' + i + '">' + esc(title) + "</button>";
   }).join("") || '<p class="local-note">暂无对话记录。</p>';
   $("btnSqExport").disabled = !session.turns.some(t => t.answer);
-  $("btnSqSend").disabled = pendingQA.has(session);
-  $("sqScope").querySelector('[value="current"]').disabled = !curPage().id;
   $("sqScope").querySelector('[value="book"]').disabled = !S.bookId;
-  if ((!curPage().id && $("sqScope").value === "current") ||
-      (!S.bookId && $("sqScope").value === "book")) $("sqScope").value = "library";
-  const pick = $("sqPagePick"), currentId = curPage().id || "";
-  const pages = (smartQaPages || S.pages || []).filter(page => page.page_id);
-  pick.innerHTML = '<option value="">不指定页 · 全库</option>' + pages.map(page =>
-    '<option value="' + esc(page.page_id) + '">' + esc(displayName(page)) + "</option>").join("");
-  if (currentId && !pages.some(page => page.page_id === currentId)) {
-    pick.innerHTML += '<option value="' + esc(currentId) + '">' + esc(currentId) + "</option>";
+  if (!S.bookId && $("sqScope").value === "book") $("sqScope").value = "library";
+  const scope = $("sqScope").value;
+  $("btnSqSend").disabled = pendingQA.has(session) || (scope === "current" && Boolean(pendingQAPage));
+  const directChat = scope === "chat";
+  const pageControls = $("sqPageControls");
+  pageControls.hidden = scope !== "current";
+  if (!pageControls.hidden) {
+    const pick = $("sqPagePick"), currentId = curPage().id || S.pageId || "";
+    const pages = (smartQaPages || S.pages || []).filter(page => page.page_id);
+    pick.innerHTML = '<option value="">请选择古籍页</option>' + pages.map(page =>
+      '<option value="' + esc(page.page_id) + '">' + esc(displayName(page)) + "</option>").join("");
+    if (currentId && !pages.some(page => page.page_id === currentId)) {
+      pick.innerHTML += '<option value="' + esc(currentId) + '">' + esc(currentId) + "</option>";
+    }
+    pick.value = currentId;
+    $("sqPageBadge").textContent = pendingQAPage ? "加载中" : curPage().id ? "已指定" : "未指定";
   }
-  pick.value = currentId;
-  $("sqPageBadge").textContent = ({library: "全库", book: "当前书籍", current: "已指定"})[$("sqScope").value];
-  renderConversation($("sqStream"), session);
+  $("sqIndexBadge").hidden = directChat;
+  $("sqPresets").hidden = directChat;
+  $("sqInput").placeholder = directChat ? "输入你想和 AI 聊的问题…" : "向古籍知识库提问…";
+  setMode(qaMode);
+  renderConversation($("sqStream"), session, directChat);
 }
 
 function setMode(mode) {
   qaMode = mode;
-  $("sqCurModeChip").textContent = "当前：" + QA_MODES[mode].label;
-  $("sqModeNote").textContent = QA_MODES[mode].note;
+  const directChat = $("sqScope").value === "chat";
+  $("sqModeTitle").textContent = directChat ? "本机模型" : "回答模式（三档）";
+  $("sqModes").hidden = directChat;
+  $("sqCurModeChip").textContent = directChat ? "直接与 AI 对话" : "当前：" + QA_MODES[mode].label;
+  $("sqModeNote").textContent = directChat ? "直接由本机模型回答，未检索古籍库。" : QA_MODES[mode].note;
   $("sqModes").querySelectorAll("button").forEach(b => {
     const active = b.dataset.mode === mode;
     b.classList.toggle("active", active);
@@ -475,19 +552,20 @@ $("sqScope").onchange = () => renderSmartQA();
 
 $("sqPagePick").onchange = async () => {
   const id = $("sqPagePick").value;
-  if (!id) {
-    await selectPage("");
-    $("sqScope").value = "library";
-    renderSmartQA();
-    return;
-  }
-  const page = (smartQaPages || S.pages).find(item => item.page_id === id);
-  const bookId = page?.book_id || "";
-  if (page && bookId !== S.bookId && !await switchBook(bookId, { selectFirst: false })) return;
-  if (!await selectPage(id)) return;
-  $("sqScope").value = "current";
+  const change = {};
+  pendingQAPage = change;
+  const loading = (async () => {
+    const page = (smartQaPages || S.pages).find(item => item.page_id === id);
+    const bookId = page?.book_id || "";
+    if (page && bookId !== S.bookId && !await switchBook(bookId, { selectFirst: false })) return;
+    await selectPage(id);
+  })();
   renderSmartQA();
-  $("sqInput").focus();
+  await loading;
+  if (pendingQAPage !== change) return;
+  pendingQAPage = null;
+  renderSmartQA();
+  if (S.view === "smartqa" && $("sqScope").value === "current") $("sqInput").focus();
 };
 $("btnSqExport").onclick = () => {
   const text = session.turns.filter(t => t.answer).map(t =>
@@ -502,16 +580,16 @@ async function askQuestion(question, smart) {
   question = question.trim();
   if (!question) return;
   const item = smart ? session : drawerQA;
-  if (pendingQA.has(item)) return;
   const pageId = curPage().id;
   // 智能问答按「检索范围」；右侧可溯源问答抽屉保持原来的当前页语义。
-  const currentOnly = smart ? $("sqScope").value === "current" : Boolean(pageId);
-  const bookOnly = smart && $("sqScope").value === "book";
-  if (currentOnly && !pageId) return toast("请先选择古籍页。");
-  const history = item.turns.filter(t => t.answer).slice(-3).flatMap(t => [
+  const choice = smart ? $("sqScope").value : (pageId ? "current" : "library");
+  if (pendingQA.has(item) || (smart && choice === "current" && pendingQAPage)) return;
+  const scope = choice === "current" ? "page" : choice;
+  if (scope === "page" && !pageId) return toast("请先选择古籍页。");
+  const history = item.turns.filter(t => t.answer && ((t.answer.scope === "chat") === (scope === "chat"))).slice(-3).flatMap(t => [
     { role: "user", content: t.question }, { role: "assistant", content: t.answer.text }
   ]);
-  const turn = { question };
+  const turn = { question, scope };
   item.turns.push(turn);
   pendingQA.add(item);
   const refresh = () => {
@@ -527,8 +605,8 @@ async function askQuestion(question, smart) {
   try {
     turn.answer = await post("/api/qa", {
       question, history, mode: smart ? qaMode : "standard",
-      scope: bookOnly ? "book" : currentOnly ? "page" : "library",
-      ...(bookOnly ? { book_id: S.bookId } : currentOnly ? { page_id: pageId } : {})
+      scope,
+      ...(scope === "book" ? { book_id: S.bookId } : scope === "page" ? { page_id: pageId } : {})
     });
     if (smart) rememberSession(item);
   } catch (error) {
@@ -573,6 +651,16 @@ function initQuestions() {
     $("sqModelBadge").textContent = data.ready ? data.model : "模型未就绪";
     $("sqModelBadge").title = data.note || "";
   }).catch(() => { $("sqModelBadge").textContent = "模型状态未知"; });
+  api("/api/rag/status").then(data => {
+    const badge = $("sqIndexBadge");
+    const index = data.index || {};
+    const library = data.library || {};
+    badge.textContent = !data.enabled ? "语义检索未启用" : index.stale ? "索引有待更新" :
+      index.available ? "语义索引 · " + index.vectors + " 段" : "语义索引未就绪";
+    badge.title = index.available && !index.stale
+      ? (library.pages || 0) + " 页 · " + (index.model || "本机向量模型")
+      : index.health || "";
+  }).catch(() => { $("sqIndexBadge").textContent = "索引状态未知"; });
 }
 
 function bindVoice({ button, input, language, bar, note, cancel }) {
@@ -674,22 +762,9 @@ bindVoice({ button: "btnMic", input: "qaInput", language: "voiceLang", bar: "voi
 bindVoice({ button: "btnSqMic", input: "sqInput", language: "sqVoiceLang", bar: "sqVoiceBar", note: "sqVoiceTxt", cancel: "btnSqCancelVoice" });
 
 
-const GUEST_KEY = "tcm.guest.current";
-function guestId() {
-  try {
-    const existing = localStorage.getItem(GUEST_KEY);
-    if (/^\d{5}$/.test(existing || "")) return existing;
-  } catch {}
-  const id = String(10000 + Math.floor(Math.random() * 90000));
-  saveGuest(id);
-  return id;
-}
-function saveGuest(id) {
-  try { localStorage.setItem(GUEST_KEY, id); } catch {}
-}
 const CR = {
-  id: guestId(), room: "", rooms: [], messages: [], cursor: 0, reply: null,
-  selection: 0, invites: new Map(), pending: false, notice: ""
+  id: window.tcmGuest.current(), room: "", rooms: [], messages: [], cursor: 0, reply: null,
+  selection: 0, invites: new Map(), pending: false, notice: null, members: [], highlighted: null
 };
 
 function renderRooms() {
@@ -697,7 +772,7 @@ function renderRooms() {
   $("crGuestName").textContent = "游客" + CR.id;
   $("crRoomTitle").textContent = selected?.name || "古籍研习聊天室";
   $("crRoomKind").textContent = selected ? (selected.kind === "official" ? "官方" : "自建") : "";
-  $("crManage").href = CR.room ? query("/lounge", { room: CR.room }) : "/lounge";
+  $("crRoomKind").hidden = !selected;
   const unread = CR.rooms.reduce((n, room) => n + (room.id === CR.room ? 0 : room.unread || 0), 0);
   $("navChatCnt").textContent = unread;
   $("navChatCnt").hidden = !unread;
@@ -706,27 +781,37 @@ function renderRooms() {
   ]) {
     const rooms = CR.rooms.filter(room => room.kind === kind);
     $(count).textContent = rooms.length;
-    $(list).innerHTML = rooms.map(room => '<button type="button" class="cr-room-item ' +
-      (CR.room === room.id ? "cur" : "") + '" data-room="' + esc(room.id) + '"><span class="cr-room-top">' +
-      esc(room.name) + (room.unread && room.id !== CR.room ? ' <span class="badge red">' + room.unread + "</span>" : "") +
-      '</span><span class="cr-room-desc">' + esc(room.desc || room.topic) + "</span></button>").join("") ||
-      '<p class="local-note">暂无房间</p>';
+    const markup = rooms.map(room => {
+      const active = CR.room === room.id;
+      const description = room.desc || room.topic;
+      return '<button type="button" class="cr-room-item' + (active ? ' cur' : '') +
+        '" data-room="' + esc(room.id) + '"' + (active ? ' aria-current="true"' : '') + '><span class="cr-room-top">' +
+        '<span>' + esc(room.name) + '</span>' +
+        (room.unread && !active ? '<span class="badge red">' + esc(room.unread) + "</span>" : "") +
+        '</span>' + (description ? '<span class="cr-room-desc">' + esc(description) + '</span>' : '') + '</button>';
+    }).join("") || '<p class="local-note">暂无房间</p>';
+    if ($(list).innerHTML !== markup) $(list).innerHTML = markup;
   }
   $("btnCrSend").disabled = !selected || CR.pending;
   $("btnCrAskBot").disabled = !selected || CR.pending;
   $("btnCrExport").disabled = !selected;
+  document.querySelectorAll("[data-chat-tool]").forEach(button => {
+    button.disabled = !selected || (button.dataset.chatTool === "edit" && !CR.notice?.can_manage);
+  });
 }
 
 function selectRoom(id) {
+  if ($("crToolDialog").open) $("crToolDialog").close();
   CR.selection++;
   CR.room = id;
   syncAddress();
   CR.messages = [];
   CR.cursor = 0;
   CR.reply = null;
-  $("crSearch").value = "";
-  $("crNoticeTxt").textContent = "正在读取房间公告…";
-  $("btnCrEditNotice").hidden = true;
+  CR.notice = null;
+  CR.members = [];
+  CR.highlighted = null;
+  $("crNoticeBar").hidden = true;
   $("crMemberList").replaceChildren();
   $("crStatus").textContent = "";
   $("crMemberCnt").textContent = "0 在线";
@@ -747,21 +832,20 @@ for (const id of ["crOfficialList", "crGuestList"]) {
 function renderChatMessages(scroll) {
   const stream = $("crStream");
   const bottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
-  const filter = $("crSearch").value.trim().toLowerCase();
-  const messages = CR.messages.filter(msg => !filter ||
-    (String(msg.text || "") + " " + (msg.q || "")).toLowerCase().includes(filter));
-  stream.innerHTML = messages.map(msg => {
+  stream.innerHTML = CR.messages.map(msg => {
     const bot = msg.kind === "qa";
     const answer = { text: msg.text, refused: msg.refused, sources: msg.cites || [] };
     const clock = msg.at ? new Date(msg.at * 1000).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) : "";
-    return '<article class="cr-msg ' + (msg.id === CR.id ? "me" : "") + '" data-seq="' + esc(msg.seq) + '">' +
-      '<div class="avatar">' + (bot ? "醫" : "客") + '</div><div class="cr-body"><div class="cr-msg-hd"><b>' +
+    return '<article class="cr-msg' + (msg.id === CR.id ? " me" : "") + (bot ? " bot" : "") +
+      (msg.seq === CR.highlighted ? " cr-search-hit" : "") + '" data-seq="' + esc(msg.seq) + '">' +
+      '<div class="avatar" aria-hidden="true">' + (bot ? "醫" : "客") + '</div><div class="cr-body"><div class="cr-msg-hd"><b>' +
       esc(bot ? "古籍问答助手" : msg.name) + "</b><span>" + esc(clock) +
       '</span><button type="button" class="btn xs" data-reply>引用</button></div><div class="cr-bubble">' +
       (msg.reply ? '<p class="local-note">引用 ' + esc(msg.reply_name) + " · " + esc(msg.reply_text) + "</p>" : "") +
       (bot ? "<b>" + esc(msg.q) + "</b>" + renderAnswer(answer) : '<div class="answer-text">' + esc(msg.text) + "</div>") +
+      (msg.annotation ? CollationDiscussion.card(msg.annotation, msg.annotation_event).outerHTML : "") +
       "</div></div></article>";
-  }).join("") || '<p class="local-note">' + (filter ? "没有匹配的消息" : "暂无消息") + "</p>";
+  }).join("") || '<p class="local-note cr-stream-empty">暂无消息，可以发一条开始讨论。</p>';
   if (scroll || bottom) stream.scrollTop = stream.scrollHeight;
 }
 
@@ -770,15 +854,14 @@ $("crStream").onclick = e => {
   if (!article) return;
   const msg = CR.messages.find(row => row.seq === +article.dataset.seq);
   if (!msg) return;
-  const cite = e.target.closest("[data-source]");
-  if (cite) jumpToCitation(msg.cites?.[+cite.dataset.source]);
+  const cite = e.target.closest("[data-source], [data-capture-source]");
+  if (cite) actOnAnswerSource(cite, msg.cites || []);
   if (e.target.closest("[data-reply]")) {
     CR.reply = msg;
     renderChatReply();
     $("crInput").focus();
   }
 };
-$("crSearch").oninput = () => renderChatMessages(false);
 
 function renderChatReply() {
   $("crReplyBar").classList.toggle("show", Boolean(CR.reply));
@@ -788,7 +871,7 @@ $("btnCrCancelReply").onclick = () => { CR.reply = null; renderChatReply(); };
 
 function renderInvites() {
   $("crInvites").innerHTML = [...CR.invites.values()].map(invite =>
-    '<div class="local-note"><b>' + esc(invite.name) + "</b> 邀请你加入 " + esc(invite.room_name) +
+    '<div class="local-note cr-invite"><b>' + esc(invite.name) + "</b> 邀请你加入 " + esc(invite.room_name) +
     '<div><button type="button" class="btn xs" data-action="accept" data-invite="' + esc(invite.id) +
     '">加入</button> <button type="button" class="btn xs" data-action="decline" data-invite="' + esc(invite.id) +
     '">拒绝</button></div></div>').join("");
@@ -797,9 +880,11 @@ $("crInvites").onclick = async e => {
   const button = e.target.closest("[data-invite]");
   const invite = CR.invites.get(button?.dataset.invite);
   if (!invite) return;
+  const guest = CR.id;
   button.disabled = true;
   try {
-    await post("/api/chat/invite/respond", { id: invite.id, me: CR.id, action: button.dataset.action });
+    await post("/api/chat/invite/respond", { id: invite.id, me: guest, action: button.dataset.action });
+    if (CR.id !== guest) return;
     CR.invites.delete(invite.id);
     renderInvites();
     if (button.dataset.action === "accept") {
@@ -835,16 +920,22 @@ async function refreshChat() {
     if (restarted) CR.messages = [];
     CR.cursor = snapshot.seq;
     if (snapshot.messages?.length || restarted) {
-      CR.messages = [...CR.messages, ...snapshot.messages].slice(-250);
+      CR.messages = snapshot.total ? [...CR.messages, ...snapshot.messages].slice(-snapshot.total) : [];
       renderChatMessages(false);
     }
-    CR.notice = notice.text || "";
-    $("crNoticeTxt").textContent = CR.notice ? "公告：" + CR.notice : "暂无房间公告";
-    $("btnCrEditNotice").hidden = !notice.can_manage;
+    paintChatNotice(notice);
+    CR.members = snapshot.members || [];
+    refreshChatToolMembers();
     $("crMemberCnt").textContent = snapshot.online + " 在线";
-    $("crMemberList").innerHTML = (snapshot.members || []).map(member =>
-      '<div class="cr-member"><span>' + esc(member.name) + '</span> <span class="badge ' +
-      (member.online ? "ok" : "") + '">' + (member.online ? "在线" : "离线") + "</span></div>").join("");
+    $("crMemberList").innerHTML = CR.members.map(member => {
+      const role = { owner: "房主", admin: "管理员" }[member.role];
+      const details = [member.id === CR.id && "我", role].filter(Boolean).join(" · ");
+      return '<div class="cr-member"><div class="cr-person"><span class="cr-person-mark" aria-hidden="true">客</span>' +
+        '<div class="cr-member-meta"><b>' + esc(member.name) + '</b>' +
+        (details ? '<small>' + esc(details) + '</small>' : '') + '</div></div>' +
+        '<span class="cr-presence' + (member.online ? ' online' : '') + '">' +
+        (member.online ? "在线" : "离线") + "</span></div>";
+    }).join("");
     if (snapshot.invites?.length) {
       snapshot.invites.forEach(invite => CR.invites.set(String(invite.id), invite));
       renderInvites();
@@ -902,39 +993,45 @@ $("btnCrAskBot").onclick = () => {
 $("btnCrExport").onclick = () => {
   if (CR.room) location.assign(query("/api/chat/export", { room: CR.room, id: CR.id }));
 };
-$("btnCrRename").onclick = () => {
-  const id = prompt("输入要使用的五位游客编码", CR.id)?.trim();
-  if (!id || id === CR.id) return;
-  if (!/^\d{5}$/.test(id)) return toast("游客编码须为五位数字。");
+$("btnCrRename").onclick = event => {
+  event.stopPropagation();
+  window.tcmGuest.open();
+};
+$("umExistingForm").onsubmit = event => {
+  event.preventDefault();
+  const input = $("umExistingId");
+  const id = input.value.trim();
+  if (!/^\d{5}$/.test(id)) return;
+  window.tcmGuest.switchTo(id);
+  input.value = "";
+  input.closest("details").open = false;
+  $("umClose").focus();
+};
+document.addEventListener("tcm:guest", event => {
+  const id = event.detail.id;
+  if (id === CR.id) return;
   CR.id = id;
-  saveGuest(id);
+  CR.rooms = [];
   CR.invites.clear();
+  $("crInput").value = "";
   renderInvites();
   selectRoom(CR.room);
   refreshChat();
-};
+});
 $("btnCrNewRoom").onclick = async () => {
   const name = prompt("新房间名称（2–20 字）")?.trim();
   if (!name) return;
+  const guest = CR.id;
   $("btnCrNewRoom").disabled = true;
   try {
-    const { room } = await post("/api/rooms", { name, owner: CR.id });
+    const { room } = await post("/api/rooms", { name, owner: guest });
+    if (CR.id !== guest) return;
     selectRoom(room.id);
     refreshChat();
   } catch (error) {
     toast("创建房间失败：" + error.message);
   } finally {
     $("btnCrNewRoom").disabled = false;
-  }
-};
-$("btnCrEditNotice").onclick = async () => {
-  const text = prompt("房间公告（留空可撤下）", CR.notice);
-  if (text == null || !CR.room) return;
-  try {
-    await post("/api/chat/notice", { room: CR.room, id: CR.id, text: text.trim() });
-    refreshChat();
-  } catch (error) {
-    toast("公告保存失败：" + error.message);
   }
 };
 

@@ -25,13 +25,17 @@ rem To disable and go back to rules-only:  set TCM_LLM_BACKEND=none
 if not defined TCM_LLM_BACKEND set "TCM_LLM_BACKEND=ollama"
 if not defined TCM_LLM_MODEL set "TCM_LLM_MODEL=qwen2.5:7b"
 
-rem Prefer the project virtualenv .venv, fall back to system python
+rem Prefer the project virtualenv .venv, then the sibling main project venv, then system python
 set "PY=%~dp0.venv\Scripts\python.exe"
+if exist "%PY%" goto have_py
+set "PY=%~dp0..\TCM-OCR-Knowledge-Graph\.venv\Scripts\python.exe"
 if exist "%PY%" goto have_py
 set "PY=python"
 where python >nul 2>&1 || goto no_python
 
 :have_py
+"%PY%" -c "import fastapi, uvicorn, multipart" >nul 2>&1
+if errorlevel 1 goto no_deps
 rem Pick a free port: TCM_PORT first, else first free of 8100/8000/8101/8102/8103
 set "PORT=%TCM_PORT%"
 if defined PORT goto have_port
@@ -62,6 +66,14 @@ exit /b
 :no_port
 echo [ERROR] ports 8100 / 8000 / 8101 / 8102 / 8103 are all in use.
 echo         Close the other service, or run: set TCM_PORT=8123
+pause
+exit /b 1
+
+:no_deps
+echo [ERROR] The selected Python is missing FastAPI/uvicorn/python-multipart.
+echo         Local venv:  .venv\Scripts\python.exe
+echo         Fallback:    ..\TCM-OCR-Knowledge-Graph\.venv\Scripts\python.exe
+echo         Fix:         install the requirements into the selected environment.
 pause
 exit /b 1
 

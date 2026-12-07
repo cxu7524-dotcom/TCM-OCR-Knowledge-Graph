@@ -30,12 +30,15 @@ def answer_disclaimer(kind: str = "extractive") -> str:
       extractive   —— 只列原文，未做推断（旧链路 / LLM 不可用时的降级）
       generated    —— 本机模型依据检索到的原文整理生成（RAG 主链路）
       generated_open —— 知识库未检索到依据，模型基于通用常识生成（不得声称引用原文）
+      direct_chat —— 直接调用本机模型，跳过古籍库检索
       refusal      —— 未作答，只作提示
     """
     if kind == "generated":
         return f"{DISCLAIMER}。以上内容由本机模型依据检索到的古籍原文整理生成，不构成诊疗依据。"
     if kind == "generated_open":
         return f"{DISCLAIMER}。以上内容未引用古籍原文，由本机模型生成，不构成诊疗依据。"
+    if kind == "direct_chat":
+        return f"{DISCLAIMER}。以上内容由本机模型直接生成，未检索古籍库。"
     if kind == "refusal":
         return f"{DISCLAIMER}。"
     return f"{DISCLAIMER}。以上为原文摘录，未做推断。"

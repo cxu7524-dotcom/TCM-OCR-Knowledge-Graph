@@ -97,11 +97,8 @@ def format_passages(passages: Sequence) -> str:
     lines: List[str] = []
     for i, item in enumerate(passages, start=1):
         ps = item[0] if isinstance(item, (tuple, list)) else item
-        score = item[1] if isinstance(item, (tuple, list)) and len(item) > 1 else None
         head = f"[{i}] 《{getattr(ps, 'book', '')}》 {getattr(ps, 'page_id', '')} " \
                f"{'/'.join(getattr(ps, 'line_ids', [])[:3])}"
-        if score is not None:
-            head += f"（相似度 {float(score):.2f}）"
         lines.append(head)
         lines.append(_clip(getattr(ps, "text", "")))
         lines.append("")
@@ -138,6 +135,17 @@ def build_open_messages(query: str, history: Optional[List[dict]] = None) -> Lis
     """无证据时的消息序列（常识作答，明确无依据）。"""
     user = f"【用户问题】\n{query}\n\n请按上述要求作答。"
     return _compose(NO_EVIDENCE_SYSTEM, history, user)
+
+
+def build_direct_messages(query: str, history: Optional[List[dict]] = None) -> List[dict]:
+    return _compose(
+        "你是本系统的古籍问答助手，正在与读者直接对话。这轮没有检索古籍库。"
+        "用自然、清楚的现代汉语回应聊天和一般知识问题，古籍问题可以解释术语和背景。"
+        "指出不确定的内容。需要核对版本、原句、页码或行号时，引导读者使用检索，"
+        "不要声称已查过古籍库，也不要编造引文、出处或引用编号。"
+        "涉及个人健康时不做诊断，不给处方、用药剂量或疗效承诺。",
+        history, query,
+    )
 
 
 def _compose(system: str, history: Optional[List[dict]], user: str) -> List[dict]:
