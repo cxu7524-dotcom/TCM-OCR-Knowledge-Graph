@@ -19,7 +19,10 @@ from __future__ import annotations
 import re
 from typing import List, Optional, Sequence
 
+from qa.translation import QaLanguage, LANGUAGES
+
 MAX_QUOTE_CHARS = 220
+INSUFFICIENT_EVIDENCE_MARK = "[[EVIDENCE_INSUFFICIENT]]"
 
 SYSTEM_PROMPT = (
     "你是一位精通中医古籍文献的资深专家，擅长把文言原文准确、通俗地讲清楚。\n"
@@ -107,7 +110,8 @@ def format_passages(passages: Sequence) -> str:
 
 def build_messages(query: str, passages: Sequence,
                    history: Optional[List[dict]] = None,
-                   style: str = "standard") -> List[dict]:
+                   style: str = "standard", original_question: str = "",
+                   language: QaLanguage | None = None) -> List[dict]:
     """有证据时的消息序列（检索增强）。style=expert 时换用专家提示词。"""
     body = format_passages(passages)
     user = (
@@ -116,6 +120,40 @@ def build_messages(query: str, passages: Sequence,
         "请严格依据上面的原文片段回答；片段不足时按第 3 条用常识补充并注明。"
     )
     system = EXPERT_SYSTEM if str(style).lower() == "expert" else SYSTEM_PROMPT
+    if language is LANGUAGES["vi"]:
+        system = (
+            "Bạn là trợ lý tra cứu cổ thư y học Trung Hoa. Chỉ trả lời bằng tiếng Việt có dấu, trong tối đa ba câu. "
+            "Dùng tên thuốc Hán Việt. Ví dụ: cam thảo, thược dược. Mô tả tính vị bằng tiếng Việt, ví dụ vị ngọt, tính bình. "
+            "Chỉ giữ chữ Hán trong nhan đề sách đặt giữa 《》. "
+            "Chỉ nêu điều được các trích đoạn hỗ trợ, đặt số như [1] ngay sau nhận định có căn cứ. "
+            "Nếu trích đoạn chưa đủ căn cứ, nói rõ điều còn thiếu. Không gán số trích dẫn cho kiến thức ngoài nguồn. "
+            "Không đưa ra chẩn đoán cá nhân, đơn thuốc, liều dùng hoặc cam kết hiệu quả."
+        )
+        if style == "expert":
+            system += " Nêu kết luận trước, sau đó đối chiếu từng nguồn, tối đa bốn ý."
+        user = f"Trích đoạn nguồn bằng tiếng Trung:\n{body}\n\nCâu hỏi: {original_question}\n\nTrả lời bằng tiếng Việt:"
+    elif language is LANGUAGES["th"]:
+        system = (
+            "คุณคือผู้ช่วยค้นตำราแพทย์จีนโบราณ ตอบเป็นภาษาไทยทั้งหมด ไม่เกินสามประโยค "
+            "ใช้ชื่อภาษาไทย เช่น ชะเอมเทศ สำหรับ 甘草 กล่าวเฉพาะสิ่งที่ข้อความต้นฉบับรองรับ "
+            "ใส่เลขอ้างอิง เช่น [1] หลังข้อความที่มีหลักฐาน หากหลักฐานไม่เพียงพอให้ระบุอย่างชัดเจน "
+            "ใช้ตัวอักษรจีนได้เฉพาะในชื่อหนังสือใน 《》 ไม่วินิจฉัยโรค ไม่สั่งยา และไม่แนะนำขนาดยา"
+        )
+        if style == "expert":
+            system += " สรุปก่อน แล้วเปรียบเทียบหลักฐานจากแต่ละแหล่ง"
+        user = f"ข้อความต้นฉบับภาษาจีน:\n{body}\n\nคำถาม: {original_question}\n\nตอบเป็นภาษาไทย:"
+    elif language:
+        system = (
+            f"你是中医古籍文献助手。仅用{language.name}作答，先用一句话给结论，总共不超过三句。"
+            f"按{language.name}常用方式写药名，例如{language.terms}，只有《》内的书名可以保留汉字。"
+            "仅根据原文片段作答。依据原文的判断紧跟引用编号，例如 [1]。"
+            "材料不足时，明确指出原文证据不足。不得编造引文，不给个人诊断、处方、用药剂量或疗效承诺。"
+        )
+        if style == "expert":
+            system += "先给出结论，再分别对照有用的原文出处。"
+        user = f"【原文片段】\n{body}\n\n【问题】\n{original_question}\n\n请仅用{language.name}回答。"
+    system += (f"\n如果原文片段只与问题相关、无法直接支持关键结论，请在回答末尾加上 {INSUFFICIENT_EVIDENCE_MARK}。"
+               "即使列出了相关引文，依据不足时也须加这个标记。原文可直接支持结论时省略标记。")
     return _compose(system, history, user)
 
 

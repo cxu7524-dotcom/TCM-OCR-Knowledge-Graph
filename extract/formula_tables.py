@@ -109,3 +109,73 @@ def text_formula_tables(extraction: dict, printed_tables: list[dict], blocks: li
                     'stats': {'rows': len(rows), 'cols': 3, 'filled_cells': filled,
                               'located_cells': located}})
     return out, suppressed
+
+
+from ocr import table as table_mod
+
+_TABLE_NO_FIELD = ("历史记录缺少表格字段：该页入库时尚未保存表格结构"
+                   "（早于方剂表还原功能的旧记录），无法还原表格。请重新识别该页。")
+_TABLE_NONE = "本页未识别到方剂表（bbox 行列聚类要求至少 2 行且多数行 ≥2 格，竖排正文页不会误判）。"
+
+
+def printed_tables_payload(page: dict,
+                            blocks: list[dict]) -> dict:
+    """把页面快照里的表格整理成前端可直接渲染、且**逐格可定位**的结构。
+
+    复用 OCR 已产出的 TableStruct，不改动识别结果：
+      - rows 与 cell_refs 同形，行列位置与空白单元格原样保留；
+      - cell_refs 缺失（旧记录）时用 align_cell_refs 逐格核验补齐，
+        核不上就留空，前端标「无法定位」，不拿文本相似度硬凑；
+      - 快照里**没有 tables 字段**时返回 tables_status="no_table_field"，
+        与「本页确实无表」（tables_status="none"）区分开，不用空表冒充。
+    """
+    if "tables" not in page:
+        return {"tables": [], "tables_status": "no_table_field",
+                "tables_note": _TABLE_NO_FIELD}
+    raw_tables = page.get("tables") or []
+    if not isinstance(raw_tables, list):
+        return {"tables": [], "tables_status": "no_table_field",
+                "tables_note": _TABLE_NO_FIELD}
+    if not raw_tables:
+        return {"tables": [], "tables_status": "none", "tables_note": _TABLE_NONE}
+
+    block_objs = [Block.from_dict(b) if isinstance(b, dict) else b for b in blocks]
+    out: list[dict] = []
+    for i, raw in enumerate(raw_tables):
+        t = raw if isinstance(raw, dict) else (
+            raw.to_dict() if hasattr(raw, "to_dict") else {})
+        rows = [list(r) if isinstance(r, (list, tuple)) else [r]
+                for r in (t.get("rows") or [])]
+        refs = t.get("cell_refs") or []
+        refs_source = "ocr"
+        if not refs:
+            refs = table_mod.align_cell_refs(rows, t.get("cells") or [], block_objs)
+            refs_source = "derived" if refs else "missing"
+        # 行列数按实际 rows 归一，缺列的行补空，保证前端网格不错位
+        width = max((len(r) for r in rows), default=0)
+        refs_norm = []
+        for r_i, row in enumerate(rows):
+            rows[r_i] = row + [""] * (width - len(row))
+            line = list(refs[r_i]) if r_i < len(refs) and isinstance(refs[r_i], list) else []
+            refs_norm.append((line + [""] * width)[:width])
+        total = sum(1 for row in rows for text in row if str(text or "").strip())
+        located = sum(1 for line in refs_norm for ref in line if str(ref or "").strip())
+        out.append({
+            "source_type": "原书表格",
+            "table_id": t.get("table_id") or f"{page.get('page_id', '')}-T{i + 1:02d}",
+            "page_id": t.get("page_id") or page.get("page_id", ""),
+            "rows": rows,
+            "cell_refs": refs_norm,
+            "cells": t.get("cells") or [],
+            "source_hash": t.get("source_hash", ""),
+            "is_demo": bool(t.get("is_demo", True)),
+            "refs_source": refs_source,
+            "stats": {"rows": len(rows), "cols": width,
+                      "filled_cells": total, "located_cells": located},
+        })
+    note = ""
+    if any(t["refs_source"] == "derived" for t in out):
+        note = "出处由 rows / cells 逐格核对补齐（旧记录无 cell_refs 字段），核对不上即标「无法定位」。"
+    elif all(t["refs_source"] == "missing" for t in out):
+        note = "该页表格缺少可核验的出处字段，单元格内容照原样展示，但无法定位到原图。"
+    return {"tables": out, "tables_status": "ok", "tables_note": note}

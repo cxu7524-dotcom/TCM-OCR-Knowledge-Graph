@@ -1,119 +1,14 @@
 "use strict";
 
-function drawKGCanvas() {
-  const cv = $("kgCanvas");
-  const dpr = window.devicePixelRatio || 1;
-  const W = cv.clientWidth || 860, H = cv.clientHeight || 560;
-  cv.width = W * dpr; cv.height = H * dpr;
-  const ctx = cv.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, W, H);
-
-  ctx.save();
-  ctx.translate(S.kgTransform.x, S.kgTransform.y);
-  ctx.scale(S.kgTransform.k, S.kgTransform.k);
-
-  const byId = new Map(S.kgNodes.map(n => [n.id, n]));
-
-  S.kgLinks.forEach(l => {
-    const a = byId.get(l.source), b = byId.get(l.target);
-    if (!a || !b) return;
-    const active = S.kgSelected && (S.kgSelected.id === a.id || S.kgSelected.id === b.id);
-    ctx.strokeStyle = active ? "#a63620" : "rgba(105, 86, 60, .35)";
-    ctx.lineWidth = active ? 2 : 1.1;
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
-
-    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-    ctx.fillStyle = active ? "#7f2513" : "#6c5d4b";
-    ctx.font = "10.5px sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(l.relation, mx, my - 4);
-  });
-
-  S.kgNodes.forEach(nd => {
-    const r = (nd.type === "方剂" ? 15 : 10) + Math.min(5, nd.weight);
-    const isSel = S.kgSelected && S.kgSelected.id === nd.id;
-    ctx.beginPath();
-    ctx.arc(nd.x, nd.y, r, 0, Math.PI * 2);
-    ctx.fillStyle = KG_COLORS[nd.type] || "#64748b";
-    ctx.fill();
-    ctx.lineWidth = isSel ? 3.5 : 2;
-    ctx.strokeStyle = isSel ? "#fbbf24" : "#fffdf8";
-    ctx.stroke();
-
-    const label = nd.label.length > 10 ? nd.label.slice(0, 9) + "…" : nd.label;
-    ctx.fillStyle = "#221c17";
-    ctx.font = (nd.type === "方剂" ? "bold 12.5px " : "11.5px ") + "sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(label, nd.x, nd.y + r + 14);
-  });
-
-  ctx.restore();
-}
-
-// 图谱画布点击、拖拽与缩放交互
-(function initKGInteraction() {
-  const cv = $("kgCanvas");
-  let draggingNode = null, panning = false, lastX = 0, lastY = 0, moved = false;
-
-  function toWorld(clientX, clientY) {
-    const rect = cv.getBoundingClientRect();
-    return {
-      x: (clientX - rect.left - S.kgTransform.x) / S.kgTransform.k,
-      y: (clientY - rect.top - S.kgTransform.y) / S.kgTransform.k
-    };
-  }
-
-  cv.addEventListener("mousedown", e => {
-    const pt = toWorld(e.clientX, e.clientY);
-    moved = false; lastX = e.clientX; lastY = e.clientY;
-    draggingNode = S.kgNodes.find(n => Math.hypot(n.x - pt.x, n.y - pt.y) < 18) || null;
-    if (!draggingNode) panning = true;
-  });
-
-  window.addEventListener("mousemove", e => {
-    if (!draggingNode && !panning) return;
-    const dx = e.clientX - lastX, dy = e.clientY - lastY;
-    if (Math.hypot(dx, dy) > 2) moved = true;
-    lastX = e.clientX; lastY = e.clientY;
-    if (draggingNode) {
-      draggingNode.x += dx / S.kgTransform.k;
-      draggingNode.y += dy / S.kgTransform.k;
-    } else if (panning) {
-      S.kgTransform.x += dx;
-      S.kgTransform.y += dy;
-    }
-    drawKGCanvas();
-  });
-
-  window.addEventListener("mouseup", e => {
-    if (!moved && e.target === cv) {
-      const pt = toWorld(e.clientX, e.clientY);
-      const hit = S.kgNodes.find(n => Math.hypot(n.x - pt.x, n.y - pt.y) < 20) || null;
-      S.kgSelected = hit;
-      drawKGCanvas();
-      if (hit) showKGNodeDetail(hit);
-    }
-    draggingNode = null; panning = false;
-  });
-
-  cv.addEventListener("wheel", e => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.1 : 0.9;
-    S.kgTransform.k = Math.max(0.55, Math.min(2.2, S.kgTransform.k * factor));
-    drawKGCanvas();
-  }, { passive: false });
-})();
-
 const FB_FEATS = [
   { key: "qa", name: "智能问答", sub: "三档模式 · 语音 · 出处" },
   { key: "upload", name: "上传古籍页", sub: "选图 / 拖拽 / 进度" },
   { key: "ocr", name: "识别与方剂表", sub: "文字框 / 方表 / 待核" },
   { key: "graph", name: "图谱可视化", sub: "节点 / 关系 / 定位" },
   { key: "chat", name: "研习聊天室", sub: "主题房 / @古籍问答助手" },
+  { key: "collation", name: "人工校勘", sub: "原图对照 / 文字校勘 / 待核" },
+  { key: "layout", name: "断句排版", sub: "自动断句 / 段落 / 导出" },
+  { key: "reading", name: "古文今译", sub: "原文版本 / 白话译文 / 原图定位" },
   { key: "other", name: "其他建议", sub: "布局、投影对比度等" }
 ];
 const FB_TAGS = [
@@ -121,23 +16,35 @@ const FB_TAGS = [
   "答案偏长，想再精简", "识别偶有错字或待核", "字号/对比度可再调大", "入口还能更顺手"
 ];
 const FB_STAR_WORD = ["请选择星级", "1 分 · 很差", "2 分 · 一般", "3 分 · 还行", "4 分 · 满意", "5 分 · 很满意"];
-const FB = { feat: "ocr", rating: 0, tags: [], list: [] };
+const FB_VIEW_FEATS = {
+  recognize: "ocr", smartqa: "qa", graph: "graph", chat: "chat",
+  layout: "layout", reading: "reading", excerpts: "other"
+};
+const FB = { feat: "ocr", rating: 0, tags: [], list: [], view: null, hasDraft: false };
+
+const FB_KEY = "tcm.workbench.feedback";
+
+function readFeedbackRecords() {
+  const records = JSON.parse(localStorage.getItem(FB_KEY) || "[]");
+  if (!Array.isArray(records)) throw new Error("Invalid feedback records");
+  return records.filter(record => record && typeof record === "object");
+}
+
+function selectFeedbackFeature(feat) {
+  FB.feat = feat;
+  $("fbFeats").querySelectorAll(".fb-feat").forEach(button => {
+    const selected = button.dataset.k === feat;
+    button.classList.toggle("sel", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
+}
 
 function fbInit() {
-  try {
-    const saved = JSON.parse(localStorage.getItem("tcm.workbench.feedback") || "[]");
-    if (Array.isArray(saved)) FB.list = saved;
-  } catch (e) {}
+  try { FB.list = readFeedbackRecords(); } catch {}
 
   $("fbFeats").innerHTML = FB_FEATS.map(f => `<button type="button" class="fb-feat ${f.key === FB.feat ? "sel" : ""}" data-k="${f.key}" aria-pressed="${f.key === FB.feat}">${esc(f.name)}<small>${esc(f.sub)}</small></button>`).join("");
   $("fbFeats").querySelectorAll(".fb-feat").forEach(b => {
-    b.onclick = () => {
-      FB.feat = b.dataset.k;
-      $("fbFeats").querySelectorAll(".fb-feat").forEach(x => {
-        x.classList.toggle("sel", x === b);
-        x.setAttribute("aria-pressed", String(x === b));
-      });
-    };
+    b.onclick = () => selectFeedbackFeature(b.dataset.k);
   });
 
   const paintStars = () => {
@@ -149,7 +56,13 @@ function fbInit() {
     });
     $("fbStarHint").textContent = FB_STAR_WORD[FB.rating] || "";
   };
-  $("fbStars").querySelectorAll(".fb-star").forEach(s => { s.onclick = () => { FB.rating = +s.dataset.v; paintStars(); }; });
+  $("fbStars").querySelectorAll(".fb-star").forEach(star => {
+    star.onclick = () => {
+      FB.rating = Number(star.dataset.v);
+      FB.hasDraft = true;
+      paintStars();
+    };
+  });
   paintStars();
 
   $("fbTags").innerHTML = FB_TAGS.map((t, i) => `<button type="button" class="fb-tag" data-i="${i}" aria-pressed="false">${esc(t)}</button>`).join("");
@@ -159,13 +72,21 @@ function fbInit() {
       if (FB.tags.includes(t)) FB.tags = FB.tags.filter(x => x !== t);
       else if (FB.tags.length < 4) FB.tags.push(t);
       else { toast("最多选择 4 个快捷标签"); return; }
+      FB.hasDraft = true;
       b.classList.toggle("sel", FB.tags.includes(t));
       b.setAttribute("aria-pressed", String(FB.tags.includes(t)));
     };
   });
 
-  $("fbText").oninput = () => { $("fbCharCnt").textContent = $("fbText").value.length; };
+  $("fbText").oninput = () => {
+    FB.hasDraft = true;
+    $("fbCharCnt").textContent = $("fbText").value.length;
+  };
   const openFb = () => {
+    if (!FB.hasDraft || !(FB.rating || FB.tags.length || $("fbText").value.trim())) {
+      FB.view = S.view;
+      selectFeedbackFeature(FB_VIEW_FEATS[FB.view] || "other");
+    }
     $("fbMask").hidden = false;
     fbShowTab("form");
     fbRenderHist();
@@ -200,15 +121,23 @@ function fbInit() {
   $("btnFbSubmit").onclick = () => {
     if (!FB.rating) { toast("请先点选评分星级"); return; }
     const featName = FB_FEATS.find(f => f.key === FB.feat)?.name || "其他";
-    FB.list.unshift({
+    const feedback = {
       time: new Date().toLocaleString("zh-CN", { hour12: false }),
       feat: featName,
       rating: FB.rating,
       tags: [...FB.tags],
       text: $("fbText").value.trim() || "（未填写补充文字）",
-      view: VIEW_NAMES[S.view] || "古籍识别"
-    });
-    try { localStorage.setItem("tcm.workbench.feedback", JSON.stringify(FB.list.slice(0, 20))); } catch (e) {}
+      view: VIEW_NAMES[FB.view] || "古籍识别"
+    };
+    try {
+      const records = [feedback, ...readFeedbackRecords()];
+      localStorage.setItem(FB_KEY, JSON.stringify(records));
+      FB.list = records;
+    } catch {
+      toast("保存失败。已保留填写内容，可以重试。");
+      return;
+    }
+    FB.hasDraft = false;
     FB.tags = [];
     $("fbTags").querySelectorAll(".fb-tag").forEach(b => {
       b.classList.remove("sel");
@@ -238,7 +167,7 @@ function fbShowTab(tab) {
 function fbRenderHist() {
   $("fbHistCnt").textContent = FB.list.length;
   $("fbHistList").innerHTML = FB.list.length ? FB.list.map(it => {
-    const score = Math.max(0, Math.min(5, Number(it.rating) || 0));
+    const score = Math.floor(Math.max(0, Math.min(5, Number(it.rating) || 0)));
     const tags = Array.isArray(it.tags) ? it.tags : [];
     return `
     <article class="fb-hist-card">
@@ -254,325 +183,238 @@ function fbRenderHist() {
 }
 
 
-const KG_COLORS = {
-  "方剂": "#a63620", "药材": "#265954", "剂量": "#704ab5", "主治": "#b45309",
-  "功效": "#0e7490", "性味": "#8c5f27", "实体": "#64748b"
-};
-const GRAPH_LIMIT = 160;
 let graphRun = 0;
+let graphRevision = 0;
+let graphExplorer = null;
 let graphData = null;
+let graphCollection = null;
+let graphKey = null;
+let graphSearchMapping = null;
+let usageMapping = {};
+function requestSearchMapping() {
+  if (!graphSearchMapping) {
+    const request = api("/api/knowledge/search-mapping").then(mapping => {
+      usageMapping = mapping || {};
+      return usageMapping;
+    }).catch(() => {
+      if (graphSearchMapping === request) graphSearchMapping = null;
+      return null;
+    });
+    graphSearchMapping = request;
+  }
+  return graphSearchMapping;
+}
+
+const graphScopeButtons = {cur: "btnKgScopeCur", book: "btnKgScopeBook", all: "btnKgScopeAll"};
+function graphSelection(scope = S.kgScope) {
+  if (scope === "cur") return S.kgPageId ?? S.pageId;
+  if (scope === "book") return S.kgBookId ?? S.bookId;
+  return "";
+}
+
+function showGraphScope(scope, id) {
+  S.kgScope = scope;
+  if (scope === "cur") S.kgPageId = id;
+  if (scope === "book") S.kgBookId = id;
+  if (S.view === "graph") {
+    syncAddress();
+    loadGraph();
+  } else switchView("graph");
+}
+
+function graphPageTitle(page, bookTitle) {
+  const leaf = page.page_no > 0 ? "第 " + page.page_no + " 页" : page.page_id;
+  return bookTitle ? bookTitle + " · " + leaf : leaf;
+}
+
+function graphBookTitle(id, books) {
+  return books.get(id)?.title || id || "未归属散页";
+}
+
+async function openGraphCitation(source) {
+  try {
+    const owner = Object.hasOwn(source, "book_id") ? source.book_id :
+      (S.graphPages.get(source.page_id) || await readPage(source.page_id)).book_id;
+    await jumpToCitation({...source, book_id: owner || ""});
+  } catch (error) {
+    toast("原图出处读取失败：" + error.message);
+  }
+}
 
 async function loadGraph() {
-  const ticket = ++graphRun;
-  const scope = S.kgScope;
-  const all = scope === "all";
-  const ids = all ? S.pages.map(p => p.page_id) : [S.pageId].filter(Boolean);
-  $("kgTitle").textContent = all ? "全库知识图谱" : "单页知识图谱";
-  $("kgStatsBox").textContent = ids.length ? "正在读取图谱…" : "请先上传或加载古籍页。";
-  $("kgRelBadges").replaceChildren();
-  $("kgNodeDetail").textContent = "";
-  $("btnKgJson").disabled = true;
-  $("btnKgPng").disabled = true;
-  graphData = null;
-  S.kgNodes = [];
-  S.kgLinks = [];
-  S.kgSelected = null;
-  S.kgFocus = null;
-  $("kgQuery").value = "";
-  $("kgSuggest").hidden = true;
-  $("kgSearchStatus").textContent = "输入方剂或药材名，定位画布节点；不在默认画布范围内也会被拉入。";
-  drawKGCanvas();
-  const nodes = new Map();
-  const links = [];
-  const errors = [];
-  for (let i = 0; i < ids.length; i += 5) {
-    const results = await Promise.allSettled(ids.slice(i, i + 5).map(async id =>
-      [id, await api(query("/api/graph", { page_id: id }))]));
-    if (ticket !== graphRun || S.view !== "graph") return;
-    for (const result of results) {
-      if (result.status === "rejected") {
-        errors.push(result.reason.message);
-        continue;
-      }
-      const [id, data] = result.value;
-      for (const node of data.nodes || []) {
-        const weight = Number(node.value) || 1;
-        if (nodes.has(node.id)) nodes.get(node.id).weight += weight;
-        else nodes.set(node.id, { ...node, weight });
-      }
-      links.push(...(data.links || []).map(link => ({ ...link, page_id: id })));
-    }
+  const ticket = ++graphRun, scope = S.kgScope, id = graphSelection(scope);
+  const revision = scope === "book" ? (knowledgeGeneration.get(id) || 0) : graphRevision;
+  const key = JSON.stringify([scope, id, revision]);
+  const host = $("graphExplorer");
+  for (const [value, buttonId] of Object.entries(graphScopeButtons)) {
+    $(buttonId).classList.toggle("active", value === scope);
+    $(buttonId).setAttribute("aria-pressed", value === scope);
   }
-  graphData = { nodes: [...nodes.values()], links, page_ids: ids, errors };
-  renderGraph();
-}
+  if (graphExplorer && graphKey === key) return;
 
-function renderGraph() {
-  if (!graphData) return;
-  const { nodes, links, page_ids: ids, errors } = graphData;
-  const filter = $("kgTypeFilter").value;
-  const focus = new Set(nodes.filter(n => !filter || n.type === filter).map(n => n.id));
-  const visible = new Set(focus);
-  if (filter) links.forEach(link => {
-    if (focus.has(link.source) || focus.has(link.target)) {
-      visible.add(link.source);
-      visible.add(link.target);
+  graphExplorer?.destroy();
+  graphExplorer = graphData = graphKey = graphCollection = null;
+  $("btnKgCollect").disabled = $("btnKgJson").disabled = true;
+  if (!id && scope !== "all") {
+    host.textContent = scope === "cur" ? "请从上方选择一张已入库的古籍页。" : "请从上方选择一本书。";
+    host.setAttribute("aria-busy", "false");
+    return;
+  }
+  const context = scope === "cur" ? "单页" : scope === "book" ? "整书" : "全库";
+  host.textContent = "正在读取" + context + "图谱…";
+  host.setAttribute("aria-busy", "true");
+  const current = () => ticket === graphRun && S.view === "graph" && scope === S.kgScope && id === graphSelection(scope);
+  try {
+    const graphRequest = scope === "book" ? requestKnowledge(id, revision) : scope === "cur" ?
+      api("/api/pages/" + encodeURIComponent(id) + "/graph") : api(query("/api/graph", {scope: "all"}));
+    const [data, mapping, catalog] = await Promise.all([
+      graphRequest, requestSearchMapping(), scope === "all" ? api("/api/pages").catch(() => null) : null
+    ]);
+    if (!current() || !data) return;
+    if (catalog) S.graphPages = new Map((catalog.pages || []).map(page => [page.page_id, page]));
+
+    const graph = data.graph || data;
+    const books = new Map(S.books.map(book => [book.book_id, book]));
+    const pages = new Map();
+    for (const pageId of graph.page_ids || []) {
+      const page = scope === "cur" ? data : S.graphPages.get(pageId);
+      if (page) pages.set(pageId, graphPageTitle(page, scope === "all" ? graphBookTitle(page.book_id, books) : ""));
     }
-  });
-  const focusId = S.kgFocus;
-  const neighborIds = new Set();
-  if (focusId) {
-    links.forEach(link => {
-      if (link.source === focusId) neighborIds.add(link.target);
-      if (link.target === focusId) neighborIds.add(link.source);
+    const title = scope === "cur" ? graphPageTitle(data, graphBookTitle(data.book_id, books)) :
+      scope === "book" ? (data.book?.title || id) : "古籍全库";
+    host.replaceChildren();
+    graphExplorer = KnowledgeExplorer.mount(host, data, {
+      mapping: mapping || {},
+      title,
+      scopeLabel: context + (graph.is_demo && graph.page_ids?.length ? " · 示例" : ""),
+      pageLabels: pages,
+      showPageFilter: scope !== "cur",
+      readScan: async pageId => {
+        const page = await readPage(pageId);
+        const raw = page.result?.page || {};
+        return {image: page.imageUrl, width: raw.width, height: raw.height};
+      },
+      openFull: openGraphCitation
     });
-  }
-  const rank = node => node.id === focusId ? 0 : neighborIds.has(node.id) ? 1 : 2;
-  const filtered = nodes.filter(n => visible.has(n.id))
-    .sort((a, b) => rank(a) - rank(b) ||
-      Number(focus.has(b.id)) - Number(focus.has(a.id)) || b.weight - a.weight);
-  const canvasNodes = filtered.slice(0, GRAPH_LIMIT).map(node => ({ ...node }));
-  if (focusId && !canvasNodes.some(n => n.id === focusId)) {
-    const target = filtered.find(n => n.id === focusId);
-    if (target) {
-      canvasNodes.unshift({ ...target });
-      if (canvasNodes.length > GRAPH_LIMIT) canvasNodes.length = GRAPH_LIMIT;
-    }
-  }
-  const canvasIds = new Set(canvasNodes.map(n => n.id));
-  const layoutLinks = links.filter(link => canvasIds.has(link.source) && canvasIds.has(link.target) &&
-    (!filter || focus.has(link.source) || focus.has(link.target)));
-  const canvasLinks = [];
-  const seen = new Set();
-  for (const link of layoutLinks) {
-    const key = JSON.stringify([link.source, link.relation, link.target]);
-    if (!seen.has(key)) canvasLinks.push(link);
-    seen.add(key);
-  }
-  const counts = new Map();
-  links.forEach(link => counts.set(link.relation, (counts.get(link.relation) || 0) + 1));
-  $("kgStatsBox").textContent = [
-    ids.length ? (S.kgScope === "all" ? ids.length + " 页" : ids[0]) : "没有入库页",
-    nodes.length + " 个节点 · " + links.length + " 条关系",
-    filtered.length > GRAPH_LIMIT ? "画布显示前 " + GRAPH_LIMIT + " 个节点，可用类型筛选或导出完整 JSON。" : "",
-    errors.length ? errors.length + " 页读取失败：" + errors[0] : "",
-    ids.length && !nodes.length && !errors.length ? "暂无可展示的图谱关系。" : ""
-  ].filter(Boolean).join(" · ");
-  $("kgRelBadges").innerHTML = [...counts].map(([name, count]) =>
-    '<span class="badge ok">' + esc(name) + " × " + count + "</span>").join("");
-  $("kgLegend").innerHTML = [...new Set(canvasNodes.map(n => n.type))].map(type =>
-    '<span><i style="background:' + (KG_COLORS[type] || KG_COLORS["实体"]) + '"></i>' + esc(type) + "</span>").join("");
-  $("kgNodeDetail").textContent = canvasNodes.length ? "选择节点查看关联关系和原文出处。" : "暂无可选节点。";
-  $("btnKgJson").disabled = !nodes.length;
-  $("btnKgPng").disabled = !canvasNodes.length;
-  S.kgNodes = canvasNodes;
-  S.kgLinks = canvasLinks;
-  S.kgSelected = null;
-  S.kgTransform = { x: 0, y: 0, k: 1 };
-  layoutGraph(canvasNodes, canvasLinks);
-  drawKGCanvas();
-  if ($("kgQuery").value.trim()) renderKGSuggestions();
-}
-
-function layoutGraph(nodes, links) {
-  const canvas = $("kgCanvas");
-  const width = canvas.clientWidth || 860, height = canvas.clientHeight || 560;
-  const byId = new Map(nodes.map((node, i) => {
-    const angle = i * 2.39996;
-    const radius = Math.min(width, height) * (.12 + .28 * Math.sqrt(i / nodes.length));
-    node.x = width / 2 + Math.cos(angle) * radius;
-    node.y = height / 2 + Math.sin(angle) * radius;
-    node.vx = node.vy = 0;
-    return [node.id, node];
-  }));
-  for (let step = 0; step < 105; step++) {
-    for (let i = 0; i < nodes.length; i++) {
-      for (let j = i + 1; j < nodes.length; j++) {
-        const a = nodes[i], b = nodes[j];
-        const dx = a.x - b.x, dy = a.y - b.y;
-        const d2 = dx * dx + dy * dy + 1;
-        const force = 3100 / (d2 * Math.sqrt(d2));
-        a.vx += force * dx;
-        a.vy += force * dy;
-        b.vx -= force * dx;
-        b.vy -= force * dy;
-      }
-    }
-    links.forEach(link => {
-      const a = byId.get(link.source), b = byId.get(link.target);
-      const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
-      const force = (d - 100) * .02 / d;
-      a.vx += dx * force;
-      a.vy += dy * force;
-      b.vx -= dx * force;
-      b.vy -= dy * force;
-    });
-    nodes.forEach(node => {
-      node.vx = (node.vx + (width / 2 - node.x) * .009) * .78;
-      node.vy = (node.vy + (height / 2 - node.y) * .009) * .78;
-      node.x = Math.max(35, Math.min(width - 35, node.x + node.vx));
-      node.y = Math.max(30, Math.min(height - 30, node.y + node.vy));
-    });
+    graphData = graph;
+    graphCollection = { title, context, scope, id };
+    graphKey = key;
+    $("btnKgCollect").disabled = $("btnKgJson").disabled = false;
+  } catch (error) {
+    if (current()) host.textContent = context + "图谱读取失败：" + error.message;
+  } finally {
+    if (current()) host.setAttribute("aria-busy", "false");
   }
 }
 
-function showKGNodeDetail(node) {
-  const labels = new Map(graphData.nodes.map(n => [n.id, n.label]));
-  const related = graphData.links.filter(link => link.source === node.id || link.target === node.id);
-  $("kgNodeDetail").innerHTML = "<b>" + esc(node.label) + '</b> <span class="badge">' + esc(node.type) +
-    "</span><p>关联关系 " + related.length + " 条</p>" +
-    related.slice(0, 40).map((link, i) => "<p>" + esc(labels.get(link.source)) + " · " +
-      esc(link.relation) + " · " + esc(labels.get(link.target)) +
-      (link.qualifier ? "（" + esc(link.qualifier) + "）" : "") +
-      ' <button type="button" class="loc-link" data-evidence="' + i + '">' +
-      esc(link.page_id) + "</button></p>").join("") +
-    (related.length > 40 ? '<p class="local-note">此处显示前 40 条，可导出完整图谱。</p>' : "");
-  $("kgNodeDetail").onclick = async e => {
-    const button = e.target.closest("[data-evidence]");
-    if (!button) return;
-    const link = related[+button.dataset.evidence];
-    try {
-      const page = await readPage(link.page_id);
-      const candidates = page.triples.filter(t => t.head === labels.get(link.source) &&
-        t.tail === labels.get(link.target) && t.relation === link.relation &&
-        (!link.entry_id || t.entry_id === link.entry_id) &&
-        (link.qualifier || "") === (t.qualifier || ""));
-      const triple = candidates.find(t => link.evidence_refs?.some(ref => t.evidence_refs?.includes(ref))) || candidates[0];
-      await jumpToCitation({ page_id: link.page_id, line_id: triple?.line_id, bbox: triple?.bbox });
-    } catch (error) {
-      toast("出处读取失败：" + error.message);
-    }
-  };
-}
-
-function kgNorm(value) {
-  return String(value == null ? "" : value).toLowerCase()
-    .replace(/[\s·,，。；;：:（）()【】\[\]]/g, "");
-}
-
-function kgMatchedNodes(query) {
-  if (!graphData || !Array.isArray(graphData.nodes)) return [];
-  const q = kgNorm(query);
-  if (!q) return [];
-  const typeRank = node => node.type === "方剂" ? 0 : node.type === "药材" ? 1 : 2;
-  return graphData.nodes.filter(node => kgNorm(node.label).includes(q))
-    .sort((a, b) => Number(kgNorm(a.label) === q) - Number(kgNorm(b.label) === q) ||
-      typeRank(a) - typeRank(b) || String(a.label).localeCompare(String(b.label), "zh"));
-}
-
-function renderKGSuggestions() {
-  const box = $("kgSuggest"), status = $("kgSearchStatus");
-  if (!graphData || !Array.isArray(graphData.nodes)) {
-    box.hidden = true;
-    status.textContent = "图谱正在读取，请稍候再搜索。";
-    return;
-  }
-  const raw = $("kgQuery").value.trim();
-  const matches = kgMatchedNodes(raw);
-  if (!raw) {
-    box.hidden = true;
-    status.textContent = "输入方剂或药材名，定位画布节点；不在默认画布范围内也会被拉入。";
-    return;
-  }
-  if (!matches.length) {
-    box.hidden = true;
-    status.textContent = "没有找到「" + raw + "」；可换用药材名、方剂名或其中两个字。";
-    return;
-  }
-  box.hidden = false;
-  box.innerHTML = matches.slice(0, 8).map(node =>
-    '<button type="button" data-node="' + esc(node.id) + '">' +
-    '<span>' + esc(node.label) + '</span><span class="badge">' + esc(node.type) + "</span></button>"
-  ).join("");
-  status.textContent = "找到 " + matches.length + " 个节点，点击候选或按回车定位。";
-}
-
-function locateKGNode(id) {
-  if (!graphData || !Array.isArray(graphData.nodes) || !graphData.nodes.length) {
-    toast("图谱还在读取，请稍候再定位");
-    return;
-  }
-  const target = graphData.nodes.find(node => node.id === id);
-  if (!target) {
-    toast("未找到该图谱节点");
-    return;
-  }
-  const typeFilter = $("kgTypeFilter");
-  if (typeFilter.value && typeFilter.value !== target.type) typeFilter.value = "";
-  S.kgFocus = id;
-  renderGraph();
-  const node = S.kgNodes.find(item => item.id === id);
-  if (!node) {
-    toast("节点已匹配，但当前画布未显示；请点「重置视图」后重试");
-    return;
-  }
-  S.kgSelected = node;
-  const canvas = $("kgCanvas");
-  const k = Math.max(1.15, S.kgTransform.k || 1);
-  S.kgTransform = {
-    x: canvas.clientWidth / 2 - node.x * k,
-    y: canvas.clientHeight / 2 - node.y * k,
-    k
-  };
-  drawKGCanvas();
-  showKGNodeDetail(node);
-  $("kgSuggest").hidden = true;
-  $("kgSearchStatus").textContent = "已定位「" + node.label + "」，直接相连的边已用朱色突出。";
-}
-
-function locateKGByQuery() {
-  const raw = $("kgQuery").value.trim();
-  if (!raw) {
-    renderKGSuggestions();
-    return;
-  }
-  const matches = kgMatchedNodes(raw);
-  if (!matches.length) {
-    renderKGSuggestions();
-    toast("没有找到「" + raw + "」");
-    return;
-  }
-  const exact = matches.find(node => kgNorm(node.label) === kgNorm(raw));
-  locateKGNode((exact || matches[0]).id);
-}
-
-for (const [id, scope] of [["btnKgScopeCur", "cur"], ["btnKgScopeAll", "all"]]) {
-  $(id).onclick = () => {
-    S.kgScope = scope;
-    $("btnKgScopeCur").classList.toggle("active", scope === "cur");
-    $("btnKgScopeAll").classList.toggle("active", scope === "all");
+function invalidateGraph(bookId, pageId) {
+  graphRevision++;
+  if (S.view !== "graph") return;
+  const id = graphSelection();
+  if (S.kgScope === "all" || S.kgScope === "book" && bookId === id ||
+      S.kgScope === "cur" && (pageId ? pageId === id : S.graphPages.get(id)?.book_id === bookId)) {
     loadGraph();
-  };
+  }
 }
-$("kgTypeFilter").onchange = renderGraph;
-$("btnKgReset").onclick = renderGraph;
+
+let graphPickerScope = "cur";
+let graphPickerRun = 0;
+let graphPickerReady = false;
+function renderGraphChoices() {
+  if (!graphPickerReady) return;
+  const books = new Map(S.books.map(book => [book.book_id, book]));
+  const selected = graphSelection(graphPickerScope);
+  const options = graphPickerScope === "cur" ? [...S.graphPages.values()].map(page => ({
+    id: page.page_id, name: graphPageTitle(page, graphBookTitle(page.book_id, books)),
+    detail: [page.is_demo ? "示例" : "", page.page_no > 0 ? page.page_id : ""].filter(Boolean).join(" · ")
+  })) : [...books.values()].map(book => ({
+    id: book.book_id, name: book.title,
+    detail: [book.author, book.dynasty, (book.page_count || 0) + " 页"].filter(Boolean).join(" · ")
+  }));
+  const norm = KnowledgeExplorer.normalizer(usageMapping);
+  const searchKey = value => norm(value).replace(/[\s·・《》]+/g, "");
+  const search = searchKey($("graphPickerSearch").value);
+  const matches = options.filter(option => searchKey([option.name, option.detail, option.id].join(" ")).includes(search));
+  const rows = document.createDocumentFragment();
+  for (const option of matches) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "graph-picker-choice";
+    button.dataset.choice = option.id;
+    if (option.id === selected) button.setAttribute("aria-current", "true");
+    const name = document.createElement("b");
+    name.textContent = option.name;
+    button.append(name);
+    if (option.detail) {
+      const detail = document.createElement("small");
+      detail.textContent = option.detail;
+      button.append(detail);
+    }
+    rows.append(button);
+  }
+  $("graphPickerChoices").replaceChildren(rows);
+  $("graphPickerStatus").textContent = matches.length ? "共 " + matches.length + " 项" :
+    search ? "没有找到匹配项。" : graphPickerScope === "cur" ? "还没有已入库的书页。" : "还没有已入库的书籍。";
+}
+
+async function openGraphPicker(scope) {
+  const ticket = ++graphPickerRun, dialog = $("graphPicker");
+  const search = $("graphPickerSearch");
+  graphPickerScope = scope;
+  graphPickerReady = false;
+  $("graphPickerTitle").textContent = scope === "cur" ? "选择古籍页" : "选择书籍";
+  search.value = "";
+  search.placeholder = scope === "cur" ? "搜索书名、页码或页面编号" : "搜索书名或作者";
+  $("graphPickerStatus").textContent = "正在读取古籍库…";
+  $("graphPickerChoices").replaceChildren();
+  if (!dialog.open) dialog.showModal();
+  search.focus();
+  try {
+    const [catalog] = await Promise.all([
+      scope === "cur" ? api("/api/pages") : null,
+      refreshBooks(), requestSearchMapping()
+    ]);
+    if (ticket !== graphPickerRun || !dialog.open) return;
+    if (catalog) S.graphPages = new Map((catalog.pages || []).map(page => [page.page_id, page]));
+    graphPickerReady = true;
+    renderGraphChoices();
+  } catch (error) {
+    if (ticket === graphPickerRun && dialog.open) $("graphPickerStatus").textContent = "古籍库读取失败：" + error.message;
+  }
+}
+
+$("btnKgScopeCur").onclick = () => openGraphPicker("cur");
+$("btnKgScopeBook").onclick = () => openGraphPicker("book");
+$("btnKgScopeAll").onclick = () => showGraphScope("all");
+$("graphPickerSearch").oninput = renderGraphChoices;
+$("graphPickerSearch").onkeydown = event => {
+  if (event.isComposing) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    $("graphPickerChoices").firstElementChild?.click();
+  }
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    $("graphPickerChoices").firstElementChild?.focus();
+  }
+};
+$("graphPickerChoices").onclick = event => {
+  const button = event.target.closest("[data-choice]");
+  if (!button) return;
+  $("graphPicker").close();
+  showGraphScope(graphPickerScope, button.dataset.choice);
+};
+$("btnKgCollect").onclick = () => {
+  if (!graphData || !graphCollection) return;
+  const { title, context, scope, id } = graphCollection;
+  openExcerptCapture({ kind: "graph", page: scope === "cur" ? id : "",
+    label: title + " · " + context + "图谱",
+    text: (graphData.nodes?.length || 0) + " 个节点，" + ((graphData.edges || graphData.links)?.length || 0) + " 条连接",
+    graphScope: scope, graphItem: id || "", graph: JSON.stringify(graphData) });
+};
 $("btnKgJson").onclick = () => {
   if (graphData) downloadJSON("古籍知识图谱.json", graphData);
 };
-$("btnKgPng").onclick = () => {
-  const link = document.createElement("a");
-  link.href = $("kgCanvas").toDataURL("image/png");
-  link.download = "古籍知识图谱.png";
-  link.click();
-};
-
-$("kgQuery").addEventListener("input", renderKGSuggestions);
-$("kgQuery").addEventListener("keydown", event => {
-  if (event.key === "Enter") {
-    event.preventDefault();
-    locateKGByQuery();
-  } else if (event.key === "Escape") {
-    $("kgQuery").value = "";
-    $("kgSuggest").hidden = true;
-    $("kgSearchStatus").textContent = "输入方剂或药材名，定位画布节点；不在默认画布范围内也会被拉入。";
-  }
-});
-$("kgLocate").onclick = locateKGByQuery;
-$("kgSuggest").onclick = event => {
-  const button = event.target.closest("[data-node]");
-  if (button) locateKGNode(button.dataset.node);
-};
-window.addEventListener("resize", () => { if (S.view === "graph") drawKGCanvas(); });
 
 const QA_MODES = {
   fast: { label: "极速", note: "直接返回检索到的原文摘录。" },
@@ -596,29 +438,103 @@ try {
 } catch {}
 let session = sessions[0] || newSession();
 let qaMode = "standard";
-const drawerQA = { turns: [] };
+const drawerQA = { id: "drawer-" + crypto.randomUUID(), turns: [] };
 const pendingQA = new Set();
 let pendingQAPage;
+let smartQaPageError = "";
 
 function newSession() {
   return { id: String(Date.now()) + "-" + Math.random().toString(36).slice(2), turns: [] };
 }
 function rememberSession(item) {
   sessions = [item, ...sessions.filter(s => s.id !== item.id)].slice(0, 8);
-  try { localStorage.setItem(SESSION_KEY, JSON.stringify(sessions.map(s => ({ ...s, turns: s.turns.filter(t => t.answer) })))); } catch {}
+  const records = sessions.map(item => ({
+    ...item,
+    turns: item.turns.filter(turn => turn.answer || turn.failedRequest).map(turn =>
+      turn.answer ? turn : { ...turn, error: turn.error || "上次问答未完成，可以重试。" })
+  }));
+  try { localStorage.setItem(SESSION_KEY, JSON.stringify(records)); } catch {}
 }
 function answerSources(answer) {
   if (answer.sources?.length) return answer.sources;
   return (answer.evidences || []).map((source, i) => ({ ...source, index: i + 1 }));
 }
 
-function renderAnswer(answer) {
+function renderSmartSources(sources, citationNumbers) {
+  const cited = [], related = [];
+  sources.forEach((source, i) => {
+    const number = Number(source.index) || i + 1;
+    const used = typeof source.cited === "boolean" ? source.cited : citationNumbers.has(number);
+    const legacy = /^(.*?)__p(\d+)$/u.exec(source.page_id || "");
+    const book = source.book || legacy?.[1];
+    const page = source.page_no > 0 ? source.page_no : legacy?.[2];
+    const place = book && page ? [book, "第 " + page + " 页"].join(" · ") :
+      source.label || [book, source.page_id].filter(Boolean).join(" · ") || "原文资料";
+    const line = source.line_span || source.line_id || source.line;
+    const quote = String(source.quote || "");
+    const card = '<article class="sq-source' + (used ? " sq-source-cited" : "") + '"><div class="sq-source-content">' +
+      '<span class="sq-source-index">[' + number + ']</span>' +
+      '<div class="sq-source-title">' + esc(place) +
+      (line ? ' <span class="sq-source-line">' + esc(line) + "</span>" : "") +
+      (used ? ' <span class="sq-citation-badge">正文已引用</span>' : "") + "</div>" +
+      (quote.trim() ? '<div class="sq-source-quote">' + esc(quote) + "</div>" : "") + "</div>" +
+      (source.page_id ? '<div class="sq-source-actions">' +
+        '<button type="button" class="btn xs sq-source-jump" data-source="' + i + '">核对原图</button>' +
+        (quote.trim() ? '<button type="button" class="btn xs" data-capture-source="' + i + '">加入收藏</button>' : "") +
+        "</div>" : "") + "</article>";
+    (used ? cited : related).push(card);
+  });
+  const visible = cited.length ? '<h3>原文出处</h3><div class="sq-source-grid">' + cited.join("") + "</div>" : "";
+  const additional = related.length ? '<details class="sq-related-sources"><summary>相关原文 <span class="sq-related-count">' +
+    related.length + ' 条</span></summary><div class="sq-source-grid">' + related.join("") + "</div></details>" : "";
+  return '<section class="sq-sources" aria-label="答复的原文资料">' + visible + additional + "</section>";
+}
+
+const LOCAL_QA_LANGUAGES = {
+  "en-US": { code: "en", label: "English", chat: "Ask AI…", search: "Ask about the collection…" },
+  "vi-VN": { code: "vi", label: "Tiếng Việt", chat: "Nhập câu hỏi cho AI…", search: "Nhập câu hỏi về sách cổ…" },
+  "th-TH": { code: "th", label: "ไทย", chat: "พิมพ์คำถามถึง AI…", search: "พิมพ์คำถามเกี่ยวกับตำราโบราณ…" },
+  "id-ID": { code: "id", label: "Bahasa Indonesia", chat: "Tanya AI…", search: "Tanya tentang naskah kuno…" },
+  "ms-MY": { code: "ms", label: "Bahasa Melayu", chat: "Tanya AI…", search: "Tanya tentang manuskrip lama…" },
+  "lo-LA": { code: "lo", label: "ລາວ", chat: "ຖາມ AI…", search: "ຖາມກ່ຽວກັບຕຳລາບູຮານ…" },
+  "my-MM": { code: "my", label: "မြန်မာ", chat: "AI ကို မေးပါ…", search: "ရှေးဟောင်းကျမ်းများအကြောင်း မေးပါ…" }
+};
+
+const QA_SCOPE_LABELS = { page: "本页检索", book: "全书检索", library: "全库检索" };
+
+function renderQaSearchTools(answer, busy, index) {
+  const scope = QA_SCOPE_LABELS[answer.scope];
+  if (!scope || ["about", "boundary"].includes(answer.backend)) return "";
+  const info = {
+    cited: "已找到原文出处",
+    related: "找到相关片段，原文依据仍不足。",
+    none: "当前范围未找到可核对的原文依据。"
+  }[answer.grounding_status];
+  const disabled = busy ? " disabled" : "";
+  const options = (answer.broader_scopes || []).filter(item =>
+    item.scope === "library" || (item.scope === "book" && item.book_id));
+  const actions = options.map((option, i) => '<button type="button" class="btn xs" data-qa-broaden="' + i + '"' +
+    disabled + ">" + (option.scope === "book" ? "扩大到全书" : "扩大到全库") + "</button>").join("");
+  const searchId = "sqSearchQuery-" + index;
+  const query = answer.search_question ? '<details class="sq-query-tools"><summary>本次中文检索词</summary>' +
+    '<form class="sq-query-edit" data-qa-search-edit><label class="visually-hidden" for="' + searchId + '">中文检索词</label>' +
+    '<input type="text" id="' + searchId + '" name="search" maxlength="1200" required value="' + esc(answer.search_question) + '"' + disabled + '>' +
+    '<button type="submit" class="btn xs"' + disabled + '>按修改重查</button></form></details>' : "";
+  return '<div class="sq-search-tools"><div class="sq-evidence-row" data-evidence="' + esc(answer.grounding_status || "") + '">' +
+    '<span class="sq-scope-label">' + scope + "</span>" + (info ? "<span>" + info + "</span>" : "") +
+    (actions ? '<div class="sq-broaden-actions">' + actions + "</div>" : "") + "</div>" + query + "</div>";
+}
+
+function renderAnswer(answer, smart = false, busy = false, index = 0) {
   const sources = answerSources(answer);
   const indices = new Map(sources.map((s, i) => [Number(s.index) || i + 1, i]));
-  const text = esc(answer.text || "").replace(/\[(\d+)\]/g, (raw, value) =>
-    indices.has(+value)
-      ? '<button type="button" class="loc-link" data-source="' + indices.get(+value) + '">' + raw + "</button>"
-      : raw);
+  const citationNumbers = new Set();
+  const text = esc(answer.text || "").replace(/\[(\d+)\]/g, (raw, value) => {
+    const number = +value;
+    if (!indices.has(number)) return raw;
+    citationNumbers.add(number);
+    return '<button type="button" class="loc-link" data-source="' + indices.get(number) + '">' + raw + "</button>";
+  });
   const check = answer.retrieval?.self_check;
   const retrievalLabel = { vector: "语义向量检索", keyword: "关键词检索", graph: "图谱检索" }[answer.retrieval?.retrieval_method];
   const answerType = {
@@ -631,6 +547,8 @@ function renderAnswer(answer) {
   }[answer.backend];
   const stats = [
     answer.refused ? "已拒答" : "",
+    Object.values(LOCAL_QA_LANGUAGES).find(item => item.code === answer.answer_language)?.label,
+    answer.translation_notice,
     answer.refused ? (answer.backend === "boundary" ? answerType : "") : answerType || answer.backend,
     Number.isFinite(answer.elapsed) ? answer.elapsed + " 秒" : "",
     check?.marked ? "自查标出 " + check.marked + " 句未获原文支持"
@@ -638,9 +556,10 @@ function renderAnswer(answer) {
   ].filter(Boolean);
   return (stats.length ? '<div class="local-note">' + esc(stats.join(" · ")) + "</div>" : "") +
     '<div class="answer-text">' + text + "</div>" +
-    (sources.length ? '<div class="src-list">' + sources.map((source, i) =>
+    (smart ? renderQaSearchTools(answer, busy, index) : "") +
+    (sources.length && smart ? renderSmartSources(sources, citationNumbers) : sources.length ? '<div class="src-list">' + sources.map((source, i) =>
       '<div class="src-entry"><button type="button" class="src-card" data-source="' + i + '"' + (source.page_id ? "" : " disabled") +
-      "><b>[" + esc(source.index || i + 1) + "] " + esc([source.book, source.page_id,
+      "><b>[" + esc(source.index || i + 1) + "] " + esc([source.label || [source.book, source.page_id].filter(Boolean).join(" · "),
         source.line_span || source.line_id || source.line].filter(Boolean).join(" · ")) +
       '</b><span class="src-card-quote">' + esc(source.quote) + "</span></button>" +
       (source.page_id && String(source.quote || "").trim()
@@ -649,21 +568,56 @@ function renderAnswer(answer) {
       "</div>" : "");
 }
 
-function renderConversation(stream, item, directChat = false) {
+function renderConversation(stream, item, directChat = false, focusIndex = -1) {
+  const smart = stream.id === "sqStream";
+  const saved = excerptStarKeys();
+  const busy = pendingQA.has(item);
   const html = item.turns.map((turn, i) => '<div class="msg user"><div class="avatar">問</div>' +
     '<div class="bubble">' + esc(turn.question) + "</div></div>" + (turn.answer
     ? '<div class="msg ai" data-turn="' + i + '"><div class="avatar">醫</div><div class="bubble ' +
-      (turn.answer.refused ? "refused" : "") + '">' + renderAnswer(turn.answer) + "</div></div>"
-    : '<div class="msg ai"><div class="avatar">醫</div><div class="bubble">' +
-      esc(turn.error || (turn.scope === "chat" ? "本机模型正在回复…" : "正在检索古籍…")) + "</div></div>")).join("");
-  stream.innerHTML = html || '<p class="local-note">' +
-    (directChat ? "可以闲聊，也可以问古籍术语和背景。" : "提问后可点击引用或出处卡片核对原文。") + "</p>";
-  stream.scrollTop = stream.scrollHeight;
+      (turn.answer.refused ? "refused" : "") + '">' + excerptStarButton("qa:" + item.id + ":" + i, "本条问答", saved.has("qa:" + item.id + ":" + i), "data-qa-star") + renderAnswer(turn.answer, smart, busy, i) + "</div></div>"
+    : '<div class="msg ai" data-turn="' + i + '"><div class="avatar">醫</div><div class="bubble">' +
+      esc(turn.error || (turn.scope === "chat" ? "本机模型正在回复…" : "正在检索古籍…")) +
+      (smart && turn.error && turn.failedRequest ? '<div class="sq-retry-actions"><button type="button" class="btn xs" data-qa-retry' +
+        (busy ? " disabled" : "") + '>重试</button></div>' : "") + "</div></div>")).join("");
+  const hint = directChat ? "可以闲聊，也可以问古籍术语和背景。" : "提问后，可点击引用编号核对原文。";
+  stream.innerHTML = html || (smart
+    ? '<div class="sq-empty"><span class="layout-bookmark" aria-hidden="true"></span><strong>' +
+      (directChat ? "和 AI 聊聊" : "你想查哪一段古籍？") + "</strong><p>" + hint + "</p></div>"
+    : '<p class="local-note">提问后可点击引用或出处卡片核对原文。</p>');
+  const questions = smart ? Array.from(stream.querySelectorAll(".msg.user")) : [];
+  const latest = questions[focusIndex] || questions.at(-1);
+  stream.scrollTop = latest
+    ? latest.getBoundingClientRect().top - stream.getBoundingClientRect().top + stream.scrollTop - 15
+    : stream.scrollHeight;
   stream.onclick = e => {
-    const button = e.target.closest("[data-source], [data-capture-source]");
+    const button = e.target.closest("[data-source], [data-capture-source], [data-qa-broaden], [data-qa-star], [data-qa-retry]");
     if (!button) return;
-    const turn = item.turns[+button.closest("[data-turn]").dataset.turn];
-    actOnAnswerSource(button, answerSources(turn.answer));
+    const index = Number(button.closest("[data-turn]")?.dataset.turn);
+    const turn = item.turns[index];
+    if (button.hasAttribute("data-qa-retry")) {
+      if (item === session && turn?.error && turn.failedRequest && !pendingQA.has(item)) {
+        sendQuestionTurn(item, turn, turn.failedRequest, true);
+      }
+      return;
+    }
+    if (!turn?.answer) return;
+    if (button.hasAttribute("data-qa-star")) {
+      captureQaAnswer(turn.question, turn.answer, button.dataset.excerptStar);
+    } else if (button.hasAttribute("data-qa-broaden")) {
+      const target = turn.answer.broader_scopes[Number(button.dataset.qaBroaden)];
+      if (target) retrySmartQuestion(item, index, { scope: target.scope, bookId: target.book_id });
+    } else {
+      actOnAnswerSource(button, answerSources(turn.answer));
+    }
+  };
+  stream.onsubmit = e => {
+    if (!e.target.matches("[data-qa-search-edit]")) return;
+    e.preventDefault();
+    const index = Number(e.target.closest("[data-turn]")?.dataset.turn);
+    const search = e.target.elements.search.value.trim();
+    if (!/[\u3400-\u9fff]/u.test(search)) return toast("请输入含汉字的中文检索词。");
+    retrySmartQuestion(item, index, { search });
   };
 }
 
@@ -677,23 +631,39 @@ async function actOnAnswerSource(button, sources) {
   }
 }
 
-function renderSmartQA() {
+let smartQaPages = null, smartQaPageRequest = 0;
+
+async function refreshSmartQaPages() {
+  const request = ++smartQaPageRequest;
+  try {
+    const data = await api("/api/pages");
+    if (request !== smartQaPageRequest) return;
+    smartQaPages = data.pages || [];
+    if (S.view === "smartqa") renderSmartQA();
+  } catch (error) {
+    if (request === smartQaPageRequest && S.view === "smartqa") toast("无法读取问答页面列表：" + error.message);
+  }
+}
+
+function renderSmartQA(focusIndex = -1) {
   const list = $("sqHistList");
   $("sqHistCnt").textContent = sessions.length;
   list.innerHTML = sessions.map((item, i) => {
     const title = item.turns[0]?.question || "新对话";
     return '<button type="button" class="btn xs session-button ' + (item === session ? "active" : "") +
-      '" data-session="' + i + '">' + esc(title) + "</button>";
+      '" data-session="' + i + '" aria-pressed="' + (item === session) + '" title="' + esc(title) + '">' + esc(title) + "</button>";
   }).join("") || '<p class="local-note">暂无对话记录。</p>';
   $("btnSqExport").disabled = !session.turns.some(t => t.answer);
+  $("sqScope").querySelector('[value="book"]').disabled = !S.bookId;
+  if (!S.bookId && $("sqScope").value === "book" && !pendingQAPage) $("sqScope").value = "library";
   const scope = $("sqScope").value;
-  $("btnSqSend").disabled = pendingQA.has(session) || (scope === "current" && Boolean(pendingQAPage));
+  $("btnSqSend").disabled = pendingQA.has(session) || ((scope === "current" || scope === "book") && Boolean(pendingQAPage));
   const directChat = scope === "chat";
   const pageControls = $("sqPageControls");
   pageControls.hidden = scope !== "current";
   if (!pageControls.hidden) {
-    const pick = $("sqPagePick"), currentId = curPage().id || S.pageId || "";
-    const pages = (S.pages || []).filter(page => page.page_id);
+    const pick = $("sqPagePick"), currentId = pendingQAPage?.id ?? (curPage().id || S.pageId || "");
+    const pages = (smartQaPages || S.pages || []).filter(page => page.page_id);
     pick.innerHTML = '<option value="">请选择古籍页</option>' + pages.map(page =>
       '<option value="' + esc(page.page_id) + '">' + esc(displayName(page)) + "</option>").join("");
     if (currentId && !pages.some(page => page.page_id === currentId)) {
@@ -701,18 +671,23 @@ function renderSmartQA() {
     }
     pick.value = currentId;
     $("sqPageBadge").textContent = pendingQAPage ? "加载中" : curPage().id ? "已指定" : "未指定";
+    const error = $("sqPageError");
+    error.textContent = smartQaPageError;
+    error.hidden = !smartQaPageError;
   }
   $("sqIndexBadge").hidden = directChat;
   $("sqPresets").hidden = directChat;
   $("sqInput").placeholder = directChat ? "输入你想和 AI 聊的问题…" : "向古籍知识库提问…";
+  const language = LOCAL_QA_LANGUAGES[$("sqVoiceLang").value];
+  if (language) $("sqInput").placeholder = directChat ? language.chat : language.search;
   setMode(qaMode);
-  renderConversation($("sqStream"), session, directChat);
+  renderConversation($("sqStream"), session, directChat, focusIndex);
 }
 
 function setMode(mode) {
   qaMode = mode;
   const directChat = $("sqScope").value === "chat";
-  $("sqModeTitle").textContent = directChat ? "本机模型" : "回答模式（三档）";
+  $("sqModeTitle").textContent = directChat ? "本机模型" : "回答模式";
   $("sqModes").hidden = directChat;
   $("sqCurModeChip").textContent = directChat ? "直接与 AI 对话" : "当前：" + QA_MODES[mode].label;
   $("sqModeNote").textContent = directChat ? "直接由本机模型回答，未检索古籍库。" : QA_MODES[mode].note;
@@ -740,18 +715,50 @@ $("btnSqNew").onclick = () => {
 };
 
 $("sqScope").onchange = () => renderSmartQA();
+$("sqVoiceLang").onchange = () => renderSmartQA();
 
 $("sqPagePick").onchange = async () => {
   const id = $("sqPagePick").value;
-  const change = {};
+  const change = { id };
+  const selection = S.selection, catalogTicket = S.catalogTicket;
+  const canApply = () => pendingQAPage === change && S.view === "smartqa" &&
+    S.selection === selection && S.catalogTicket === catalogTicket;
   pendingQAPage = change;
-  const loading = selectPage(id);
+  smartQaPageError = "";
   renderSmartQA();
-  await loading;
-  if (pendingQAPage !== change) return;
-  pendingQAPage = null;
-  renderSmartQA();
-  if (S.view === "smartqa" && $("sqScope").value === "current") $("sqInput").focus();
+  try {
+    if (!id) {
+      await selectPage("");
+      return;
+    }
+    const listed = (smartQaPages || S.pages).find(item => item.page_id === id);
+    const page = await readPage(id);
+    if (!canApply()) return;
+    const bookId = page.book_id ?? listed?.book_id ?? "";
+    const catalog = bookId !== S.bookId ? await fetchBookCatalog(bookId) : null;
+    if (!canApply()) return;
+    if (catalog) {
+      const pages = catalog.pages || [];
+      if (!pages.some(item => item.page_id === id)) throw new Error("该页已移出这本书，请重新选择。");
+      for (const entry of pages) S.graphPages.set(entry.page_id, entry);
+      setBookContext(bookId, pages, bookId ? catalog : null);
+    }
+    S.returnOrigin = null;
+    await selectPage(id);
+  } catch (error) {
+    if (canApply()) {
+      const hint = curPage().id ? "已保留原来的古籍页。" : "请选择可用的古籍页。";
+      smartQaPageError = "选页失败。" + hint + " " + error.message;
+    }
+  } finally {
+    if (pendingQAPage === change) {
+      pendingQAPage = null;
+      if (S.view === "smartqa") {
+        renderSmartQA();
+        if ($("sqScope").value === "current" && !smartQaPageError) $("sqInput").focus();
+      }
+    }
+  }
 };
 $("btnSqExport").onclick = () => {
   const text = session.turns.filter(t => t.answer).map(t =>
@@ -762,43 +769,74 @@ $("btnSqExport").onclick = () => {
   downloadFile("古籍问答.md", "# 古籍问答\n\n" + text, "text/markdown;charset=utf-8");
 };
 
-async function askQuestion(question, smart) {
+function retrySmartQuestion(item, index, options) {
+  const turn = item.turns[index];
+  if (item !== session || !turn?.answer || pendingQA.has(item)) return;
+  const { answer } = turn;
+  const scope = options.scope || answer.scope;
+  const language = turn.language || answer.requested_answer_language ||
+    (answer.search_question && answer.answer_language !== "zh" ? answer.answer_language : "");
+  return askQuestion(turn.question, true, {
+    index, scope, language,
+    pageId: scope === "page" ? answer.page_id : "",
+    bookId: scope === "book" ? options.bookId || answer.book_id || turn.bookId : "",
+    mode: answer.qa_mode || turn.mode || qaMode,
+    search: language ? options.search || answer.search_question : ""
+  });
+}
+
+async function askQuestion(question, smart, retry = null) {
   question = question.trim();
   if (!question) return;
   const item = smart ? session : drawerQA;
-  const pageId = curPage().id;
+  const pageId = retry ? retry.pageId : curPage().id;
+  const bookId = retry ? retry.bookId : S.bookId;
   // 智能问答按「检索范围」；右侧可溯源问答抽屉保持原来的当前页语义。
   const choice = smart ? $("sqScope").value : (pageId ? "current" : "library");
-  if (pendingQA.has(item) || (smart && choice === "current" && pendingQAPage)) return;
-  const scope = choice === "current" ? "page" : choice;
+  if (pendingQA.has(item) || (!retry && smart && (choice === "current" || choice === "book") && pendingQAPage)) return;
+  const scope = retry?.scope || (choice === "current" ? "page" : choice);
   if (scope === "page" && !pageId) return toast("请先选择古籍页。");
-  const history = item.turns.filter(t => t.answer && ((t.answer.scope === "chat") === (scope === "chat"))).slice(-3).flatMap(t => [
-    { role: "user", content: t.question }, { role: "assistant", content: t.answer.text }
+  if (scope === "book" && !bookId) return toast("请先选择书籍。");
+  const priorTurns = retry ? item.turns.slice(0, retry.index) : item.turns;
+  const history = priorTurns.filter(t => t.answer && ((t.answer.scope === "chat") === (scope === "chat"))).slice(-3).flatMap(t => [
+    { role: "user", content: t.answer.search_question || t.question }, { role: "assistant", content: t.answer.text }
   ]);
-  const turn = { question, scope };
+  const language = retry ? retry.language : LOCAL_QA_LANGUAGES[$(smart ? "sqVoiceLang" : "voiceLang").value]?.code;
+  const mode = retry?.mode || (smart ? qaMode : "standard");
+  const turn = { question, scope, language, mode, bookId };
   item.turns.push(turn);
+  if (!retry) $(smart ? "sqInput" : "qaInput").value = "";
+  return sendQuestionTurn(item, turn, {
+    question, history, mode, scope,
+    ...(language ? { answer_language: language } : {}),
+    ...(retry?.search ? { search_override: retry.search } : {}),
+    ...(scope === "book" ? { book_id: bookId } : scope === "page" ? { page_id: pageId } : {})
+  }, smart);
+}
+
+async function sendQuestionTurn(item, turn, request, smart) {
+  delete turn.error;
   pendingQA.add(item);
+  if (smart) {
+    turn.failedRequest = request;
+    rememberSession(item);
+  }
   const refresh = () => {
-    if (smart) renderSmartQA();
+    if (smart) renderSmartQA(session === item ? item.turns.indexOf(turn) : -1);
     else {
       $("btnSendQA").disabled = pendingQA.has(item);
       renderConversation($("qaStream"), item);
     }
   };
-  const input = $(smart ? "sqInput" : "qaInput");
-  input.value = "";
   refresh();
   try {
-    turn.answer = await post("/api/qa", {
-      question, history, mode: smart ? qaMode : "standard",
-      scope,
-      ...(scope === "page" ? { page_id: pageId } : {})
-    });
-    if (smart) rememberSession(item);
+    turn.answer = await post("/api/qa", request);
+    delete turn.failedRequest;
   } catch (error) {
     turn.error = "问答失败：" + error.message;
   } finally {
     pendingQA.delete(item);
+    if (smart) rememberSession(item);
     refresh();
   }
 }
@@ -865,7 +903,7 @@ function bindVoice({ button, input, language, bar, note, cancel }) {
     recording = null;
     reset();
   }
-  async function startLocal(ticket) {
+  async function startLocal(ticket, locale) {
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
       reset();
       return toast("此浏览器不支持录音，请输入文字。");
@@ -888,10 +926,12 @@ function bindVoice({ button, input, language, bar, note, cancel }) {
         const mime = recorder.mimeType || "audio/webm";
         const ext = mime.includes("ogg") ? "ogg" : mime.includes("mp4") ? "m4a" : "webm";
         data.append("file", new Blob(chunks, { type: mime }), "录音." + ext);
-        data.append("lang", { "zh-CN": "zh", "yue-Hant-HK": "yue", "en-US": "en" }[$(language).value]);
+        data.append("lang", LOCAL_QA_LANGUAGES[locale]?.code || { "zh-CN": "zh", "yue-Hant-HK": "yue" }[locale]);
         try {
           const result = await api("/api/asr", { method: "POST", body: data });
-          if (ticket === generation && result.text) $(input).value = result.text;
+          if (ticket !== generation) return;
+          if (result.text) $(input).value = result.text;
+          else toast("未识别到文字，请再试一次。");
         } catch (error) { if (ticket === generation) toast(error.message); }
       };
       recorder.start();
@@ -913,10 +953,11 @@ function bindVoice({ button, input, language, bar, note, cancel }) {
     $(button).classList.add("rec");
     $(note).textContent = "正在开启语音输入…";
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) return startLocal(ticket);
+    const locale = $(language).value;
+    if ((LOCAL_QA_LANGUAGES[locale] && locale !== "en-US") || !SpeechRecognition) return startLocal(ticket, locale);
     const speech = new SpeechRecognition();
     recognition = speech;
-    speech.lang = $(language).value;
+    speech.lang = locale;
     speech.onstart = () => { $(note).textContent = "正在聆听，再点麦克风结束。"; };
     speech.onresult = e => { if (ticket === generation) $(input).value = e.results[0][0].transcript; };
     let fallback = false;
@@ -925,7 +966,7 @@ function bindVoice({ button, input, language, bar, note, cancel }) {
       if (e.error === "network" || e.error === "service-not-allowed") {
         fallback = true;
         recognition = null;
-        startLocal(ticket);
+        startLocal(ticket, locale);
       } else if (e.error !== "aborted") toast("语音识别失败：" + e.error);
     };
     speech.onend = () => {
@@ -933,7 +974,7 @@ function bindVoice({ button, input, language, bar, note, cancel }) {
       if (!fallback && ticket === generation) reset();
     };
     try { speech.start(); }
-    catch { recognition = null; startLocal(ticket); }
+    catch { recognition = null; startLocal(ticket, locale); }
   };
   $(cancel).onclick = () => {
     generation++;
@@ -949,9 +990,31 @@ bindVoice({ button: "btnSqMic", input: "sqInput", language: "sqVoiceLang", bar: 
 
 
 const CR = {
-  id: window.tcmGuest.current(), room: "", rooms: [], messages: [], cursor: 0, reply: null,
-  selection: 0, invites: new Map(), pending: false, notice: null, members: [], highlighted: null
+  id: window.tcmGuest.current(), room: "", rooms: [], messages: [], cursor: 0,
+  selection: 0, invites: new Map(), drafts: new Map(), pending: false, notice: null, members: [], highlighted: null
 };
+const emptyChatDraft = { text: "", reply: null };
+
+function currentChatDraft() {
+  return CR.drafts.get(CR.room) || emptyChatDraft;
+}
+
+function renderChatDraft() {
+  const { text, reply } = currentChatDraft();
+  const input = $("crInput");
+  if (input.value !== text) input.value = text;
+  $("crReplyBar").classList.toggle("show", Boolean(reply));
+  $("crReplyTxt").textContent = reply ? "引用：" + String(reply.q || reply.text).slice(0, 80) : "";
+}
+
+function updateChatDraft(text, reply = currentChatDraft().reply) {
+  if (!CR.room) return;
+  if (text || reply) CR.drafts.set(CR.room, { text, reply });
+  else CR.drafts.delete(CR.room);
+  renderChatDraft();
+}
+
+$("crInput").addEventListener("input", event => updateChatDraft(event.target.value));
 
 function renderRooms() {
   const selected = CR.rooms.find(room => room.id === CR.room);
@@ -993,7 +1056,6 @@ function selectRoom(id) {
   syncAddress();
   CR.messages = [];
   CR.cursor = 0;
-  CR.reply = null;
   CR.notice = null;
   CR.members = [];
   CR.highlighted = null;
@@ -1001,7 +1063,7 @@ function selectRoom(id) {
   $("crMemberList").replaceChildren();
   $("crStatus").textContent = "";
   $("crMemberCnt").textContent = "0 在线";
-  renderChatReply();
+  renderChatDraft();
   renderRooms();
   renderChatMessages(true);
 }
@@ -1018,15 +1080,18 @@ for (const id of ["crOfficialList", "crGuestList"]) {
 function renderChatMessages(scroll) {
   const stream = $("crStream");
   const bottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
+  const saved = excerptStarKeys();
   stream.innerHTML = CR.messages.map(msg => {
     const bot = msg.kind === "qa";
     const answer = { text: msg.text, refused: msg.refused, sources: msg.cites || [] };
+    const starKey = "chat:" + CR.room + ":" + msg.seq + ":" + (msg.at || 0);
     const clock = msg.at ? new Date(msg.at * 1000).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) : "";
     return '<article class="cr-msg' + (msg.id === CR.id ? " me" : "") + (bot ? " bot" : "") +
       (msg.seq === CR.highlighted ? " cr-search-hit" : "") + '" data-seq="' + esc(msg.seq) + '">' +
       '<div class="avatar" aria-hidden="true">' + (bot ? "醫" : "客") + '</div><div class="cr-body"><div class="cr-msg-hd"><b>' +
       esc(bot ? "古籍问答助手" : msg.name) + "</b><span>" + esc(clock) +
-      '</span><button type="button" class="btn xs" data-reply>引用</button></div><div class="cr-bubble">' +
+      '</span><button type="button" class="btn xs" data-reply>引用</button>' +
+      (bot ? excerptStarButton(starKey, "助手回答", saved.has(starKey), "data-chat-star") : "") + '</div><div class="cr-bubble">' +
       (msg.reply ? '<p class="local-note">引用 ' + esc(msg.reply_name) + " · " + esc(msg.reply_text) + "</p>" : "") +
       (bot ? "<b>" + esc(msg.q) + "</b>" + renderAnswer(answer) : '<div class="answer-text">' + esc(msg.text) + "</div>") +
       (msg.annotation ? CollationDiscussion.card(msg.annotation, msg.annotation_event).outerHTML : "") +
@@ -1040,20 +1105,20 @@ $("crStream").onclick = e => {
   if (!article) return;
   const msg = CR.messages.find(row => row.seq === +article.dataset.seq);
   if (!msg) return;
+  const star = e.target.closest("[data-chat-star]");
+  if (star && msg.kind === "qa") {
+    captureQaAnswer(msg.q, { text: msg.text, sources: msg.cites || [] }, star.dataset.excerptStar, CR.room);
+    return;
+  }
   const cite = e.target.closest("[data-source], [data-capture-source]");
   if (cite) actOnAnswerSource(cite, msg.cites || []);
   if (e.target.closest("[data-reply]")) {
-    CR.reply = msg;
-    renderChatReply();
+    updateChatDraft(currentChatDraft().text, msg);
     $("crInput").focus();
   }
 };
 
-function renderChatReply() {
-  $("crReplyBar").classList.toggle("show", Boolean(CR.reply));
-  $("crReplyTxt").textContent = CR.reply ? "引用：" + String(CR.reply.q || CR.reply.text).slice(0, 80) : "";
-}
-$("btnCrCancelReply").onclick = () => { CR.reply = null; renderChatReply(); };
+$("btnCrCancelReply").onclick = () => updateChatDraft(currentChatDraft().text, null);
 
 function renderInvites() {
   $("crInvites").innerHTML = [...CR.invites.values()].map(invite =>
@@ -1147,18 +1212,17 @@ async function sendChat(text, ask = false) {
     text = text.slice(botPrefix.length).trim();
   }
   if (!text || !CR.room || CR.pending) return;
-  const room = CR.room;
-  const selection = CR.selection;
+  const identity = { room: CR.room, id: CR.id };
+  const drafts = CR.drafts;
+  const draft = currentChatDraft();
   CR.pending = true;
   renderRooms();
   try {
-    const identity = { room, id: CR.id };
     if (ask) await post("/api/chat/ask", { ...identity, question: text, mode: "fast" });
-    else await post("/api/chat/send", { ...identity, text, reply: CR.reply?.seq });
-    if (selection === CR.selection) {
-      $("crInput").value = "";
-      CR.reply = null;
-      renderChatReply();
+    else await post("/api/chat/send", { ...identity, text, reply: draft.reply?.seq });
+    if (drafts.get(identity.room) === draft) {
+      drafts.delete(identity.room);
+      if (CR.drafts === drafts && CR.room === identity.room) renderChatDraft();
     }
     refreshChat();
   } catch (error) {
@@ -1171,7 +1235,7 @@ async function sendChat(text, ask = false) {
 bindSend("crInput", "btnCrSend", sendChat);
 $("btnCrAskBot").onclick = () => {
   if (!$("crInput").value.trim()) {
-    $("crInput").value = "@古籍问答助手 ";
+    updateChatDraft("@古籍问答助手 ");
     return $("crInput").focus();
   }
   sendChat($("crInput").value, true);
@@ -1199,7 +1263,7 @@ document.addEventListener("tcm:guest", event => {
   CR.id = id;
   CR.rooms = [];
   CR.invites.clear();
-  $("crInput").value = "";
+  CR.drafts = new Map();
   renderInvites();
   selectRoom(CR.room);
   refreshChat();
@@ -1246,11 +1310,793 @@ $("demoBar").onclick = e => {
     $("sqInput").value = question;
     $("sqInput").focus();
   } else if (demo === "chat") {
-    CR.room = CR.room || "o-peiwu";
+    if (!CR.room) selectRoom("o-peiwu");
     switchView("chat");
-    $("crInput").value = "@古籍问答助手 " + question;
+    if (!currentChatDraft().text) updateChatDraft("@古籍问答助手 " + question);
     $("crInput").focus();
   }
 };
+
+// Book snapshots are keyed and versioned independently so stale requests cannot repopulate them.
+const knowledgeCache = new Map(), knowledgeGeneration = new Map(), knowledgeRequests = new Map();
+
+function requestKnowledge(id, generation) {
+  if (knowledgeCache.has(id)) return Promise.resolve(knowledgeCache.get(id));
+  const existing = knowledgeRequests.get(id);
+  if (existing?.generation === generation) return existing.promise;
+  const request = {generation};
+  request.promise = api('/api/books/' + encodeURIComponent(id) + '/knowledge').then(data => {
+    if ((knowledgeGeneration.get(id) || 0) !== generation) return null;
+    knowledgeCache.set(id, data);
+    return data;
+  }).finally(() => {
+    if (knowledgeRequests.get(id) === request) knowledgeRequests.delete(id);
+  });
+  knowledgeRequests.set(id, request);
+  return request.promise;
+}
+// Writes for one book are serialized; external invalidation wins over an in-flight response.
+const curationWrites = new Map();
+function updateCurationHeader(data) {
+  const stats = data?.stats;
+  $('knowledgeCurationSummary').textContent = stats ? '已核定 ' + (stats.curated_count || 0) + ' 项 · 待核 ' + (stats.pending_review_count || 0) + ' 项' : '';
+  $('knowledgeCurationOpen').disabled = !data;
+  const stale = stats?.stale_curation_count || 0;
+  $('knowledgeCurationStale').hidden = !stale;
+  $('knowledgeCurationStale').textContent = stale ? '有 ' + stale + ' 条历史校对因页面重跑/变动失效，请复核' : '';
+}
+function curationDescription(record) {
+  const payload = record.payload || {};
+  if (record.kind === 'formula_field_edit') return (payload.original_value || '（空）') + ' → ' + (payload.curated_value || '（空）');
+  const actions = {confirm: '确认续接', dismiss: record.kind === 'continuation_link' ? '不予续接' : '排除待核事项', assign: '指定主体', coexist: '并存', prefer_entry: '优先条目'};
+  const action = actions[payload.action || payload.verdict] || payload.action || payload.verdict || '—';
+  return action + (payload.subject_name ? '：' + payload.subject_name : '') + (payload.preferred_entry_id ? '：' + payload.preferred_entry_id : '');
+}
+function renderCurationRecords(data) {
+  const kinds = {formula_field_edit: '方剂字段', continuation_link: '跨页续接', unresolved_resolve: '待核事项', conflict_note: '冲突核定'};
+  const statuses = {active: '生效', stale: '已失效', revoked: '已撤销'};
+  const records = Array.isArray(data?.curations) ? data.curations : [];
+  $('curationRecords').innerHTML = records.map(record => '<article class="curation-record"><b>' + esc(kinds[record.kind] || record.kind || '核定') + '</b> · ' + esc(statuses[record.status] || record.status || '未知') +
+    '<p>' + esc(curationDescription(record)) + '</p><p class="curation-meta">时间：' + esc(record.updated_at || record.created_at || '—') + ' · 备注：' + esc(record.note || '—') + '</p>' +
+    (record.status === 'active' ? '<button type="button" class="btn xs" data-revoke-curation="' + esc(record.curation_id) + '">撤销还原</button>' : '') + '</article>').join('') || '<p class="local-note">本书暂无校对记录。</p>';
+}
+function refreshCurationViews(id, data) {
+  if (S.bookId !== id) return;
+  if (!$('bookKnowledge').hidden) renderKnowledge(data);
+  if ($('curationDialog').open) renderCurationRecords(data);
+}
+function writeBookCuration(id, request, success, failure) {
+  const previous = curationWrites.get(id) || Promise.resolve();
+  const operation = previous.catch(() => {}).then(async () => {
+    const generation = (knowledgeGeneration.get(id) || 0) + 1;
+    knowledgeGeneration.set(id, generation);
+    knowledgeCache.delete(id);
+    try {
+      const result = await request();
+      if (!result.knowledge || result.knowledge.book?.book_id !== id) throw new Error('服务未返回当前书籍的知识数据');
+      if ((knowledgeGeneration.get(id) || 0) === generation) {
+        knowledgeGeneration.set(id, generation + 1);
+        knowledgeCache.set(id, result.knowledge);
+        refreshCurationViews(id, result.knowledge);
+        invalidateGraph(id);
+      } else {
+        knowledgeGeneration.set(id, (knowledgeGeneration.get(id) || 0) + 1);
+        knowledgeCache.delete(id);
+        if (S.bookId === id) await loadKnowledge(id);
+        invalidateGraph(id);
+      }
+      toast(success);
+      return result;
+    } catch (error) {
+      if ((knowledgeGeneration.get(id) || 0) === generation) {
+        knowledgeGeneration.set(id, generation + 1);
+        knowledgeCache.delete(id);
+        if (S.bookId === id) loadKnowledge(id);
+        invalidateGraph(id);
+      }
+      toast(failure + '：' + error.message);
+      throw error;
+    }
+  });
+  curationWrites.set(id, operation);
+  operation.finally(() => { if (curationWrites.get(id) === operation) curationWrites.delete(id); }).catch(() => {});
+  return operation;
+}
+function submitBookCuration(bookId, body) {
+  const success = body.kind === 'unresolved_resolve' && body.payload?.action === 'assign' ? '已归属至《' + body.payload.subject_name + '》并更新全书图谱' : '核定已保存。';
+  return writeBookCuration(bookId, () => post('/api/books/' + encodeURIComponent(bookId) + '/curations', body), success, '核定保存失败');
+}
+function revokeBookCuration(bookId, curationId) {
+  return writeBookCuration(bookId, () => api('/api/books/' + encodeURIComponent(bookId) + '/curations/' + encodeURIComponent(curationId), {method: 'DELETE'}), '核定已撤销并还原。', '撤销核定失败');
+}
+window.workbenchCurations = { submitBookCuration, revokeBookCuration };
+$('knowledgeCurationOpen').onclick = () => {
+  const data = knowledgeCache.get(S.bookId);
+  if (!data) return;
+  renderCurationRecords(data);
+  $('curationDialog').showModal();
+};
+$('curationDialogClose').onclick = () => $('curationDialog').close();
+$('curationRecords').onclick = async e => {
+  const button = e.target.closest('[data-revoke-curation]');
+  if (!button) return;
+  const id = S.bookId;
+  button.disabled = true;
+  try { await revokeBookCuration(id, button.dataset.revokeCuration); }
+  catch (_) { if (button.isConnected) button.disabled = false; }
+};
+function evidenceHTML(items) {
+  if (!Array.isArray(items) || !items.length) return '<span class="local-note"> 暂无出处</span>';
+  return items.map(source => {
+    const book = source.book_id ? S.books.find(item => item.book_id === source.book_id) : null;
+    const where = source.page_no === 0 ? '散页' + (source.page_id ? ' · ' + source.page_id : '') :
+      source.page_no != null ? (book ? book.title + ' · ' : '') + '第 ' + source.page_no + ' 页' : (source.page_id || '未知页');
+    const location = validBox(source.bbox) ? '可定位' : '仅可打开页（无坐标）';
+    const demo = source.is_demo === true || source.page_is_demo === true || source.record_is_demo === true;
+    return ' <button type="button" class="loc-link" data-citation="' + esc(JSON.stringify(source)) + '">' + esc(where + (demo ? ' · 示例' : '') + ' · ' + location + (source.scope === 'context' ? ' · 上下文' : '') + (source.quote ? ' · ' + source.quote : '')) + '</button>';
+  }).join('');
+}
+document.addEventListener('click', e => {
+  const button = e.target.closest('[data-citation]');
+  if (button) jumpToCitation(JSON.parse(button.dataset.citation));
+});
+// Action objects stay in memory; only escaped indexes and display text enter the markup.
+let knowledgeActions = [];
+let knowledgeEditAction = null;
+const knowledgeOpen = new Map();
+function knowledgeAction(action) { return knowledgeActions.push(action) - 1; }
+function revokeHTML(id, label = '撤销') {
+  return id ? '<button type="button" class="btn xs" data-knowledge-action="' + knowledgeAction({type: 'revoke', id}) + '">' + esc(label) + '</button>' : '';
+}
+function fieldHTML(label, field, entry, path, pageId) {
+  field = field || {};
+  const evidence = (field.evidences || []).find(ev => ev.page_id === pageId && validBox(ev.bbox));
+  const editable = entry && entry.entry_id && pageId && evidence;
+  const edit = editable ? '<button type="button" class="btn xs" data-knowledge-action="' + knowledgeAction({type: 'field', field, entry, path, pageId, evidence}) + '">校对</button>' : '';
+  return '<div><b>' + esc(label) + '：</b>' + esc(field.value || '—') + (field.status ? '（' + esc(field.status) + '）' : '') +
+    (field.curated ? ' <span class="knowledge-badge">人工核定</span> <span class="knowledge-original">原：' + esc(field.raw_ocr_value ?? '') + '</span> ' + revokeHTML(field.curation_id, '一键还原原文') : '') +
+    evidenceHTML(field.evidences) + ' ' + edit + '</div>';
+}
+function summarizeBookUsage(formulas, normalizeName = name => name.normalize('NFKC').trim()) {
+  const herbs = new Map(), pairs = new Map();
+  const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+  const placeholder = /^(?:待核|未载|原文未载|缺载|未识别)(?:\s*[（(].*[）)])?$/;
+
+  for (const group of formulas || []) {
+    for (const entry of group.entries || []) {
+      const id = entry.entry_id;
+      if (id == null || id === '') continue;
+      const keys = new Set();
+      for (const row of entry.composition || []) {
+        const field = row.herb;
+        if (!field || (field.status !== '已识别' && field.status !== '人工核定' && field.curated !== true) || typeof field.value !== 'string') continue;
+        const name = field.value.trim();
+        if (!name || placeholder.test(name.normalize('NFKC'))) continue;
+        const key = normalizeName(name);
+        if (typeof key !== 'string' || !key.trim() || placeholder.test(key.normalize('NFKC').trim())) continue;
+        keys.add(key);
+        if (!herbs.has(key)) herbs.set(key, {name, entryIds: new Set()});
+        const herb = herbs.get(key);
+        if (compare(name, herb.name) < 0) herb.name = name;
+        herb.entryIds.add(id);
+      }
+      // 仅在当前方条内生成药对，重复条目通过条目 ID 去重。
+      const ordered = [...keys].sort(compare);
+      for (let i = 0; i < ordered.length; i++) {
+        for (let j = i + 1; j < ordered.length; j++) {
+          const pairKey = JSON.stringify([ordered[i], ordered[j]]);
+          if (!pairs.has(pairKey)) pairs.set(pairKey, {keys: [ordered[i], ordered[j]], entryIds: new Set()});
+          pairs.get(pairKey).entryIds.add(id);
+        }
+      }
+    }
+  }
+
+  const topHerbs = [...herbs].map(([key, item]) => ({key, name: item.name, count: item.entryIds.size, entryIds: item.entryIds}))
+    .sort((a, b) => b.count - a.count || compare(a.name, b.name) || compare(a.key, b.key)).slice(0, 10);
+  const topPairs = [...pairs.values()].map(item => ({
+    keys: item.keys, names: item.keys.map(key => herbs.get(key).name),
+    count: item.entryIds.size, entryIds: item.entryIds
+  })).sort((a, b) => b.count - a.count || compare(a.names[0], b.names[0]) || compare(a.names[1], b.names[1]) ||
+    compare(a.keys[0], b.keys[0]) || compare(a.keys[1], b.keys[1])).slice(0, 8);
+  return {herbs: topHerbs, pairs: topPairs, herbIndex: herbs, pairIndex: pairs};
+}
+
+function compositionHTML(rows, entry) {
+  return (rows || []).map((row, i) => {
+    const origin = entry ? {entry_id: row.source_entry_id || entry.entry_id} : null;
+    const page = row.source_page_id || entry?.page_id;
+    const index = Number.isInteger(row.source_row_index) ? row.source_row_index : i;
+    const path = key => 'composition[' + index + '].' + key;
+    const qualifier = row.qualifier_field || row._qualifier_field || (row.qualifier ? {value: row.qualifier, evidences: row.qualifier_evidences} : null);
+    return '<div class="audit-card" data-composition-row>' + fieldHTML('药材', row.herb, origin, path('herb'), page) + fieldHTML('剂量', row.dose, origin, path('dose'), page) + fieldHTML('炮制', row.processing, origin, path('processing'), page) +
+      (qualifier ? fieldHTML('限定', qualifier, origin, path('qualifier'), page) : '') + '</div>';
+  }).join('') || '<p class="local-note">暂无配伍</p>';
+}
+function conflictControls(item) {
+  if (!item.conflict_key || !item.page_ids?.length) return '';
+  const saved = item.curation_verdict ? '<div><span class="knowledge-badge">已存批注</span> ' + esc(item.curation_verdict === 'coexist' ? '并存' : '优先条目：' + (item.preferred_entry_id || '')) + ' · ' + esc(item.curation_note || '无备注') + ' ' + revokeHTML(item.curation_id) + '</div>' : '';
+  return saved + '<div class="knowledge-controls"><button type="button" class="btn xs" data-knowledge-action="' + knowledgeAction({type: 'conflict', item}) + '">添加考据批注</button></div>';
+}
+function differenceHTML(diff) {
+  const sets = diff.compositions || (diff.rows ? [diff.rows] : []);
+  return '<details data-knowledge-difference><summary>' + esc((diff.formula_name || '') + ' 配伍差异 · ' + (diff.type || '')) + '</summary>' +
+    sets.map((rows, i) => '<div><b>记录 ' + (i + 1) + '</b>' + compositionHTML(rows) + '</div>').join('') + evidenceHTML(diff.evidences) + conflictControls(diff) + '</details>';
+}
+let usageSelection = null;
+const usageCache = new WeakMap();
+function bookUsage(data) {
+  let cached = usageCache.get(data);
+  if (!cached || cached.mapping !== usageMapping) {
+    cached = {mapping: usageMapping, usage: summarizeBookUsage(data.formulas, KnowledgeExplorer.normalizer(usageMapping))};
+    usageCache.set(data, cached);
+  }
+  return cached.usage;
+}
+function renderUsage(data) {
+  const usage = bookUsage(data);
+  const norm = KnowledgeExplorer.normalizer(usageMapping);
+  const selectedKeys = usageSelection?.names.map(norm).sort();
+  const selectedKey = selectedKeys && (selectedKeys.length === 1 ? selectedKeys[0] : JSON.stringify(selectedKeys));
+  const matches = usageSelection ? (selectedKeys.length === 1 ? usage.herbIndex.get(selectedKey) : usage.pairIndex.get(selectedKey))?.entryIds || new Set() : null;
+  const renderList = (id, items, kind) => {
+    $(id).innerHTML = items.map((item, index) => {
+      const key = kind === 'herb' ? item.key : JSON.stringify(item.keys);
+      const label = kind === 'herb' ? item.name : item.names.join(' + ');
+      return '<button type="button" data-usage-kind="' + kind + '" data-usage-index="' + index + '" aria-pressed="' + String(!!usageSelection && selectedKey === key) + '">' + esc(label) + ' · ' + item.count + ' 方条</button>';
+    }).join('') || '<span class="usage-empty">暂无统计</span>';
+  };
+  renderList('knowledgeHerbRanking', usage.herbs, 'herb');
+  renderList('knowledgePairRanking', usage.pairs, 'pair');
+  $('knowledgeRankingFilter').hidden = !usageSelection;
+  $('knowledgeRankingStatus').textContent = usageSelection ? '筛选：' + usageSelection.names.join(' + ') + ' · 匹配 ' + matches.size + ' 方条' : '';
+  return matches;
+}
+$('knowledgeRankings').addEventListener('click', e => {
+  const button = e.target.closest('[data-usage-kind]');
+  const data = knowledgeCache.get(S.bookId);
+  if (!button || !data) return;
+  const usage = bookUsage(data), kind = button.dataset.usageKind;
+  const item = (kind === 'herb' ? usage.herbs : usage.pairs)[Number(button.dataset.usageIndex)];
+  if (!item) return;
+  usageSelection = {names: kind === 'herb' ? [item.name] : [...item.names]};
+  $('knowledgeFilter').value = '';
+  renderKnowledge(data);
+  $(kind === 'herb' ? 'knowledgeHerbRanking' : 'knowledgePairRanking').querySelector('[data-usage-index="' + button.dataset.usageIndex + '"]')?.focus();
+});
+$('knowledgeRankingClear').onclick = () => {
+  usageSelection = null;
+  const data = knowledgeCache.get(S.bookId);
+  if (data) renderKnowledge(data);
+};
+function renderKnowledge(data) {
+  const container = $('knowledgeContent');
+  if (container.dataset.bookId) container.querySelectorAll('[data-open-key]').forEach(el => knowledgeOpen.set(container.dataset.bookId + ':' + el.dataset.openKey, el.open));
+  container.dataset.bookId = S.bookId;
+  knowledgeActions = [];
+  updateCurationHeader(data);
+  if ($('curationDialog').open) renderCurationRecords(data);
+  const rankingMatches = renderUsage(data);
+  const term = $('knowledgeFilter').value.trim().toLocaleLowerCase();
+  const match = text => !term || String(text || '').toLocaleLowerCase().includes(term);
+  const formulas = (data.formulas || []).map(group => {
+    const openKey = (group.entries || [])[0]?.entry_id || group.name || '';
+    if (!rankingMatches) {
+      const text = [group.name, ...(group.aliases || []), ...(group.entries || []).flatMap(e => (e.composition || []).map(r => r.herb?.value))].join(' ');
+      return match(text) ? {group, openKey} : null;
+    }
+    const entries = (group.entries || []).filter(entry => rankingMatches.has(entry.entry_id));
+    if (!entries.length) return null;
+    const visibleIds = new Set(entries.map(entry => entry.entry_id));
+    const differences = (group.differences || []).filter(difference =>
+      difference.entry_ids?.length && difference.entry_ids.every(id => visibleIds.has(id)));
+    return {group: {...group, entries, differences, has_conflict: differences.length > 0}, openKey};
+  }).filter(Boolean);
+  const entities = (data.entities || []).filter(item => match([item.name, ...(item.aliases || [])].join(' ')));
+  const subjects = [];
+  (data.entities || []).filter(e => ['方剂', '药材'].includes(e.type)).forEach(e => [e.name, ...(e.aliases || [])].filter(Boolean).forEach(name => subjects.push({name, type: e.type})));
+  (data.formulas || []).filter(g => g.name).forEach(g => subjects.push({name: g.name, type: '方剂'}));
+  const unresolved = data.unresolved || {};
+  $('knowledgeStatus').textContent = (data.book?.title || '当前书籍') + ' · 方剂 ' + (data.formulas || []).length + ' 组 · 实体 ' + (data.entities || []).length + ' 项';
+  container.innerHTML = '<h3>方剂</h3>' + (formulas.map(({group, openKey}) => '<details data-formula-group data-open-key="' + esc('group:' + openKey) + '"><summary>' + esc(group.name || '未命名方剂') + ' · 别名：' + esc((group.aliases || []).join('、') || '—') + ' · ' + (group.entries || []).length + ' 条' + (group.has_conflict ? ' · 存在差异' : '') + '</summary>' +
+    (group.entries || []).map(entry => '<details data-formula-entry data-open-key="' + esc('entry:' + entry.entry_id) + '"><summary>' + esc((entry.name?.value || group.name || '未命名') + ' · 第 ' + (entry.page_no ?? '?') + ' 页 · ' + (entry.status || '')) + '</summary>' + fieldHTML('方名', entry.name, entry, 'name', entry.page_id) + evidenceHTML(entry.evidences) + compositionHTML(entry.composition, entry) +
+      (entry.facts || []).map(f => '<div><b>' + esc(f.relation) + '：</b>' + esc(f.value) + (f.qualifier ? '（' + esc(f.qualifier) + '）' : '') + evidenceHTML(f.evidences) + evidenceHTML(f.subject_evidences) + evidenceHTML(f.condition_evidences) + '</div>').join('') + '</details>').join('') + (group.differences || []).map(differenceHTML).join('') + '</details>').join('') || '<p>没有匹配的方剂。</p>') +
+    '<h3>实体</h3>' + (entities.map(item => '<details data-knowledge-entity><summary>' + esc(item.name + ' · ' + item.type + ' · 别名：' + (item.aliases || []).join('、')) + '</summary>' + evidenceHTML(item.evidences) + '</details>').join('') || '<p>没有匹配的实体。</p>') +
+    '<h3>待核查</h3>' + (unresolved.audits || []).map(item => {
+      const options = subjects.filter((v, i, a) => a.findIndex(x => x.name === v.name && x.type === v.type) === i);
+      const action = knowledgeAction({type: 'audit', item, subjects: options});
+      return '<div class="audit-card" data-knowledge-audit><b>' + esc([item.relation, item.tail, item.reason].filter(Boolean).join(' · ') || '待核查') + '</b><div>' + esc(item.quote || '') + '</div>' + evidenceHTML(item.evidences) +
+        (item.curation_status ? '<div><span class="knowledge-badge">' + esc(item.curation_status) + '</span> ' + esc(item.subject_name || '') + ' ' + revokeHTML(item.curation_id) + '</div>' :
+        '<div class="knowledge-controls"><input list="audit-subject-' + action + '" placeholder="输入本书方剂或药材" data-audit-subject><datalist id="audit-subject-' + action + '">' + options.map(o => '<option value="' + esc(o.type + '：' + o.name) + '"></option>').join('') + '</datalist><button type="button" class="btn xs" data-knowledge-action="' + action + '" data-choice="assign">确认归属</button><button type="button" class="btn xs" data-knowledge-action="' + action + '" data-choice="dismiss">忽略</button></div>') + '</div>';
+    }).join('') + (unresolved.formula_differences || []).map(differenceHTML).join('') + (unresolved.graph_conflicts || []).map(item => '<div class="audit-card" data-graph-conflict>' + esc([item.head, item.relation, item.tails, item.qualifier].filter(Boolean).join(' · ')) + evidenceHTML(item.evidences) + compositionHTML(item.rows) + conflictControls(item) + '</div>').join('') +
+    '<h3>疑似续方</h3>' + ((data.cross_page_hints || []).map(hint => {
+      const targets = (hint.target_entries || []).filter(e => e.entry_id), sources = (hint.source_candidates || []).filter(e => e.entry_id);
+      const action = knowledgeAction({type: 'continuation', hint});
+      const options = entries => entries.map(e => '<option value="' + esc(e.entry_id) + '">' + esc((e.name?.value || '无名方') + ' · ' + (e.composition || []).map(r => r.herb?.value).filter(Boolean).join('、') + ' · ' + e.entry_id) + '</option>').join('');
+      return '<div class="audit-card" data-cross-page-hint><b>疑似续方</b> ' + esc((hint.reasons || []).join('；')) + '<div>前页：' + evidenceHTML(hint.previous_evidences) + '</div><div>后页：' + evidenceHTML(hint.next_evidences) + '</div>' +
+        (hint.curation_id ? '<div><span class="knowledge-badge">' + esc(hint.status || '已处理') + '</span> ' + revokeHTML(hint.curation_id) + '</div>' : '<div class="knowledge-controls">' +
+          (targets.length && sources.length ? '<label>上页方剂 <select data-target-entry>' + options(targets) + '</select></label><label>下页来源项 <select data-source-entry>' + options(sources) + '</select></label><button type="button" class="btn xs" data-knowledge-action="' + action + '" data-choice="confirm">确认续接至上页方剂</button>' : '<span class="local-note">' + (!targets.length ? '上页没有可核准的方剂目标' : '下页没有可核准的来源项') + '</span>') +
+          '<button type="button" class="btn xs" data-knowledge-action="' + action + '" data-choice="dismiss">非续方（忽略）</button></div>') + '</div>';
+    }).join('') || '<p>暂无疑似续方。</p>');
+  container.querySelectorAll('[data-open-key]').forEach(el => { el.open = !!knowledgeOpen.get(S.bookId + ':' + el.dataset.openKey); });
+}
+$('knowledgeContent').addEventListener('click', async e => {
+  const button = e.target.closest('[data-knowledge-action]');
+  if (!button) return;
+  const action = knowledgeActions[Number(button.dataset.knowledgeAction)], bookId = S.bookId;
+  if (!action) return;
+  if (action.type === 'field' || action.type === 'conflict') {
+    knowledgeEditAction = {...action, bookId};
+    $('knowledgeEditTitle').textContent = action.type === 'field' ? '校对字段' : '添加考据批注';
+    if (action.type === 'field') {
+      const ev = action.evidence;
+      $('knowledgeEditFields').innerHTML = '<p>原页：' + esc(ev.page_no != null ? '第 ' + ev.page_no + ' 页' : ev.page_id) + '</p><p>原 OCR 引文：' + esc(ev.quote || action.field.raw_ocr_value || action.field.value || '—') + '</p><label>修订输入<input name="value" required value="' + esc(action.field.value || '') + '"></label><label>备注（可选）<textarea name="note"></textarea></label>';
+    } else {
+      const item = action.item, ids = item.entry_ids || (item.entry_id ? [item.entry_id] : []);
+      $('knowledgeEditFields').innerHTML = '<label>结论<select name="verdict"><option value="coexist">并存</option>' + (ids.length ? '<option value="prefer_entry">优先条目</option>' : '') + '</select></label>' + (ids.length ? '<label>条目<select name="entry">' + ids.map(id => '<option value="' + esc(id) + '">' + esc(id) + '</option>').join('') + '</select></label>' : '') + '<label>备注<textarea name="note">' + esc(item.curation_note || '') + '</textarea></label>';
+    }
+    $('knowledgeEditDialog').showModal();
+    return;
+  }
+  let body;
+  if (action.type === 'continuation') {
+    const h = action.hint, card = button.closest('[data-cross-page-hint]');
+    const payload = {action: button.dataset.choice, previous_page_id: h.previous_page_id, next_page_id: h.next_page_id};
+    if (payload.action === 'confirm') { payload.target_entry_id = card.querySelector('[data-target-entry]').value; payload.source_entry_id = card.querySelector('[data-source-entry]').value; }
+    body = {kind: 'continuation_link', target_key: h.target_key, page_ids: [h.previous_page_id, h.next_page_id], payload};
+  } else if (action.type === 'audit') {
+    const item = action.item, payload = {action: button.dataset.choice};
+    if (item.fingerprint) payload.audit_fingerprint = item.fingerprint;
+    if (item.line_id) payload.line_id = item.line_id;
+    if (item.relation) payload.relation = item.relation;
+    if (item.tail) payload.tail = item.tail;
+    if (payload.action === 'assign') {
+      const input = button.closest('[data-knowledge-audit]').querySelector('[data-audit-subject]');
+      const subject = action.subjects.find(s => s.type + '：' + s.name === input.value.trim());
+      if (!subject) { input.setCustomValidity('请选择本书中的方剂或药材'); input.reportValidity(); input.setCustomValidity(''); return; }
+      payload.subject_name = subject.name; payload.subject_type = subject.type;
+    }
+    body = {kind: 'unresolved_resolve', target_key: item.target_key, page_ids: [item.page_id], payload};
+  }
+  button.disabled = true;
+  try { if (action.type === 'revoke') await window.workbenchCurations.revokeBookCuration(bookId, action.id); else await window.workbenchCurations.submitBookCuration(bookId, body); }
+  catch (_) { if (button.isConnected) button.disabled = false; }
+});
+$('knowledgeEditClose').onclick = () => $('knowledgeEditDialog').close();
+$('knowledgeEditForm').onsubmit = async e => {
+  e.preventDefault();
+  const action = knowledgeEditAction;
+  if (!action || action.bookId !== S.bookId) return;
+  const form = e.currentTarget, values = new FormData(form), note = String(values.get('note') || '');
+  let body;
+  if (action.type === 'field') {
+    const value = String(values.get('value') || '').trim();
+    if (!value) { form.elements.value.setCustomValidity('请输入修订值'); form.elements.value.reportValidity(); form.elements.value.setCustomValidity(''); return; }
+    const curations = knowledgeCache.get(action.bookId)?.curations;
+    const existing = action.field.curation_id && Array.isArray(curations) ? curations.find(record => record.curation_id === action.field.curation_id && record.status === 'active') : null;
+    body = {kind: 'formula_field_edit', target_key: existing ? existing.target_key : 'field:' + JSON.stringify([action.pageId, action.entry.entry_id, action.path]), page_ids: [action.pageId], payload: {entry_id: action.entry.entry_id, field: action.path, original_value: action.field.raw_ocr_value ?? action.field.value ?? '', curated_value: value}, note};
+  } else {
+    const item = action.item, verdict = values.get('verdict');
+    const payload = {verdict};
+    if (verdict === 'prefer_entry') payload.preferred_entry_id = values.get('entry');
+    body = {kind: 'conflict_note', target_key: item.conflict_key, page_ids: item.page_ids, payload, note};
+  }
+  const submit = form.querySelector('[type="submit"]'); submit.disabled = true;
+  try { await window.workbenchCurations.submitBookCuration(action.bookId, body); $('knowledgeEditDialog').close(); }
+  catch (_) {} finally { submit.disabled = false; }
+};
+async function loadKnowledge(id = S.bookId) {
+  if (!id) { updateCurationHeader(null); $('knowledgeStatus').textContent = '请选择书籍以查看全书知识。'; $('knowledgeContent').replaceChildren(); return; }
+  const container = $('knowledgeContent');
+  if (container.dataset.bookId && container.dataset.bookId !== id) {
+    container.querySelectorAll('[data-open-key]').forEach(el => knowledgeOpen.set(container.dataset.bookId + ':' + el.dataset.openKey, el.open));
+    container.replaceChildren();
+    container.dataset.bookId = '';
+  }
+  requestSearchMapping().then(mapping => {
+    if (mapping && S.bookId === id && !$('bookKnowledge').hidden) {
+      const data = knowledgeCache.get(id);
+      if (data) renderKnowledge(data);
+    }
+  });
+  const generation = knowledgeGeneration.get(id) || 0;
+  if (knowledgeCache.has(id)) { if (S.bookId === id && !$("bookKnowledge").hidden) renderKnowledge(knowledgeCache.get(id)); return; }
+  if (S.bookId === id && !$('bookKnowledge').hidden) { updateCurationHeader(null); $('knowledgeStatus').textContent = '正在读取全书知识…'; }
+  try {
+    const data = await requestKnowledge(id, generation);
+    if (data && S.bookId === id && !$('bookKnowledge').hidden) renderKnowledge(data);
+  } catch (error) {
+    if ((knowledgeGeneration.get(id) || 0) === generation && S.bookId === id && !$('bookKnowledge').hidden) $('knowledgeStatus').textContent = '全书知识读取失败：' + error.message;
+  }
+}
+function setKnowledgeMode(book) {
+  $('currentPageResults').style.display = book ? 'none' : 'contents';
+  $('bookKnowledge').hidden = !book;
+  $('modePage').classList.toggle('active', !book); $('modeBook').classList.toggle('active', book);
+  if (book) loadKnowledge();
+}
+$('modePage').onclick = () => setKnowledgeMode(false);
+$('modeBook').onclick = () => setKnowledgeMode(true);
+$('knowledgeFilter').oninput = () => { usageSelection = null; const data = knowledgeCache.get(S.bookId); if (data) renderKnowledge(data); };
+async function exportKnowledge(format) {
+  const id = S.bookId;
+  if (!id) { $('knowledgeStatus').textContent = '请先选择书籍再导出。'; return; }
+  try {
+    const response = await fetch('/api/books/' + encodeURIComponent(id) + '/export?format=' + format, { cache: 'no-store' });
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new Error(typeof data?.detail === 'string' ? data.detail : 'HTTP ' + response.status);
+    }
+    const blob = await response.blob();
+    const match = (response.headers.get('Content-Disposition') || '').match(/filename\*=UTF-8''([^;]+)/i);
+    let filename = '全书知识库.' + format;
+    if (match) { try { filename = decodeURIComponent(match[1]); } catch (_) {} }
+    const url = URL.createObjectURL(blob), link = document.createElement('a');
+    link.href = url; link.download = filename; document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    if (S.bookId === id) $('knowledgeStatus').textContent = '导出失败：' + error.message;
+  }
+}
+$('knowledgeExportJson').onclick = () => exportKnowledge('json');
+$('knowledgeExportCsv').onclick = () => exportKnowledge('csv');
+$('knowledgeGraph').onclick = () => {
+  $('btnGraphReturnKnowledge').hidden = false;
+  showGraphScope('book', S.bookId);
+};
+$('btnGraphReturnKnowledge').onclick = () => { switchView('recognize'); setKnowledgeMode(true); };
+window.addEventListener('workbench:book-selected', () => { usageSelection = null; $('knowledgeFilter').value = ''; $('knowledgeRankingFilter').hidden = true; $('knowledgeHerbRanking').innerHTML = '<span class="usage-empty">暂无统计</span>'; $('knowledgePairRanking').innerHTML = '<span class="usage-empty">暂无统计</span>'; if ($('knowledgeEditDialog').open) $('knowledgeEditDialog').close(); if ($('curationDialog').open) $('curationDialog').close(); updateCurationHeader(null); if (!$('bookKnowledge').hidden) loadKnowledge(); });
+window.addEventListener('workbench:book-changed', e => {
+  const id = e.detail?.bookId || '';
+  knowledgeGeneration.set(id, (knowledgeGeneration.get(id) || 0) + 1); knowledgeCache.delete(id);
+  if (id && !e.detail?.deleted) loadKnowledge(id);
+  else if (S.bookId === id && !$('bookKnowledge').hidden) { updateCurationHeader(null); $('knowledgeStatus').textContent = '该书籍已删除。'; $('knowledgeContent').replaceChildren(); }
+  invalidateGraph(id, e.detail?.pageId);
+});
+
+// 整书导入控制器：租约只协调浏览器标签页，页面处理仍由服务端认领。
+const IMPORT_TAB_ID = "tab-" + Math.random().toString(36).slice(2, 10) + "-" + Date.now();
+const importLeasePrefix = "tcm.import.lease.";
+let importStageData = null, importUpload = null, importJob = null, importItems = [];
+let importRunning = false, pauseRequested = false, knowledgeDirty = false;
+let importHeartbeat = null, importPoll = null, importBusy = false, importSelectionTicket = 0;
+
+function readLease(jobId) {
+  try {
+    const lease = JSON.parse(localStorage.getItem(importLeasePrefix + jobId));
+    return lease && lease.expiresAt > Date.now() ? lease : null;
+  } catch (_) { return null; }
+}
+function isHeldByOtherTab(jobId) {
+  const lease = readLease(jobId);
+  return !!lease && lease.tabId !== IMPORT_TAB_ID;
+}
+function acquireLease(jobId) {
+  try {
+    if (isHeldByOtherTab(jobId)) return false;
+    localStorage.setItem(importLeasePrefix + jobId, JSON.stringify({ tabId: IMPORT_TAB_ID, expiresAt: Date.now() + 15000 }));
+    return readLease(jobId)?.tabId === IMPORT_TAB_ID;
+  } catch (_) { toast("无法使用本地存储，不能安全启动整书导入"); return false; }
+}
+function startLeaseHeartbeat(jobId) {
+  clearInterval(importHeartbeat);
+  importHeartbeat = setInterval(() => {
+    if (!acquireLease(jobId)) { pauseRequested = true; clearInterval(importHeartbeat); importHeartbeat = null; renderImportPanel(); scheduleImportPoll(); }
+  }, 5000);
+}
+function releaseLease(jobId) {
+  try {
+    if (readLease(jobId)?.tabId === IMPORT_TAB_ID) localStorage.removeItem(importLeasePrefix + jobId);
+  } catch (_) { /* 本地存储不可用时租约会自行过期。 */ }
+  clearInterval(importHeartbeat); importHeartbeat = null;
+}
+function releaseAllImportLeases() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(importLeasePrefix)) {
+        const lease = JSON.parse(localStorage.getItem(key));
+        if (lease?.tabId === IMPORT_TAB_ID) localStorage.removeItem(key);
+      }
+    }
+  } catch (_) { /* 本地存储不可用时租约会自行过期。 */ }
+  clearInterval(importHeartbeat); importHeartbeat = null;
+}
+window.addEventListener("beforeunload", releaseAllImportLeases);
+
+function importPath(job = importJob) {
+  return "/api/books/" + encodeURIComponent(job.book_id) + "/imports/" + encodeURIComponent(job.job_id);
+}
+function flushBookKnowledge(bookId, pageId) {
+  window.dispatchEvent(new CustomEvent("workbench:book-changed", { detail: { bookId, pageId } }));
+  knowledgeDirty = false;
+}
+async function flushPendingImportKnowledge(bookId) {
+  if (knowledgeDirty) { flushBookKnowledge(bookId); await refreshBooks(); }
+}
+function setImportStep(step) {
+  $("importStep1").hidden = step !== 1; $("importStep2").hidden = step !== 2;
+  $("importStepBadge1").classList.toggle("active", step === 1);
+  $("importStepBadge2").classList.toggle("active", step === 2);
+}
+async function updateImportHealth() {
+  $("importHealthNote").textContent = "正在读取导入能力配置…";
+  try {
+    if (!S.healthData?.modules?.book_import) S.healthData = await api("/api/health");
+    const info = S.healthData.modules?.book_import;
+    if (!info) throw new Error("未返回导入能力配置");
+    $("importHealthNote").textContent = (info.ready ? "PDF 已就绪（" + info.backend + "）" : "PDF 渲染库未安装（仅支持 ZIP）") +
+      "；" + (info.zip_ready ? "支持 ZIP" : "ZIP 暂不可用") + "；单归档上限 " + info.max_archive_upload_mb + " MB；单次最多导入 " + info.max_import_pages + " 页";
+  } catch (error) { $("importHealthNote").textContent = "导入能力读取失败：" + error.message; }
+}
+function openImportWizard() {
+  if (importUpload) { importUpload.abort(); importUpload = null; }
+  importStageData = null; setImportStep(1);
+  $("importStep1Error").textContent = ""; $("importStep2Error").textContent = "";
+  $("importFileInput").value = ""; $("importUploadProg").hidden = true;
+  if (!$("importBookDialog").open) $("importBookDialog").showModal();
+  updateImportHealth();
+}
+function closeImportWizard() {
+  if (importUpload) { importUpload.abort(); importUpload = null; }
+  if ($("importBookDialog").open) $("importBookDialog").close();
+}
+function updateImportMode() {
+  const existing = $("importModeExisting").checked;
+  $("importNewBookFields").hidden = existing; $("importExistingBookFields").hidden = !existing;
+}
+function showImportStage(data) {
+  importStageData = data;
+  const skipped = data.skipped_count > 0 ? "；跳过非图片 " + data.skipped_count + " 项" + ((data.skipped_samples || []).length ? "（例如：" + data.skipped_samples.join("、") + "）" : "") : "；跳过非图片 0 项";
+  $("importStageSummary").textContent = data.filename + " · " + data.source_kind.toUpperCase() + " · 共检测有效页数 " + data.total_source_pages + skipped;
+  $("importPreviewList").replaceChildren(...(data.preview_items || []).slice(0, 60).map(item => {
+    const li = document.createElement("li"); li.textContent = "#" + item.source_page_no + " · " + item.source_label; return li;
+  }));
+  $("importPreviewSummary").textContent = data.total_source_pages > 60 ? "展示前 60 页 / 共 " + data.total_source_pages + " 页" : "页序预览（自然排序）";
+  $("importTitle").value = data.suggested_title || "";
+  for (const id of ["importAuthor", "importDynasty", "importDescription"]) $(id).value = "";
+  $("importModeNew").checked = true; $("importModeExisting").disabled = !S.books.length;
+  $("importTargetBookSelect").replaceChildren(...S.books.map(book => {
+    const option = document.createElement("option"); option.value = book.book_id; option.textContent = book.title; return option;
+  }));
+  if (S.books.some(book => book.book_id === S.bookId)) $("importTargetBookSelect").value = S.bookId;
+  updateImportMode();
+  const max = data.max_import_pages || S.healthData?.modules?.book_import?.max_import_pages;
+  $("importPageRange").value = max && data.total_source_pages > max ? "1-" + max : "";
+  $("importPageRangeHint").textContent = max && data.total_source_pages > max ? "总页数超过单次上限 " + max + " 页，请填写范围分段导入，例如 1-" + max : "";
+  $("importDpiWrap").hidden = data.source_kind !== "pdf";
+  $("importStep2Error").textContent = ""; setImportStep(2);
+}
+function stageArchiveFile(file) {
+  if (importUpload) { importUpload.abort(); importUpload = null; }
+  $("importStep1Error").textContent = "";
+  if (!file || !/\.(pdf|zip)$/i.test(file.name)) { $("importStep1Error").textContent = "请选择 PDF 或 ZIP 文件"; return; }
+  const xhr = new XMLHttpRequest(); importUpload = xhr;
+  $("importUploadProg").hidden = false; $("importUploadBarFill").style.width = "0%";
+  $("importUploadPct").textContent = "0%"; $("importUploadStatus").textContent = "正在上传…";
+  xhr.open("POST", "/api/books/import/stage");
+  xhr.upload.onprogress = e => {
+    if (!e.lengthComputable) return;
+    const pct = Math.round(e.loaded / e.total * 100);
+    $("importUploadBarFill").style.width = pct + "%"; $("importUploadPct").textContent = pct + "%";
+    if (pct === 100) $("importUploadStatus").textContent = "上传完成 100%，正在服务端安全预检与统计页数…";
+  };
+  xhr.onload = () => {
+    if (importUpload !== xhr) return;
+    importUpload = null;
+    let data = null; try { data = JSON.parse(xhr.responseText); } catch (_) { /* 统一显示服务端错误。 */ }
+    if (xhr.status < 200 || xhr.status >= 300 || !data) {
+      $("importStep1Error").textContent = typeof data?.detail === "string" ? data.detail : "上传或预检失败（HTTP " + xhr.status + "）"; return;
+    }
+    showImportStage(data);
+  };
+  xhr.onerror = () => { if (importUpload === xhr) { importUpload = null; $("importStep1Error").textContent = "上传失败，请检查网络后重试"; } };
+  xhr.onabort = () => { if (importUpload === xhr) importUpload = null; };
+  const form = new FormData(); form.append("file", file); xhr.send(form);
+}
+window.openBookImportWithFile = file => { openImportWizard(); stageArchiveFile(file); };
+$("topImportBook").onclick = () => { closeLibrary(); openImportWizard(); };
+$("scanImportBook").onclick = openImportWizard;
+$("dropzoneImportBook").onclick = e => { e.stopPropagation(); openImportWizard(); };
+$("importDropzone").onclick = e => { if (e.target !== $("importFileInput")) $("importFileInput").click(); };
+$("importDropzone").onkeydown = e => { if (e.target === $("importDropzone") && ["Enter", " "].includes(e.key)) { e.preventDefault(); $("importFileInput").click(); } };
+$("importDropzone").ondragover = e => { e.preventDefault(); $("importDropzone").classList.add("drag"); };
+$("importDropzone").ondragleave = () => $("importDropzone").classList.remove("drag");
+$("importDropzone").ondrop = e => { e.preventDefault(); $("importDropzone").classList.remove("drag"); stageArchiveFile(e.dataTransfer.files[0]); };
+$("importFileInput").onchange = e => { const file = e.target.files[0]; e.target.value = ""; if (file) stageArchiveFile(file); };
+$("importModeNew").onchange = updateImportMode; $("importModeExisting").onchange = updateImportMode;
+$("importBackStep1").onclick = () => setImportStep(1);
+$("importDialogClose").onclick = closeImportWizard; $("importDialogCancel").onclick = closeImportWizard;
+$("importBookDialog").addEventListener("close", () => { if (importUpload) { importUpload.abort(); importUpload = null; } });
+
+function importHasProcessing() { return importItems.some(item => item.status === "processing"); }
+function renderImportPanel() {
+  if (!importJob) return;
+  const job = importJob, total = job.selected_count || 0, done = (job.succeeded_count || 0) + (job.failed_count || 0);
+  const other = isHeldByOtherTab(job.job_id), processing = importHasProcessing();
+  const title = S.books.find(book => book.book_id === job.book_id)?.title || (S.bookId === job.book_id ? S.bookDetail?.book?.title : "") || "书籍";
+  let text;
+  if (job.status === "cancelled") text = "导入已取消：已入库 " + (job.succeeded_count || 0) + " 页";
+  else if (job.status === "completed_with_errors") text = "导入结束（含失败页）：成功 " + (job.succeeded_count || 0) + " / " + total + " · 失败 " + (job.failed_count || 0);
+  else if (job.status === "completed") text = "整书导入完成：共 " + total + " 页 · 成功 " + (job.succeeded_count || 0) + " · 失败 " + (job.failed_count || 0);
+  else if (job.status === "paused") text = "导入已暂停：已完成 " + done + " / " + total + " 页 · 成功 " + (job.succeeded_count || 0) + " · 失败 " + (job.failed_count || 0);
+  else text = "导入中：第 " + Math.min(total, done + (processing ? 1 : 0)) + " / " + total + " 页 · 成功 " + (job.succeeded_count || 0) + " · 失败 " + (job.failed_count || 0);
+  $("bookImportPanel").hidden = false; $("importBarTitle").textContent = "《" + title + "》" + text;
+  $("importProgressFill").style.width = Math.min(100, done / Math.max(1, total) * 100) + "%";
+  $("importLeaseNote").hidden = !other && !(processing && !importRunning);
+  $("importLeaseNote").textContent = other ? "另一标签页正在导入此批次（只读同步中）" : "上一页正在后台处理收尾，自动同步中…";
+  const terminal = ["completed", "completed_with_errors", "cancelled"].includes(job.status);
+  $("btnImportPause").hidden = !(["ready", "running"].includes(job.status) && (importRunning || other));
+  $("btnImportResume").hidden = !(["ready", "running", "paused"].includes(job.status) && (!importRunning || other));
+  $("btnImportRetryFailed").hidden = !(job.failed_count > 0 && !importRunning && job.status !== "cancelled");
+  $("btnImportCancel").hidden = job.status === "completed" || job.status === "cancelled";
+  $("btnImportDismiss").hidden = !terminal;
+  for (const id of ["btnImportPause", "btnImportResume", "btnImportRetryFailed", "btnImportCancel"]) $(id).disabled = other || importBusy || (id === "btnImportResume" && processing) || (id === "btnImportRetryFailed" && processing);
+  $("importItemList").replaceChildren(...importItems.map(item => {
+    const li = document.createElement("li"), label = document.createElement("span"), badge = document.createElement("span");
+    label.textContent = "#" + item.item_index + " · " + item.source_label + " ";
+    const statuses = { pending: "待处理", processing: "识别中", succeeded: "已入库 第 " + item.target_page_no + " 页", failed: "失败", skipped: "已跳过" };
+    badge.textContent = statuses[item.status] || item.status; badge.className = "import-item-status";
+    li.append(label, badge);
+    if (item.status === "succeeded" && item.page_id) {
+      const button = document.createElement("button"); button.type = "button"; button.className = "btn xs"; button.textContent = "查看原图";
+      button.onclick = () => jumpToCitation({ page_id: item.page_id, book_id: job.book_id }); li.append(" ", button);
+    }
+    if (item.status === "failed") {
+      const error = document.createElement("span"); error.className = "import-error"; error.textContent = " " + (item.error || "识别失败"); li.append(error);
+      const button = document.createElement("button"); button.type = "button"; button.className = "btn xs"; button.textContent = "重试";
+      button.disabled = other || importRunning || importBusy || processing || job.status === "cancelled";
+      button.onclick = () => retryImportItem(item); li.append(" ", button);
+    }
+    return li;
+  }));
+}
+function setImportDetail(data) { importJob = data.job; importItems = data.items || []; renderImportPanel(); }
+async function fetchImportDetail(job = importJob) {
+  const data = await api(importPath(job));
+  if (importJob?.job_id === job.job_id) setImportDetail(data);
+  return data;
+}
+function scheduleImportPoll() {
+  clearTimeout(importPoll); importPoll = null;
+  if (!importJob || importRunning) return;
+  const job = importJob, other = isHeldByOtherTab(job.job_id), processing = importHasProcessing();
+  if (!other && !processing) { renderImportPanel(); return; }
+  importPoll = setTimeout(async () => {
+    try { await fetchImportDetail(job); } catch (error) { toast("同步导入进度失败：" + error.message); }
+    if (importJob?.job_id === job.job_id) scheduleImportPoll();
+  }, other ? 3000 : 2000);
+}
+window.addEventListener("storage", e => {
+  if (!importJob || e.key !== importLeasePrefix + importJob.job_id) return;
+  if (isHeldByOtherTab(importJob.job_id) && importRunning) pauseRequested = true;
+  renderImportPanel();
+  if (!importRunning) { fetchImportDetail().catch(() => {}).finally(scheduleImportPoll); }
+});
+
+async function handleImportPage(res, job) {
+  if (res.job) importJob = res.job;
+  if (res.item) {
+    const index = importItems.findIndex(item => item.item_id === res.item.item_id);
+    if (index >= 0) importItems[index] = res.item; else importItems.push(res.item);
+  }
+  renderImportPanel();
+  if (res.ok && res.page_result) {
+    toast("已导入：" + (res.item?.source_label || "扫描页"));
+    const okCount = res.job.succeeded_count || 0, pageId = res.page_result.page_id;
+    if (okCount <= 5 || S.view === "graph" || okCount % 3 === 0 || res.done) flushBookKnowledge(job.book_id, pageId);
+    else knowledgeDirty = true;
+    if (S.bookId === job.book_id) {
+      await refreshCurrentBook();
+      if (S.bookId === job.book_id && !S.pageId && pageId) await selectPage(pageId);
+    }
+  } else if (!res.ok) toast("导入页失败：" + (res.error || "请查看明细"));
+}
+async function runImportLoop() {
+  if (!importJob || importRunning) return;
+  const job = importJob;
+  if (isHeldByOtherTab(job.job_id) || readLease(job.job_id)?.tabId !== IMPORT_TAB_ID) { scheduleImportPoll(); return; }
+  pauseRequested = false; importRunning = true; startLeaseHeartbeat(job.job_id); renderImportPanel();
+  try {
+    while (!pauseRequested && !isHeldByOtherTab(job.job_id) && readLease(job.job_id)?.tabId === IMPORT_TAB_ID) {
+      const res = await post(importPath(job) + "/next", {});
+      await handleImportPage(res, job);
+      if (res.done || !["ready", "running"].includes(res.job.status)) break;
+    }
+  } catch (error) {
+    toast("整书导入已停止：" + error.message);
+    try { await fetchImportDetail(job); } catch (_) { /* 保留当前显示，稍后可继续。 */ }
+  } finally {
+    importRunning = false; releaseLease(job.job_id);
+    if (pauseRequested) { try { await fetchImportDetail(job); } catch (_) { /* 稍后可通过同步恢复状态。 */ } }
+    try {
+      if (knowledgeDirty) await flushPendingImportKnowledge(job.book_id);
+      else if (importJob?.job_id === job.job_id && ["completed", "completed_with_errors", "cancelled"].includes(importJob.status)) await refreshBooks();
+    } catch (error) { toast("刷新书目失败：" + error.message); }
+    renderImportPanel(); scheduleImportPoll();
+  }
+}
+async function importAction(action) {
+  if (!importJob || importBusy || isHeldByOtherTab(importJob.job_id)) return;
+  const job = importJob, starting = action === "resume" || action === "retry_failed";
+  if (starting && !acquireLease(job.job_id)) { renderImportPanel(); scheduleImportPoll(); return; }
+  if (!starting) pauseRequested = true;
+  importBusy = true; renderImportPanel();
+  try {
+    const data = await api(importPath(job), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }) });
+    setImportDetail(data);
+    if (!starting) {
+      releaseLease(job.job_id); await flushPendingImportKnowledge(job.book_id);
+      if (action === "cancel") toast("已取消整书导入并清理临时文件");
+    }
+  } catch (error) {
+    if (starting) releaseLease(job.job_id);
+    else { releaseLease(job.job_id); try { await flushPendingImportKnowledge(job.book_id); } catch (_) {} }
+    toast("导入操作失败：" + error.message);
+  } finally { importBusy = false; renderImportPanel(); }
+  if (starting && readLease(job.job_id)?.tabId === IMPORT_TAB_ID) await runImportLoop();
+  else scheduleImportPoll();
+}
+async function retryImportItem(item) {
+  if (!importJob || importBusy || importRunning || importHasProcessing()) return;
+  const job = importJob;
+  if (!acquireLease(job.job_id)) { renderImportPanel(); scheduleImportPoll(); return; }
+  importBusy = true; startLeaseHeartbeat(job.job_id); renderImportPanel();
+  try {
+    if (isHeldByOtherTab(job.job_id)) return;
+    const res = await post(importPath(job) + "/items/" + encodeURIComponent(item.item_id) + "/process", {});
+    await handleImportPage(res, job);
+    await fetchImportDetail(job);
+    if (knowledgeDirty) await flushPendingImportKnowledge(job.book_id);
+    else await refreshBooks();
+  } catch (error) { toast("重试失败：" + error.message); try { await fetchImportDetail(job); } catch (_) {} }
+  finally { importBusy = false; releaseLease(job.job_id); renderImportPanel(); scheduleImportPoll(); }
+}
+$("btnImportPause").onclick = () => importAction("pause");
+$("btnImportResume").onclick = () => importAction("resume");
+$("btnImportRetryFailed").onclick = () => importAction("retry_failed");
+$("btnImportCancel").onclick = () => importAction("cancel");
+$("btnImportDismiss").onclick = () => { $("bookImportPanel").hidden = true; };
+$("btnImportToggleDetails").onclick = () => {
+  const expanded = $("importDetailsBody").hidden; $("importDetailsBody").hidden = !expanded;
+  $("btnImportToggleDetails").setAttribute("aria-expanded", String(expanded));
+  $("btnImportToggleDetails").textContent = expanded ? "收起明细 ▴" : "展开明细 ▾";
+};
+$("importStartSubmit").onclick = async () => {
+  if (!importStageData || $("importStartSubmit").disabled) return;
+  if (importRunning || importBusy) { $("importStep2Error").textContent = "当前已有导入任务，请先暂停或等待完成"; return; }
+  $("importStartSubmit").disabled = true; $("importStep2Error").textContent = "";
+  try {
+    const existing = $("importModeExisting").checked;
+    const res = await post("/api/books/import/start", {
+      stage_id: importStageData.stage_id, book_id: existing ? $("importTargetBookSelect").value : "",
+      title: existing ? "" : $("importTitle").value.trim(), author: $("importAuthor").value.trim(),
+      dynasty: $("importDynasty").value.trim(), description: $("importDescription").value.trim(),
+      page_range: $("importPageRange").value.trim(), dpi: Number($("importDpi").value)
+    });
+    closeImportWizard();
+    try { await refreshBooks(); } catch (error) { toast("刷新书目失败：" + error.message); }
+    if (S.bookId !== res.book.book_id) {
+      try { await switchBook(res.book.book_id, { selectFirst: true }); } catch (error) { toast("切换书籍失败：" + error.message); }
+    }
+    ++importSelectionTicket; setImportDetail(res);
+    if (acquireLease(res.job.job_id)) runImportLoop(); else { renderImportPanel(); scheduleImportPoll(); }
+  } catch (error) { $("importStep2Error").textContent = "启动导入失败：" + error.message; }
+  finally { $("importStartSubmit").disabled = false; }
+};
+window.addEventListener("workbench:book-selected", async e => {
+  const bookId = e.detail?.bookId, ticket = ++importSelectionTicket;
+  if (importRunning || importBusy) return;
+  if (!bookId) { $("bookImportPanel").hidden = true; return; }
+  try {
+    const list = await api("/api/books/" + encodeURIComponent(bookId) + "/imports");
+    if (ticket !== importSelectionTicket || importRunning || importBusy || S.bookId !== bookId) return;
+    const job = (list.jobs || []).find(item => ["ready", "running", "paused", "completed_with_errors"].includes(item.status));
+    if (!job) { clearTimeout(importPoll); importJob = null; importItems = []; $("bookImportPanel").hidden = true; return; }
+    const detail = await api(importPath(job));
+    if (ticket !== importSelectionTicket || importRunning || importBusy || S.bookId !== bookId) return;
+    setImportDetail(detail); scheduleImportPoll();
+  } catch (error) { if (ticket === importSelectionTicket) toast("恢复导入进度失败：" + error.message); }
+});
 
 boot();

@@ -24,6 +24,7 @@ qa/rag.py —— 检索增强生成（RAG）主流程
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 import re
 from typing import Dict, List, Optional, Tuple
 
@@ -31,7 +32,7 @@ from app.config import CONFIG
 from app.schemas import Answer, Block, Evidence, norm_for_match
 
 from . import kb
-from . import llm_client
+from . import llm_client, translation
 from . import prompt as prompt_mod
 from .disclaimer import DISCLAIMER, out_of_scope_note, wrap
 from .index import get_index
@@ -142,7 +143,8 @@ def _search_question(query: str, history: Optional[List[dict]]) -> str:
 def retrieve(query: str, top_k: Optional[int] = None,
              page_id: Optional[str] = None,
              scope: str = "library",
-             relative_keep: Optional[float] = None) -> Tuple[List[Tuple[object, float]], Dict[str, object]]:
+             relative_keep: Optional[float] = None, allowed_page_ids=None,
+             snapshot_blocks=None) -> Tuple[List[Tuple[object, float]], Dict[str, object]]:
     """语义检索 + 阈值过滤。返回（命中段落+分数, 检索元信息）。"""
     k = int(top_k or CONFIG.rag.top_k)
     meta: Dict[str, object] = {
@@ -168,11 +170,27 @@ def retrieve(query: str, top_k: Optional[int] = None,
         search_q, extras = _expand_query(query)
         if extras:
             meta["expanded_terms"] = extras
-        raw = idx.search(search_q, top_k=max(k * 3, 12),
-                         page_id=page_id if scope == "page" else None)
+        allowed = None if allowed_page_ids is None else set(allowed_page_ids)
+        if scope == "page" and page_id:
+            allowed = {page_id} if allowed is None else allowed & {page_id}
+        kwargs = {} if allowed is None else {"allowed_page_ids": allowed}
+        raw = idx.search(search_q, top_k=max(k * 3, 12), **kwargs)
     except Exception as exc:
         meta["note"] = f"检索异常：{type(exc).__name__}"
         return [], meta
+
+    if snapshot_blocks is not None:
+        def in_snapshot(ps):
+            blocks = snapshot_blocks.get(getattr(ps, "page_id", ""), [])
+            return bool(ps.blocks) and all(
+                b.page_id == ps.page_id and any(
+                    current.page_id == ps.page_id and current.block_ref == b.block_ref
+                    and current.to_dict() == b.to_dict() for current in blocks)
+                for b in ps.blocks)
+        raw = [(ps, score) for ps, score in raw if in_snapshot(ps)]
+
+    if scope == "page" and page_id:
+        raw = [(ps, s) for ps, s in raw if getattr(ps, "page_id", "") == page_id]
 
     if not raw:
         meta["note"] = "知识库中未检索到任何段落"
@@ -500,11 +518,12 @@ def _extractive_fallback(hits: List[Tuple[object, float]]) -> str:
     return "\n".join(lines)
 
 
-def _norm_refusal(query: str, is_demo: bool, reason: str, trace: List[str]) -> Answer:
+def _norm_refusal(query: str, is_demo: bool, reason: str, trace: List[str], *, search_query: str = "") -> Answer:
     return Answer(
         text=wrap(reason, "refusal"), evidences=[], refused=True, refuse_reason=reason,
         disclaimer=DISCLAIMER, trace=trace, backend="rag", is_demo=is_demo,
-        sources=[], retrieval={"mode": "semantic-rag", "refused": True, "reason": reason},
+        sources=[], retrieval={"mode": "semantic-rag", "refused": True, "reason": reason,
+                               **({"grounding_status": "none", "search_query": search_query} if search_query else {})},
     )
 
 
@@ -515,8 +534,10 @@ def _norm_refusal(query: str, is_demo: bool, reason: str, trace: List[str]) -> A
 def rag_answer(query: str, *, history: Optional[List[dict]] = None,
                page_id: Optional[str] = None, scope: str = "library",
                is_demo: Optional[bool] = None, mode: str = "standard",
+               allowed_page_ids=None, snapshot_blocks=None, page_labels=None,
                blocks: Optional[List[Block]] = None,
-               graph_evidences: Optional[List[Evidence]] = None) -> Answer:
+               graph_evidences: Optional[List[Evidence]] = None, original_question: str = "",
+               language: translation.QaLanguage | None = None, exact_search: bool = False) -> Answer:
     """RAG 问答主入口。mode 取 fast / standard / expert，任何异常都返回合规的降级 Answer，不抛。"""
     q = (query or "").strip()
     trace: List[str] = []
@@ -535,9 +556,12 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
 
     try:
         # ② 语义检索
-        search_question = _search_question(q, history)
+        search_question = q if exact_search else _search_question(q, history)
+        kwargs = {}
+        if allowed_page_ids is not None:
+            kwargs.update(allowed_page_ids=allowed_page_ids, snapshot_blocks=snapshot_blocks)
         hits, meta = retrieve(search_question, top_k=cfg["top_k"], relative_keep=cfg.get("relative_keep"),
-                              page_id=page_id, scope=scope)
+                              page_id=page_id, scope=scope, **kwargs)
         trace.append(
             f"语义检索：知识库 {meta.get('index', {}).get('vectors', 0)} 段向量，"
             f"候选 {meta.get('candidates', 0)}，命中 {meta.get('hits', 0)}，"
@@ -553,28 +577,35 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
                                               cfg["top_k"] or CONFIG.rag.top_k, is_demo)
             label = "图谱" if method == "graph" else "关键词"
             trace.append(f"{label}补检：命中 {len(hits)} 条可回到原文的证据")
+        if page_labels is not None:
+            hits = [(replace(ps, book=page_labels[ps.page_id][0],
+                             page_no=page_labels[ps.page_id][1]), score)
+                    for ps, score in hits if ps.page_id in page_labels]
         meta.update({"retrieval_method": method if hits else "none",
-                     "has_evidence": bool(hits), "hits": len(hits)})
+                     "has_evidence": bool(hits), "hits": len(hits), "search_query": search_question})
 
         # ③ 无证据：按配置给「常识作答」或拒答
         if not hits:
+            if allowed_page_ids is not None:
+                return _norm_refusal(q, is_demo, "原文未检索到相关内容", trace +
+                                     ["限定范围内无证据，转同范围兜底"], search_query=search_question)
             if not cfg["llm"]:                    # 快速模式不调模型，也不做常识补充
                 return _norm_refusal(q, is_demo, "快速模式只做原文检索，本次未检索到依据",
-                                     trace + ["未调用模型，因此不作常识补充"])
+                                     trace + ["未调用模型，因此不作常识补充"], search_query=search_question)
             if scope == "page":
-                return _norm_refusal(q, is_demo, "当前页未检索到足够的原文依据。可以换用原文里的关键词，或到智能问答选择全库检索。", trace)
+                return _norm_refusal(q, is_demo, "当前页未检索到足够的原文依据。可以换用原文里的关键词，或到智能问答选择全库检索。", trace, search_query=search_question)
             if not CONFIG.rag.answer_without_evidence:
                 return _norm_refusal(q, is_demo, "原文未检索到依据", trace +
-                                     ["未开启常识作答，按约定拒答"])
+                                     ["未开启常识作答，按约定拒答"], search_query=search_question)
             if re.search(r"《.+?》|原文|哪(?:一)?[页卷]|出处|第\s*\d+\s*[页卷]", q):
-                return _norm_refusal(q, is_demo, "古籍库未检索到能核对这项记载的原文。可以补充书名、方名或一小段原句。", trace)
+                return _norm_refusal(q, is_demo, "古籍库未检索到能核对这项记载的原文。可以补充书名、方名或一小段原句。", trace, search_query=search_question)
             text = llm_client.chat_messages(
                 prompt_mod.build_open_messages(q, history),
                 temperature=0.3, max_tokens=700)
             if not text:
                 return _norm_refusal(q, is_demo,
                                      "本机大模型不可用，且古籍库未检索到依据", trace +
-                                     ["无证据 + 模型不可用 → 拒答"])
+                                     ["无证据 + 模型不可用 → 拒答"], search_query=search_question)
             text = _CITE_RE.sub("", text).strip()
             lead = "本古籍库未检索到直接依据。"
             if not text.startswith(lead):
@@ -584,7 +615,7 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
                 text=wrap(text, "generated_open"), evidences=[], refused=False, refuse_reason="",
                 disclaimer=DISCLAIMER, trace=trace, backend="rag-open", is_demo=is_demo,
                 sources=[],
-                retrieval={**meta, "answered_without_evidence": True},
+                retrieval={**meta, "answered_without_evidence": True, "grounding_status": "none"},
             )
 
         # ④ 有证据：按档位作答（快速只摘录 / 标准综合 / 专家分条对照）
@@ -595,7 +626,8 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
         else:
             text = llm_client.chat_messages(
                 prompt_mod.build_messages(q, hits, history,
-                                          style="expert" if mode == "expert" else "standard"),
+                                          style="expert" if mode == "expert" else "standard",
+                                          original_question=original_question, language=language),
                 temperature=0.1 if mode == "expert" else 0.2,
                 max_tokens=1200 if mode == "expert" else 900)
             if not text:
@@ -606,7 +638,11 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
                 trace.append(f"本机大模型已生成答案（{CONFIG.llm.model}·{cfg['label']}模式）")
                 backend = "rag"
 
-        text = _clean_citations(text, len(hits))
+        insufficient = prompt_mod.INSUFFICIENT_EVIDENCE_MARK in text
+        text = _clean_citations(text.replace(prompt_mod.INSUFFICIENT_EVIDENCE_MARK, "").strip(), len(hits))
+        if not text:
+            text = _clean_citations(_extractive_fallback(hits), len(hits))
+            backend = "rag-extractive"
         cited = _cited_indexes(text, len(hits))
         trace.append(f"答案引用编号：{cited or '未显式标注'}")
 
@@ -633,13 +669,16 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
         trace.append(f"出处回映射：{len(sources)} 条（其中 {len(cited)} 条被答案显式引用）")
         trace.append("输出边界：已附免责声明；不给诊断 / 剂量 / 疗效承诺")
 
+        grounding_status = ("related" if insufficient or (backend == "rag" and not cited) else "cited")
+        localized = language and backend == "rag" and translation.is_localized(text, language)
         return Answer(
-            text=wrap(text, "generated" if backend == "rag" else "extractive"),
+            text=(text + "\n\n" + language.disclaimer if localized
+                  else wrap(text, "generated" if backend == "rag" else "extractive")),
             evidences=evidences, refused=False, refuse_reason="",
             disclaimer=DISCLAIMER, trace=trace, backend=backend, is_demo=is_demo,
             sources=sources,
             retrieval={**meta, "cited": cited, "answered_without_evidence": False,
-                       "qa_mode": mode, "qa_mode_label": cfg["label"],
+                       "qa_mode": mode, "qa_mode_label": cfg["label"], "grounding_status": grounding_status,
                        **({"self_check": check} if check else {})},
         )
     except Exception as exc:

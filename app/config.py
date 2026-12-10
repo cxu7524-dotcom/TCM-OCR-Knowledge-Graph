@@ -90,12 +90,13 @@ class PathConfig:
     db_path: Path = PROJECT_ROOT / "data" / "store" / "tcm.sqlite3"
     web_dir: Path = PROJECT_ROOT / "app" / "web"
     eval_dir: Path = PROJECT_ROOT / "eval"
+    imports_dir: Path = PROJECT_ROOT / "data" / "store" / "imports"
 
     def ensure_dirs(self) -> None:
         """幂等建目录，可反复调用。"""
         for p in (
             self.data_dir, self.samples_dir, self.annotation_dir, self.demo_dir,
-            self.uploads_dir, self.store_dir, self.reports_dir, self.web_dir,
+            self.uploads_dir, self.store_dir, self.imports_dir, self.reports_dir, self.web_dir,
         ):
             p.mkdir(parents=True, exist_ok=True)
 
@@ -370,6 +371,9 @@ class ServerConfig:
     port: int = _env_int("PORT", 8000)
     reload: bool = _env_bool("RELOAD", False)
     max_upload_mb: int = _env_int("MAX_UPLOAD_MB", 20)
+    max_archive_upload_mb: int = _env_int("MAX_ARCHIVE_UPLOAD_MB", 200)
+    max_import_pages: int = _env_int("MAX_IMPORT_PAGES", 200)
+    import_pdf_dpi: int = _env_int("IMPORT_PDF_DPI", 200)
 
 
 @dataclass(frozen=True)

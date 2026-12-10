@@ -13,6 +13,8 @@
 fastapi>=0.115,<1.0            # 实测 0.162.0
 uvicorn>=0.30,<1.0             # 实测 0.54.0
 python-multipart>=0.0.9        # 实测 0.0.33（上传接口必需）
+pypinyin>=0.55,<1.0           # 本地逐字注音
+OpenCC>=1.1.9,<2.0            # 繁体词组注音时辅助判断读音
 
 # ---------- OCR：本地 ONNX 推理（阶段二启用，CPU 可跑，全程离线） ----------
 # rapidocr-onnxruntime 包内自带 det/rec/cls 三个 ONNX 权重（约 14MB），
@@ -29,6 +31,10 @@ opencv-python>=4.8             # 实测 5.0.0.93（rapidocr 的透视裁剪依�
 #   模型权重/faster-whisper-small/{model.bin, tokenizer.json, config.json, vocabulary.txt}（约 461MB）
 # 没装模型时 /api/asr/status 返回 ready=false，界面照常用浏览器语音通道。
 faster-whisper>=1.2,<2.0       # 实测 1.2.1（ctranslate2 4.9.0 / av 19.0.2）
+
+# ---------- 可选依赖：PDF 整书导入 ----------
+# 实测 5.15.2，纯 wheel 免 Poppler、纯离线、Windows 友好；未安装时 ZIP 批量导入不受影响，PDF 导入优雅降级返回 503。
+pypdfium2>=4.0
 
 # ---------- 可选：其他 OCR 后端（未安装、未启用，选中会如实降级） ----------
 # paddleocr>=2.8

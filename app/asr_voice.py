@@ -9,8 +9,9 @@
 模型：模型权重/faster-whisper-small/（461MB，与研一项目同款 small 模型）
     单句 3~5 秒，CPU int8 一般 1~3 秒出结果；服务刚启动第一次约 10 秒。
 
-语言档位（只保留实测准确的三档）：
-    zh  普通话 · yue 粤语 · en English
+语言档位：
+    zh 普通话 · yue 粤语 · en English · vi Tiếng Việt · th ไทย
+    id Bahasa Indonesia · ms Bahasa Melayu · lo ລາວ · my မြန်မာ
     粤语不是换语言码，而是「zh + 粤语提示词」——这颗 small 模型上 language="yue"
     会输出空字符串还白跑 15~36 秒；挂中文模型反而全对，且自动出简体。
     英语必须走 en，挂中文档位会把英文硬转成中文胡说。
@@ -58,6 +59,12 @@ LANGS = {
     "zh": {"whisper": "zh", "prompt": P_ZH, "label": "普通话", "browser": "zh-CN", "group": "zh"},
     "yue": {"whisper": "zh", "prompt": P_YUE, "label": "粤语", "browser": "zh-HK", "group": "zh"},
     "en": {"whisper": "en", "prompt": None, "label": "English", "browser": "en-US", "group": "other"},
+    "vi": {"whisper": "vi", "prompt": None, "label": "Tiếng Việt", "browser": "vi-VN", "group": "other"},
+    "th": {"whisper": "th", "prompt": None, "label": "ไทย", "browser": "th-TH", "group": "other"},
+    "id": {"whisper": "id", "prompt": None, "label": "Bahasa Indonesia", "browser": "id-ID", "group": "other"},
+    "ms": {"whisper": "ms", "prompt": None, "label": "Bahasa Melayu", "browser": "ms-MY", "group": "other"},
+    "lo": {"whisper": "lo", "prompt": None, "label": "ລາວ", "browser": "lo-LA", "group": "other"},
+    "my": {"whisper": "my", "prompt": None, "label": "မြန်မာ", "browser": "my-MM", "group": "other"},
 }
 DEFAULT_LANG = "zh"
 

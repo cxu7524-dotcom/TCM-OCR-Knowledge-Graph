@@ -268,29 +268,36 @@ class SemanticIndex:
             return self
 
     # ---------- 检索 ----------
-    def search(self, query: str, top_k: int = 6,
-               page_id: Optional[str] = None) -> List[Tuple[object, float]]:
+    def search(self, query: str, top_k: int = 6, allowed_page_ids=None,
+               *, page_id: Optional[str] = None) -> List[Tuple[object, float]]:
         """返回 [(Passage, cosine)]，按相似度降序；不可用时返回空列表。"""
         if not self.available() or not (query or "").strip():
             return []
         try:
-            by_pid = {ps.pid: ps for ps in kb.build_passages()
-                      if page_id is None or ps.page_id == page_id}
-            rows = [i for i, pid in enumerate(self.pids) if pid in by_pid]
-            if not rows:
+            # Never pair old vectors with new text after a page rerun.
+            if self.signature and self.signature != kb.corpus_signature():
+                kick_rebuild()
+                return []
+            by_pid = {ps.pid: ps for ps in kb.build_passages()}
+            allowed = None if allowed_page_ids is None else set(allowed_page_ids)
+            if page_id is not None:
+                allowed = {page_id} if allowed is None else allowed & {page_id}
+            candidates = [i for i, pid in enumerate(self.pids)
+                          if pid in by_pid and (allowed is None or by_pid[pid].page_id in allowed)]
+            if not candidates:
                 return []
             qv = embed_mod.embed_one(query)
             if not qv or len(qv) != self.dim:
                 return []
             q = _l2(qv)
             if _HAS_NUMPY:
-                scores = self.matrix[rows] @ _np.asarray(q, dtype=_np.float32)
+                scores = self.matrix[candidates] @ _np.asarray(q, dtype=_np.float32)
                 order = _np.argsort(-scores)[:max(1, top_k)]
-                pairs = [(rows[int(i)], float(scores[int(i)])) for i in order]
+                pairs = [(candidates[int(i)], float(scores[int(i)])) for i in order]
             else:
-                raw = [(_cosine(q, self.matrix[i]), i) for i in rows]
+                raw = [(_cosine(q, self.matrix[i]), i) for i in candidates]
                 raw.sort(reverse=True)
-                pairs = [(i, s) for s, i in raw[:max(1, top_k)]]
+                pairs = [(i, score) for score, i in raw[:max(1, top_k)]]
             out = []
             for idx, score in pairs:
                 if idx < 0 or idx >= len(self.pids):

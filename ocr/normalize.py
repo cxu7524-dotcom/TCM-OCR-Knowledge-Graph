@@ -99,6 +99,11 @@ def mapping() -> Dict[str, str]:
     return dict(_lexicon_cache_entry()["mapping"])
 
 
+def search_mapping() -> Dict[str, str]:
+    """Search folds both input and indexed spellings with the OCR evidence lexicon."""
+    return {**_ALIGN_T2S, **mapping()}
+
+
 def normalize_text(text: str) -> str:
     """确定性归一化：多字优先 → 单字替换。异常时原样返回，不抛异常。"""
     if not text or not isinstance(text, str):

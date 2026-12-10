@@ -256,6 +256,16 @@ async function jumpToChatMessage(tool, seq) {
   hit?.querySelector("[data-reply]")?.focus({ preventScroll: true });
 }
 
+$("btnCrToggleMembers").onclick = event => {
+  const button = event.currentTarget;
+  const panel = $("crMemberPanel");
+  const collapsed = !panel.hidden;
+  panel.hidden = collapsed;
+  button.closest(".cr-members").classList.toggle("is-collapsed", collapsed);
+  button.setAttribute("aria-expanded", String(!collapsed));
+  button.setAttribute("aria-label", collapsed ? "展开房内成员" : "收起房内成员");
+};
+
 chatToolList.onclick = async event => {
   const tool = chatTool;
   const button = event.target.closest("[data-chat-jump], [data-chat-revoke]");
