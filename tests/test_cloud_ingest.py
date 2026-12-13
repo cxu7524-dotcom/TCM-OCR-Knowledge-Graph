@@ -192,7 +192,13 @@ class CloudIngestTests(unittest.TestCase):
         main._STATE.update({"page_id": None, "graph": None, "ocr": None})
         self.assertEqual(self.request("GET", "/api/pages/integration/ocr")[1]["triples"], [])
         self.assertEqual(self.request("GET", "/api/graph", query=b"page_id=integration")[1]["links"], [])
-        self.assertTrue(self.request("POST", "/api/qa", json.dumps({"page_id": "integration", "question": "风寒用什么方剂"}).encode())[1]["refused"])
+        status, answer = self.request("POST", "/api/qa", json.dumps({
+            "page_id": "integration", "question": "风寒用什么方剂", "mode": "fast",
+        }).encode())
+        self.assertEqual(status, 200)
+        self.assertFalse(answer["refused"])
+        self.assertEqual(answer["objects"], [])
+        self.assertIn("L10", {e["line_id"] for e in answer["evidences"]})
         self.server.outcome = (200, output())
         self.assertEqual(self.upload()[0], 200)
         self.assertEqual(self.upload()[0], 200)

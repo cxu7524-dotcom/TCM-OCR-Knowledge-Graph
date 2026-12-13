@@ -5,10 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>中医药古籍智能识别与知识溯源系统</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='3' y='3' width='58' height='58' rx='6' fill='%23a63a24'/%3E%3Crect x='8' y='8' width='48' height='48' rx='3' fill='none' stroke='%23fbe9df' stroke-width='2'/%3E%3Ctext x='32' y='43' font-size='28' font-family='serif' fill='%23fbe9df' text-anchor='middle'%3E%E6%9C%AC%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/workbench-theme.css">
-<link rel="stylesheet" href="/static/excerpts.css?v=5">
-<link rel="stylesheet" href="/static/plain-reading.css?v=7">
-<link rel="stylesheet" href="/static/chat-tools.css?v=3">
+<link rel="stylesheet" href="/static/workbench-theme.css?v=panel-disclosure-1">
+<link rel="stylesheet" href="/static/excerpts.css?v=collection-organize-1">
+<link rel="stylesheet" href="/static/plain-reading.css?v=reading-toolbar-1">
+<link rel="stylesheet" href="/static/page-layout.css?v=layout-toolbar-4">
+<link rel="stylesheet" href="/static/chat-tools.css?v=5">
 <link rel="stylesheet" href="/static/workbench-guest.css?v=3">
 <style>
   * { box-sizing: border-box; }
@@ -65,6 +66,9 @@
 
   /* 顶栏右侧工具 */
   .lib-wrap { position: relative; }
+  #btnLib[data-layout-context] #curPageShort {
+    max-width: clamp(128px, 17vw, 244px); overflow: hidden; text-overflow: ellipsis;
+  }
   .hdr-actions .hdr-btn[data-view] {
     border-color: rgba(227,198,139,.5);
     color: #f6e7c4;
@@ -409,7 +413,7 @@
     min-height: 32px; padding: 6px 13px; font-size: 13px; gap: 6px;
     box-shadow: var(--shadow-sm);
   }
-  #viewRecognize .col-scan .card-hd .collate-entry { margin-left: auto; }
+  #viewRecognize .scan-workbench-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 
   /* 跨页跳转「返回原页」横幅 */
   .jump-banner {
@@ -1258,20 +1262,106 @@
     align-items: center;
     gap: 5px;
   }
-  .mic-btn {
-    width: 32px;
-    height: 32px;
-    border-radius: 3px;
-    border: 1px solid var(--line);
-    background: #fffdf8;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 14px;
+  .voice-controls {
+    display: inline-flex;
+    align-items: stretch;
     flex: 0 0 auto;
+    min-height: 36px;
+    border: 1px solid #d0bc95;
+    border-radius: 7px;
+    background: #fffdf7;
+    box-shadow: var(--shadow-sm);
   }
-  .mic-btn.rec { background: var(--cinnabar); color: #fff; border-color: var(--cinnabar); }
+  .voice-controls:focus-within { border-color: var(--qing); }
+  .mic-btn {
+    flex: 0 0 36px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-right: 1px solid #dfd0b1;
+    border-radius: 6px 0 0 6px;
+    background: linear-gradient(#faf2e2, #f2e5ca);
+    color: var(--cinnabar-dark);
+    cursor: pointer;
+  }
+  .mic-btn:hover { background: var(--cinnabar-soft); }
+  .mic-btn.rec { background: var(--cinnabar); color: #fff6e9; }
+  .voice-mic-icon {
+    position: relative;
+    align-self: start;
+    margin-top: 8px;
+    width: 6px;
+    height: 10px;
+    border: 1.5px solid currentColor;
+    border-radius: 4px;
+  }
+  .voice-mic-icon::before {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: -4px;
+    width: 11px;
+    height: 8px;
+    border: 1.5px solid currentColor;
+    border-top: 0;
+    border-radius: 0 0 7px 7px;
+  }
+  .voice-mic-icon::after {
+    content: "";
+    position: absolute;
+    top: 10px;
+    left: 1px;
+    width: 1.5px;
+    height: 4px;
+    background: currentColor;
+  }
+  .mic-btn.rec .voice-mic-icon {
+    align-self: center;
+    margin: 0;
+    width: 10px;
+    height: 10px;
+    border: 0;
+    border-radius: 2px;
+    background: currentColor;
+  }
+  .mic-btn.rec .voice-mic-icon::before, .mic-btn.rec .voice-mic-icon::after { content: none; }
+  .voice-language {
+    position: relative;
+    display: flex;
+    min-width: 0;
+    max-width: min(190px, 45vw);
+  }
+  .voice-language::after {
+    content: "";
+    position: absolute;
+    top: calc(50% - 5px);
+    right: 11px;
+    width: 6px;
+    height: 6px;
+    border: solid var(--muted-solid);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+    pointer-events: none;
+  }
+  .voice-controls .vlang-sel {
+    appearance: none;
+    min-width: 0;
+    max-width: 100%;
+    text-overflow: ellipsis;
+    padding: 4px 25px 4px 10px;
+    border: 0;
+    border-radius: 0 6px 6px 0;
+    background: transparent;
+    color: var(--ink);
+    font: 600 12px var(--sans);
+    cursor: pointer;
+  }
+  .voice-controls .vlang-sel:hover { background: #faf3e3; }
+  .voice-controls :is(.mic-btn, .vlang-sel):focus-visible {
+    position: relative;
+    outline: 2px solid var(--qing);
+    outline-offset: 1px;
+  }
   .vlang-sel {
     border: 1px solid var(--line);
     background: #fffdf8;
@@ -1299,29 +1389,6 @@
     height: 100%;
   }
   /* ============ 视图四：大模型智能问答（三档模式 + 逐句自查） ============ */
-  #viewSmartQA { gap: 12px; }
-  .sq-side { flex: 0 0 270px; width: 270px; display: flex; flex-direction: column; min-height: 0; }
-  .sq-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
-  .sq-modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-bottom: 6px; }
-  .sq-mode-btn {
-    border: 1px solid var(--line); background: #fffdf8; color: var(--ink-soft);
-    border-radius: 3px; padding: 6px 4px; cursor: pointer; text-align: center;
-    font-size: 12px; font-weight: 600; transition: .14s;
-  }
-  .sq-mode-btn:hover { border-color: var(--cinnabar); color: var(--cinnabar-dark); }
-  .sq-mode-btn.active { background: var(--cinnabar); border-color: var(--cinnabar); color: #fff; }
-  .sq-mode-note { font-size: 11.5px; color: var(--ink-soft); line-height: 1.5; padding: 6px 8px; background: #faf3e3; border: 1px solid var(--line-soft); border-radius: 3px; margin-bottom: 10px; }
-  .sq-hist-item {
-    padding: 7px 9px; border: 1px solid var(--line-soft); border-radius: 3px; background: #fffdf8;
-    margin-bottom: 6px; cursor: pointer; font-size: 12px; transition: .12s;
-  }
-  .sq-hist-item:hover { border-color: var(--qing); background: #f4faf7; }
-  .sq-hist-item.cur { border-color: var(--cinnabar); background: var(--cinnabar-soft); }
-  .sq-hist-title { font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .sq-hist-meta { font-size: 10.5px; color: var(--muted-solid); margin-top: 2px; display: flex; justify-content: space-between; }
-  .sq-meta-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; white-space: normal; }
-  .sq-tag { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: var(--qing-soft); color: var(--qing-dark); border: 1px solid #bdd6cc; }
-  .sq-tag.warn { background: var(--cinnabar-soft); color: var(--cinnabar-dark); border-color: #e2b5a2; font-weight: 600; }
   .unverified-mark {
     display: inline-block; padding: 0 4px; margin-left: 3px; border-radius: 2px;
     background: #fde7dc; color: var(--cinnabar-dark); border: 1px dashed var(--cinnabar);
@@ -1338,21 +1405,18 @@
     display: flex; flex-direction: column; overflow: hidden;
     width: min(100%, 760px); max-height: min(93dvh, 820px);
     min-width: 0; background: #fffdf7;
-    border: 1px solid var(--line); border-top: 3px solid var(--cinnabar);
+    border: 1px solid var(--line);
     border-radius: 10px; box-shadow: 0 20px 60px rgba(34, 28, 23, .28);
   }
   .fb-hd {
-    flex: 0 0 auto; background: var(--paper-2);
-    padding: 16px 24px 0; border-bottom: 1px solid var(--line-soft);
+    flex: 0 0 auto; background: var(--paper-2); border-bottom: 1px solid var(--line-soft);
   }
-  .fb-title-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  }
+  .fb-title-row { padding: 11px 24px; border-radius: 0; }
   .fb-title-row h2 {
-    margin: 0; font: 700 25px/1.25 var(--serif); letter-spacing: .045em;
+    margin: 0; color: #fff3dc; font: 700 clamp(20px, 4.5vw, 25px)/1.25 var(--serif);
   }
-  #btnFbClose { border-color: var(--line-soft); background: transparent; color: var(--ink-soft); min-height: 30px; }
-  .fb-tabs { display: flex; gap: 19px; margin-top: 8px; }
+  .fb-panel .fb-title-row .btn:focus-visible { outline-color: #edd29c; }
+  .fb-tabs { display: flex; gap: 19px; padding: 3px 24px 0; }
   .fb-tab {
     display: inline-flex; align-items: center; gap: 6px;
     padding: 9px 0 8px; border: 0; border-bottom: 2px solid transparent;
@@ -1434,14 +1498,10 @@
 
   @media (max-width: 570px) {
     .fb-mask { padding: 9px; }
-    .fb-hd, .fb-body, .fb-foot { padding-inline: 13px; }
+    .fb-title-row, .fb-tabs, .fb-body, .fb-foot { padding-inline: 13px; }
     .fb-feats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .fb-experience { grid-template-columns: minmax(0, 1fr); gap: 11px; }
     .fb-rating { border-right: 0; padding-right: 0; }
-  }
-
-  @media (max-width: 1480px) {
-    .sq-side { flex-basis: 235px; width: 235px; }
   }
 
   /* 全局轻提示 Toast */
@@ -1546,9 +1606,8 @@
   @media (max-width: 680px) {
     .lib-pop { left: 0; right: auto; }
     .view-page { flex-wrap: wrap; align-content: flex-start; padding: 8px; }
-    .col-scan, .col-struct, .graph-main, .graph-side, .sq-main, .sq-side, .cr-rooms, .cr-main, .cr-members { flex: 1 1 100%; min-width: 0; width: 100%; }
-    .col-scan, .col-struct, .graph-main, .sq-main, .cr-main { height: 68vh; }
-    .graph-side, .sq-side, .cr-rooms, .cr-members { max-height: 39vh; }
+    .col-scan, .col-struct, .graph-main { flex: 1 1 100%; min-width: 0; width: 100%; }
+    .col-scan, .col-struct, .graph-main { height: 68vh; }
     .scan-bottom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .qchip-list { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
     .subbar-left { align-items: flex-start; }
@@ -1596,9 +1655,10 @@
     .import-dialog-hd h2 { flex:1 1 100%; }
   }
 </style>
-<link rel="stylesheet" href="/static/knowledge-explorer.css?v=20261202-2">
+<link rel="stylesheet" href="/static/smart-qa.css?v=qa-recovery-1">
 <link rel="stylesheet" href="/static/collation-discussion.css">
 <script src="/static/collation-discussion.js" defer></script>
+<link rel="stylesheet" href="/static/knowledge-explorer.css?v=20261202-2">
 </head>
 <body>
 <div class="app-shell">
@@ -1640,7 +1700,7 @@
         </div>
       </div>
 
-      <button type="button" class="hdr-btn" id="btnExcerpts" data-view="excerpts" aria-controls="viewExcerpts">古籍收藏</button>
+      <button type="button" class="hdr-btn" id="btnExcerpts" data-view="excerpts" aria-controls="viewExcerpts">资料收藏</button>
       <button type="button" class="hdr-btn" id="btnReadingView" data-view="reading" aria-controls="viewPlainReading">古文今译</button>
       <button type="button" class="hdr-btn fb-toggle" id="btnFeedback">意见反馈</button>
 
@@ -1686,7 +1746,7 @@
       <span><b>仅供参考、非诊疗建议。</b> 系统输出用于古籍文献整理与出处核验。</span>
     </div>
     <div class="subbar-actions">
-      <div id="engineStatus">正在读取服务状态…</div>
+      <div id="engineStatus" class="notranslate" translate="no">正在读取服务状态…</div>
       <button type="button" class="btn xs demo-toggle" id="btnDemoBar" aria-expanded="false" aria-controls="demoBar">演示导览</button>
     </div>
   </div>
@@ -1736,7 +1796,10 @@
               <button type="button" class="btn xs" id="btnZoomIn" title="放大">＋</button>
               <a class="btn xs" id="scanDownload" download hidden>原图</a>
             </div>
-            <button type="button" class="btn primary collate-entry" id="btnCollatePage" title="对照原图校勘本页正文；确认后保存正文"><span aria-hidden="true">✎</span> 人工校勘工作台</button>
+            <div class="scan-workbench-actions">
+              <button type="button" class="btn primary collate-entry" id="btnOpenLayout" aria-controls="viewPageLayout">断句排版工作台</button>
+              <button type="button" class="btn primary collate-entry" id="btnCollatePage" title="对照原图校勘本页正文；确认后保存正文">人工校勘工作台</button>
+            </div>
           </div>
 
           <!-- 跨页跳转提示条（点击异页引用时自动弹出） -->
@@ -1943,12 +2006,24 @@
           </div>
 
           <div class="qa-foot">
-            <button type="button" class="mic-btn" id="btnMic" title="语音输入（支持普通话 / 粤语 / English）">🎙</button>
-            <select class="vlang-sel" id="voiceLang" aria-label="语音语种">
-              <option value="zh-CN">普通话</option>
-              <option value="yue-Hant-HK">粤语</option>
-              <option value="en-US">English</option>
-            </select>
+            <div class="voice-controls" role="group" aria-label="语音输入">
+              <button type="button" class="mic-btn" id="btnMic" aria-label="开始或停止录音" title="开始或停止录音">
+                <span class="voice-mic-icon" aria-hidden="true"></span>
+              </button>
+              <div class="voice-language">
+                <select class="vlang-sel" id="voiceLang" aria-label="语音语种">
+                  <option value="zh-CN">普通话</option>
+                  <option value="yue-Hant-HK">粤语</option>
+                  <option value="en-US">English</option>
+                  <option value="vi-VN">Tiếng Việt（越南语）</option>
+                  <option value="th-TH">ไทย（泰语）</option>
+                  <option value="id-ID">Bahasa Indonesia（印尼语）</option>
+                  <option value="ms-MY">Bahasa Melayu（马来语）</option>
+                  <option value="lo-LA">ລາວ（老挝语）</option>
+                  <option value="my-MM">မြန်မာ（缅甸语）</option>
+                </select>
+              </div>
+            </div>
             <input type="text" class="qa-inp" id="qaInput" aria-label="可溯源问答问题" placeholder="输入古籍方药问题，回车发送…">
             <button type="button" class="btn primary" id="btnSendQA">提问</button>
           </div>
@@ -1972,6 +2047,7 @@
               <button type="button" class="btn xs active" id="btnKgScopeCur" aria-pressed="true" aria-haspopup="dialog" aria-controls="graphPicker">选择古籍页 ▾</button>
               <button type="button" class="btn xs" id="btnKgScopeBook" aria-pressed="false" aria-haspopup="dialog" aria-controls="graphPicker">选择书籍 ▾</button>
               <button type="button" class="btn xs" id="btnKgScopeAll" aria-pressed="false">全库</button>
+              <button type="button" class="btn xs" id="btnKgCollect" disabled>收藏图谱</button>
               <button type="button" class="btn xs" id="btnKgJson" disabled>JSON</button>
             </div>
           </div>
@@ -1982,7 +2058,7 @@
     </section>
 
     <!-- ======== 视图 2：大模型智能问答（三档模式 + 逐句自查） ======== -->
-    <section class="view-page" id="viewSmartQA">
+    <section class="view-page" id="viewSmartQA" aria-labelledby="sqHeading">
       <aside class="sq-side">
         <div class="frame-card">
           <div class="card-hd">
@@ -1990,53 +2066,58 @@
             <button type="button" class="btn primary xs" id="btnSqNew">＋ 新对话</button>
           </div>
           <div class="pane-body">
-            <div class="sub-hd"><span id="sqModeTitle">回答模式（三档）</span><span class="badge gold" id="sqModelBadge">读取中…</span></div>
-            <div class="sq-modes" id="sqModes">
-              <button type="button" class="sq-mode-btn" data-mode="fast">⚡ 极速</button>
-              <button type="button" class="sq-mode-btn active" data-mode="standard">⚖ 标准</button>
-              <button type="button" class="sq-mode-btn" data-mode="expert">🔬 专家</button>
-            </div>
-            <div class="sq-mode-note" id="sqModeNote">检索古籍原文，由本机模型用白话解释，并附出处。</div>
-
-            <div class="sub-hd"><label for="sqScope">问答范围</label><span class="badge" id="sqIndexBadge">读取索引…</span></div>
-            <select class="vlang-sel" id="sqScope" style="width:100%;padding:6px 8px;margin-bottom:12px">
-              <option value="library">全库检索</option>
-              <option value="current">仅限当前古籍页</option>
-              <option value="book">当前书籍</option>
-              <option value="chat">直接与 AI 对话</option>
-            </select>
-
-            <div id="sqPageControls" hidden>
-              <div class="sub-hd"><label for="sqPagePick">问答指定页</label><span class="badge" id="sqPageBadge">未指定</span></div>
-              <select class="vlang-sel" id="sqPagePick" style="width:100%;padding:6px 8px;margin-bottom:6px">
-                <option value="">请选择古籍页</option>
+            <section class="sq-section">
+              <div class="sub-hd"><span id="sqModeTitle">回答模式</span><span class="badge gold" id="sqModelBadge">读取中…</span></div>
+              <div class="sq-modes" id="sqModes" role="group" aria-labelledby="sqModeTitle">
+                <button type="button" class="sq-mode-btn" data-mode="fast">极速</button>
+                <button type="button" class="sq-mode-btn active" data-mode="standard">标准</button>
+                <button type="button" class="sq-mode-btn" data-mode="expert">专家</button>
+              </div>
+              <div class="sq-mode-note" id="sqModeNote">检索古籍原文，由本机模型用白话解释，并附出处。</div>
+            </section>
+            <section class="sq-section">
+              <div class="sub-hd"><label for="sqScope">问答范围</label><span class="badge" id="sqIndexBadge">读取索引…</span></div>
+              <select class="vlang-sel" id="sqScope">
+                <option value="library">全库检索</option>
+                <option value="current">仅限当前古籍页</option>
+                <option value="book">当前书籍</option>
+                <option value="chat">直接与 AI 对话</option>
               </select>
-              <p class="local-note" style="margin:0 0 12px">回答仅引用所选页的原文。</p>
-            </div>
 
-            <div class="sub-hd"><span>最近会话记录</span><span class="badge" id="sqHistCnt">0</span></div>
-            <div id="sqHistList"></div>
+              <div id="sqPageControls" hidden>
+                <div class="sub-hd"><label for="sqPagePick">问答指定页</label><span class="badge" id="sqPageBadge">未指定</span></div>
+                <select class="vlang-sel" id="sqPagePick">
+                  <option value="">请选择古籍页</option>
+                </select>
+                <p class="local-note">回答仅引用所选页的原文。</p>
+                <p class="sq-page-error" id="sqPageError" role="status" hidden></p>
+              </div>
+            </section>
+            <section class="sq-section">
+              <div class="sub-hd"><span>最近会话</span><span class="badge" id="sqHistCnt">0</span></div>
+              <div id="sqHistList"></div>
+            </section>
           </div>
         </div>
       </aside>
 
       <div class="sq-main">
         <div class="frame-card">
-          <div class="card-hd">
-            <h2 class="card-title">中医古籍大模型智能问答</h2>
+          <header class="layout-masthead">
+            <div class="layout-masthead-title">
+              <span class="layout-bookmark" aria-hidden="true"></span>
+              <h1 id="sqHeading">中医古籍大模型智能问答</h1>
+            </div>
             <div class="hd-tools">
-
-              <span class="badge" id="sqCurModeChip">当前：标准模式</span>
+              <span class="sq-current-mode" id="sqCurModeChip">当前：标准模式</span>
               <button type="button" class="btn xs" id="btnSqExport">导出 Markdown</button>
             </div>
-          </div>
+          </header>
 
-          <div class="qa-presets" id="sqPresets">
-            <div class="qa-presets-label">
-              <span>示例问题 · 点击答案中的 <b>[编号]</b> 核对原图</span>
-            </div>
-            <div class="qchip-list" id="sqPresetList" style="grid-template-columns:repeat(4,1fr)"></div>
-          </div>
+          <details class="qa-presets" id="sqPresets" open>
+            <summary class="sq-preset-summary">示例问题</summary>
+            <div id="sqPresetList"></div>
+          </details>
 
           <div class="qa-stream" id="sqStream" aria-live="polite"></div>
 
@@ -2046,12 +2127,24 @@
           </div>
 
           <div class="qa-foot">
-            <button type="button" class="mic-btn" id="btnSqMic" title="语音输入（普通话 / 粤语 / English）">🎙</button>
-            <select class="vlang-sel" id="sqVoiceLang" aria-label="语音语种">
-              <option value="zh-CN">普通话</option>
-              <option value="yue-Hant-HK">粤语</option>
-              <option value="en-US">English</option>
-            </select>
+            <div class="voice-controls" role="group" aria-label="语音输入">
+              <button type="button" class="mic-btn" id="btnSqMic" aria-label="开始或停止录音" title="开始或停止录音">
+                <span class="voice-mic-icon" aria-hidden="true"></span>
+              </button>
+              <div class="voice-language">
+                <select class="vlang-sel" id="sqVoiceLang" aria-label="语音语种">
+                  <option value="zh-CN">普通话</option>
+                  <option value="yue-Hant-HK">粤语</option>
+                  <option value="en-US">English</option>
+                  <option value="vi-VN">Tiếng Việt（越南语）</option>
+                  <option value="th-TH">ไทย（泰语）</option>
+                  <option value="id-ID">Bahasa Indonesia（印尼语）</option>
+                  <option value="ms-MY">Bahasa Melayu（马来语）</option>
+                  <option value="lo-LA">ລາວ（老挝语）</option>
+                  <option value="my-MM">မြန်မာ（缅甸语）</option>
+                </select>
+              </div>
+            </div>
             <input type="text" class="qa-inp" id="sqInput" aria-label="智能问答问题" placeholder="向古籍知识库提问（可切换「专家」模式体验逐句自查标记）…">
             <button type="button" class="btn primary" id="btnSqSend">发送提问</button>
           </div>
@@ -2063,7 +2156,7 @@
     <section class="view-page" id="viewChat">
       <aside class="cr-rooms">
         <div class="frame-card">
-          <header class="cr-panel-head">
+          <header class="cr-panel-head layout-masthead">
             <h2>古籍研习聊天室</h2>
             <button type="button" class="btn primary xs" id="btnCrNewRoom">＋ 自建房</button>
           </header>
@@ -2083,7 +2176,7 @@
 
       <div class="cr-main">
         <div class="frame-card">
-          <header class="cr-panel-head cr-main-head">
+          <header class="cr-panel-head cr-main-head layout-masthead">
             <div class="cr-room-heading">
               <h2 id="crRoomTitle">聊天室</h2>
               <span class="cr-room-kind" id="crRoomKind" hidden></span>
@@ -2131,13 +2224,19 @@
         </div>
       </div>
 
-      <aside class="cr-members">
+      <aside class="cr-members" aria-label="房内成员">
         <div class="frame-card">
-          <header class="cr-panel-head">
+          <header class="cr-panel-head cr-member-head layout-masthead">
             <h2>房内成员</h2>
             <span class="cr-count" id="crMemberCnt">0 在线</span>
+            <button type="button" class="panel-disclosure" id="btnCrToggleMembers"
+                    aria-expanded="true" aria-controls="crMemberPanel" aria-label="收起房内成员">
+              <span class="panel-disclosure-icon" aria-hidden="true"></span>
+              <span class="panel-disclosure-close">收起</span>
+              <span class="panel-disclosure-open">展开房内成员</span>
+            </button>
           </header>
-          <div class="pane-body cr-member-panel">
+          <div class="pane-body cr-member-panel" id="crMemberPanel">
             <div id="crMemberList"></div>
           </div>
         </div>
@@ -2146,8 +2245,11 @@
 
     <section class="view-page" id="viewExcerpts" aria-labelledby="excerptHeading">
       <div class="excerpt-shell">
-        <header class="excerpt-heading">
-          <h1 id="excerptHeading">古籍收藏</h1>
+        <header class="layout-masthead layout-masthead-card">
+          <div class="layout-masthead-title">
+            <span class="layout-bookmark" aria-hidden="true"></span>
+            <h1 id="excerptHeading">资料收藏</h1>
+          </div>
           <button type="button" class="btn" id="excerptBrowse">返回古籍识别</button>
         </header>
         <div class="excerpt-layout">
@@ -2176,16 +2278,176 @@
                 <button type="button" class="btn xs excerpt-danger" id="excerptDeleteTopic">删除专题</button>
               </div>
             </div>
+            <div class="excerpt-search">
+              <input type="search" id="excerptSearch" aria-label="搜索收藏" maxlength="120"
+                     placeholder="搜索书名、内容或笔记">
+              <span id="excerptSearchStatus" role="status"></span>
+            </div>
+            <div id="excerptKinds" class="excerpt-kinds" role="group" aria-label="资料类别"></div>
             <div id="excerptCards"></div>
           </section>
         </div>
       </div>
     </section>
+    <section class="view-page" id="viewPageLayout" aria-labelledby="pageLayoutTitle">
+      <div class="layout-workspace">
+        <header class="layout-masthead">
+          <div class="layout-masthead-title">
+            <span class="layout-bookmark" aria-hidden="true"></span>
+            <h1 id="pageLayoutTitle" tabindex="-1">断句排版工作台</h1>
+          </div>
+          <button type="button" class="btn" id="btnLayoutBack">返回古籍识别</button>
+        </header>
+        <nav class="layout-nav" aria-label="断句工作台">
+          <button type="button" id="btnLayoutDesk" class="layout-nav-item" aria-pressed="true">整页断句</button>
+          <button type="button" id="btnLayoutArchive" class="layout-nav-item" aria-pressed="false">断句记录</button>
+          <button type="button" id="btnLayoutReadingGuide" class="btn layout-reading-guide">前往古文今译</button>
+        </nav>
+        <div id="pageLayoutDesk" class="layout-desk" data-stage="empty">
+          <div class="layout-page-bar layout-page-selector">
+            <div class="layout-page-identity">
+              <span class="layout-empty-sheet" aria-hidden="true"></span>
+              <h2 id="pageLayoutBook">尚未选择古籍页</h2>
+              <p id="pageLayoutCount"></p>
+              <p id="layoutDeskMessage" class="layout-desk-message" role="status">选择古籍页后，点击「开始断句」。保存后可用断句版翻译。</p>
+            </div>
+            <div class="layout-actions">
+              <label class="layout-context-option" id="layoutContextOption" hidden>
+                <input id="layoutWithContext" type="checkbox" role="switch" aria-describedby="layoutContextHint">
+                <span class="layout-context-switch" aria-hidden="true"></span>
+                <span class="layout-context-copy">
+                  <strong>参考同书相邻页</strong>
+                  <small id="layoutContextHint"></small>
+                </span>
+              </label>
+              <button type="button" class="btn layout-page-picker" id="btnLayoutLibrary" aria-haspopup="dialog" aria-controls="layoutPagePicker">选择古籍页</button>
+              <button type="button" class="btn primary" id="btnLayoutSuggest" disabled>开始断句</button>
+            </div>
+          </div>
+          <article class="layout-document" id="layoutDocument" aria-labelledby="layoutDraftTitle" hidden>
+            <header class="layout-document-head">
+              <h2 id="layoutDraftTitle">识别原文</h2>
+              <div class="layout-actions layout-document-tools">
+                <span class="layout-status" id="pageLayoutEditStatus"></span>
+                <div class="reading-aid-controls layout-button-set" id="layoutReadingAid" role="group" aria-label="拼音和朗读" hidden>
+                  <button type="button" class="btn xs" id="btnLayoutPinyin" aria-pressed="false" aria-controls="pageLayoutPreview" disabled>显示拼音</button>
+                  <button type="button" class="btn xs" id="btnLayoutSpeak" disabled>朗读整页</button>
+                </div>
+                <button type="button" class="btn xs" id="btnLayoutSource" aria-haspopup="dialog" aria-controls="layoutSourceDialog">核对原文</button>
+              </div>
+            </header>
+            <div class="layout-document-body">
+              <div class="layout-progress" id="pageLayoutProgressWrap" hidden>
+                <progress id="pageLayoutProgress" aria-label="自动断句进度"></progress>
+              </div>
+              <p id="pageLayoutFeedback" class="layout-feedback" role="status" aria-live="polite"></p>
+              <div class="layout-draft-bar" id="layoutDraftBar" hidden>
+                <small id="layoutDraftStatus"></small>
+                <div class="layout-actions">
+                  <button type="button" class="btn xs" id="btnLayoutResumeSentence" hidden>继续调整句子</button>
+                  <button type="button" class="btn xs" id="btnLayoutDiscardDraft">丢弃草稿</button>
+                </div>
+              </div>
+              <button type="button" class="btn xs" id="btnLayoutReload" hidden>刷新原文与断句</button>
+              <div class="layout-preview" id="pageLayoutPreview"></div>
+              <details class="layout-adjust" id="pageLayoutAdjust" hidden>
+                <summary>调整标点和段落</summary>
+                <label for="pageLayoutText">调整后的正文会在保存时核对原字和字序。</label>
+                <div class="layout-punctuation" id="layoutPunctuation" role="group" aria-label="插入标点">
+                  <button type="button" class="btn xs" data-mark="，" aria-label="插入逗号">，</button>
+                  <button type="button" class="btn xs" data-mark="。" aria-label="插入句号">。</button>
+                  <button type="button" class="btn xs" data-mark="、" aria-label="插入顿号">、</button>
+                  <button type="button" class="btn xs" data-mark="；" aria-label="插入分号">；</button>
+                  <button type="button" class="btn xs" data-mark="paragraph">另起一段</button>
+                </div>
+                <textarea id="pageLayoutText" rows="8" disabled></textarea>
+                <button type="button" class="btn primary" id="btnLayoutSave" disabled>保存调整</button>
+              </details>
+              <details id="pageLayoutHistory" hidden>
+                <summary>查看旧版断句 · 待复核</summary>
+                <div id="pageLayoutStale"></div>
+              </details>
+            </div>
+            <footer class="layout-document-foot" id="layoutDocumentFoot" hidden>
+              <button type="button" class="btn" id="btnLayoutRestore" hidden>恢复上一版</button>
+              <div class="layout-button-set layout-footer-tools" role="group" aria-label="保存与整理断句稿">
+                <button type="button" class="btn" id="btnLayoutCopy" disabled>复制正文</button>
+                <button type="button" class="btn" id="btnLayoutCollect" disabled>收藏断句稿</button>
+                <button type="button" class="btn" id="btnLayoutExport" title="导出已保存的整页断句稿" disabled>导出 Word</button>
+              </div>
+              <button type="button" class="btn primary" id="btnLayoutToReading" disabled>用断句版翻译</button>
+            </footer>
+          </article>
+        </div>
+        <section class="layout-archive" id="pageLayoutArchive" aria-labelledby="layoutArchiveTitle" hidden>
+          <div class="layout-page-bar">
+            <div>
+              <h2 id="layoutArchiveTitle">断句记录</h2>
+              <div class="layout-archive-filters" id="layoutArchiveFilters" role="group" aria-label="断句状态">
+                <button type="button" data-layout-status="complete" aria-pressed="true">已断句 <span id="layoutCompleteCount">0</span></button>
+                <button type="button" data-layout-status="review" aria-pressed="false">待重新断句 <span id="layoutReviewCount">0</span></button>
+              </div>
+            </div>
+            <input type="search" id="layoutArchiveSearch" aria-label="搜索断句记录" placeholder="搜索书名或页码">
+          </div>
+          <ul class="layout-page-list" id="layoutArchiveList"></ul>
+          <p class="layout-desk-message" id="layoutArchiveMessage" role="status"></p>
+        </section>
+      </div>
+      <dialog class="layout-dialog" id="layoutSentenceDialog" aria-labelledby="layoutSentenceTitle">
+        <header>
+          <div><h2 id="layoutSentenceTitle">核对这句原文</h2><p id="layoutSentenceRefs"></p></div>
+          <form method="dialog"><button class="btn" type="submit">关闭</button></form>
+        </header>
+        <div class="layout-sentence-evidence">
+          <p id="layoutSentenceText"></p>
+          <details class="layout-adjust layout-sentence-adjust" id="layoutSentenceAdjust">
+            <summary>调整这句</summary>
+            <label for="layoutSentenceEdit">修改标点或换行</label>
+            <textarea id="layoutSentenceEdit" rows="3"></textarea>
+            <div class="layout-actions">
+              <button type="button" class="btn xs" id="btnLayoutMergeNext">合并下一句</button>
+              <button type="button" class="btn xs" id="btnLayoutNewParagraph" aria-pressed="false">另起一段</button>
+              <button type="button" class="btn xs primary" id="btnLayoutSaveSentence">保存这句</button>
+            </div>
+            <p id="layoutSentenceError" role="status"></p>
+          </details>
+          <div class="layout-sentence-scan" id="layoutSentenceScan" hidden>
+            <img id="layoutSentenceImage" alt="该句所在的古籍原图">
+            <div id="layoutSentenceBoxes" aria-hidden="true"></div>
+          </div>
+          <p id="layoutSentenceImageNote" hidden>此页没有可预览的原图，可以核对下方的识别文字。</p>
+          <ul id="layoutSentenceLines"></ul>
+        </div>
+        <footer class="layout-document-foot">
+          <label class="layout-collate-line" id="layoutCollateTarget" hidden>
+            <span>校勘行号</span>
+            <select id="layoutCollateLine"></select>
+          </label>
+          <div class="layout-button-set layout-sentence-tools" role="group" aria-label="核对原文">
+            <button type="button" class="btn" id="btnLayoutSentenceSource">在识别页打开</button>
+            <button type="button" class="btn" id="btnLayoutSentenceCollate" disabled>去人工校勘</button>
+          </div>
+          <button type="button" class="btn primary" id="btnLayoutSentenceTranslate">翻译这句</button>
+        </footer>
+      </dialog>
+      <dialog class="layout-dialog" id="layoutSourceDialog" aria-labelledby="layoutSourceTitle">
+        <header>
+          <div><h2 id="layoutSourceTitle">原文核对</h2><p>点行号查看扫描原图。</p></div>
+          <form method="dialog"><button class="btn" type="submit">关闭</button></form>
+        </header>
+        <div class="layout-reference-list" id="pageLayoutLines"></div>
+      </dialog>
+    </section>
+
     <section class="view-page" id="viewPlainReading" aria-labelledby="plainReadingTitle">
       <div class="plain-reading">
-        <header class="plain-reading-head">
+        <header class="layout-masthead layout-masthead-card">
           <div class="plain-reading-identity">
-            <h1 id="plainReadingTitle" tabindex="-1">古文今译工作台</h1>
+            <div class="layout-masthead-title">
+              <span class="layout-bookmark" aria-hidden="true"></span>
+              <h1 id="plainReadingTitle" tabindex="-1">古文今译工作台</h1>
+            </div>
             <div class="plain-reading-book">
               <p id="plainReadingSource"></p>
               <span class="plain-page-number" id="plainReadingPage" hidden></span>
@@ -2194,6 +2456,7 @@
           </div>
           <div class="plain-reading-actions">
             <button type="button" class="btn primary plain-reading-library" id="btnReadingLibrary" aria-controls="libPop">选择古籍页</button>
+            <button type="button" class="btn" id="btnReadingLayout" aria-controls="viewPageLayout">断句排版</button>
             <button type="button" class="btn" id="btnReadingBack">返回古籍识别</button>
           </div>
         </header>
@@ -2203,31 +2466,64 @@
               <h2 id="plainOriginalTitle">古籍原文</h2>
               <button type="button" class="plain-clear-selection" id="btnClearReadingSelection" hidden>清除选段</button>
             </header>
+            <div class="reading-source-controls">
+              <div class="reading-source-version">
+                <span id="readingSourceLabel">原文版本</span>
+                <div class="reading-version-switch" id="readingSourceMode" role="group" aria-labelledby="readingSourceLabel">
+                  <button type="button" data-reading-mode="ocr" aria-pressed="true">识别原文</button>
+                  <button type="button" data-reading-mode="layout" aria-pressed="false">断句版</button>
+                </div>
+              </div>
+              <button type="button" class="btn xs" id="btnReadingSavedPages" aria-haspopup="dialog" aria-controls="layoutPagePicker">选择已断句页</button>
+              <div class="reading-segment-control" id="readingSegmentControl" hidden>
+                <label for="readingSegment">断句选段</label>
+                <select id="readingSegment"></select>
+              </div>
+              <button type="button" class="btn xs" id="btnReadingReload" hidden>刷新原文与断句</button>
+            </div>
             <div class="plain-panel-context">
-              <p>点一行即可选中，点另一行可选中两行之间的原文。点行号查看原图。</p>
-              <p id="plainReadingWarning" hidden></p>
+              <p id="readingLayoutNote" role="status" hidden></p>
+              <p id="readingSelectHint">点一行即可选中，点另一行可选中两行之间的原文。点行号查看原图。</p>
             </div>
             <div class="plain-panel-body plain-source-list" id="plainReadingLines" aria-label="古籍原文与行号"></div>
-            <footer class="plain-panel-foot">
-              <span id="plainSelectionCount" aria-live="polite"></span>
-              <button type="button" class="btn primary" id="btnTranslatePassage" disabled>翻译</button>
+            <footer class="plain-panel-foot plain-selection-foot">
+              <div class="plain-selection-tools">
+                <span id="plainSelectionCount" aria-live="polite"></span>
+                <div class="reading-aid-controls layout-button-set" role="group" aria-label="选段拼音和朗读">
+                  <button type="button" class="btn xs" id="btnReadingPinyin" aria-pressed="false" aria-controls="plainReadingLines" disabled>显示拼音</button>
+                  <button type="button" class="btn xs" id="btnReadingSpeak" disabled>朗读选段</button>
+                </div>
+              </div>
+              <div class="plain-reading-actions">
+                <button type="button" class="btn" id="btnViewPlainTranslation" aria-controls="plainTranslationTitle" hidden>查看译文</button>
+                <button type="button" class="btn primary" id="btnTranslatePassage" disabled>翻译</button>
+              </div>
             </footer>
           </section>
           <section class="plain-panel plain-result" aria-labelledby="plainTranslationTitle">
             <header class="plain-panel-head">
-              <h2 id="plainTranslationTitle">白话译文</h2>
-              <span class="plain-model-label">AI 辅助译读</span>
+              <h2 id="plainTranslationTitle" tabindex="-1">白话译文</h2>
+              <div class="plain-reading-actions"><span class="plain-model-label">AI 辅助译读</span>
+                <button type="button" class="btn xs" id="btnReadingCopy" hidden>复制译文</button>
+                <button type="button" class="btn xs" id="btnReadingCollect" hidden>收藏原文与译文</button></div>
             </header>
             <div class="plain-panel-body" id="plainResultBody">
               <div class="plain-reading-status" id="plainReadingStatus" role="status" aria-atomic="true" hidden>
                 <strong id="plainReadingStatusTitle"></strong>
                 <p id="plainReadingStatusText"></p>
+                <div class="plain-reading-progress" id="plainReadingProgress"
+                     role="progressbar" aria-label="翻译进度" hidden></div>
               </div>
               <div class="plain-reading-output" id="plainReadingOutput" hidden>
                 <p class="plain-result-source" id="plainTranslationSource"></p>
+                <div class="plain-reading-warning" id="plainReadingWarning" hidden>
+                  <p id="plainReviewTitle"></p>
+                  <div class="plain-review-refs" id="plainReviewRefs"></div>
+                </div>
                 <p class="plain-reading-text" id="plainTranslation"></p>
+                <p class="plain-reading-incomplete" id="plainReadingIncomplete" hidden>选段可能含残句，可以补选上下文。</p>
                 <details id="plainPunctuation" hidden>
-                  <summary>查看 AI 断句</summary>
+                  <summary id="plainPunctuationLabel">查看 AI 断句</summary>
                   <p id="plainPunctuatedText"></p>
                 </details>
                 <details id="plainGlossary" hidden>
@@ -2235,15 +2531,30 @@
                   <dl id="plainGlossaryList"></dl>
                 </details>
               </div>
-              <button type="button" class="btn xs" id="btnRetryPlainReading" hidden>重新译读</button>
+              <button type="button" class="btn xs" id="btnRetryPlainReading" hidden>重试</button>
             </div>
-            <footer class="plain-panel-foot" id="plainReadingDisclaimer">仅供参考、非诊疗建议</footer>
+            <footer class="plain-panel-foot">
+              <span id="plainReadingDisclaimer">仅供参考、非诊疗建议</span>
+              <span class="plain-reading-end" id="plainReadingEnd" hidden></span>
+              <button type="button" class="btn plain-reading-next" id="btnReadingNext" hidden>继续译读下一段</button>
+            </footer>
           </section>
         </div>
       </div>
     </section>
   </main>
 </div>
+
+<dialog class="layout-dialog" id="layoutPagePicker" aria-labelledby="layoutPickerTitle">
+  <header>
+    <h2 id="layoutPickerTitle">选择古籍页</h2>
+    <form method="dialog"><button class="btn" type="submit">关闭</button></form>
+  </header>
+  <input type="search" id="layoutPickerSearch" aria-label="搜索古籍页" placeholder="搜索书名或页码，如 p22" autofocus>
+  <ul class="layout-page-list" id="layoutPickerList"></ul>
+  <p id="layoutPickerMessage" class="layout-desk-message" role="status"></p>
+  <button type="button" class="btn primary" id="layoutPickerCreate" hidden>去断句排版</button>
+</dialog>
 
 <dialog class="cr-tool-dialog" id="crToolDialog" aria-labelledby="crToolTitle">
   <header class="cr-tool-dialog-head">
@@ -2285,7 +2596,7 @@
 
 <dialog class="excerpt-dialog" id="excerptCapture" aria-labelledby="excerptCaptureTitle">
   <form id="excerptCaptureForm">
-    <h2 id="excerptCaptureTitle">加入古籍收藏</h2>
+    <h2 id="excerptCaptureTitle">加入资料收藏</h2>
     <p class="excerpt-source" id="excerptCaptureSource"></p>
     <blockquote id="excerptCaptureQuote"></blockquote>
     <label>保存到专题<select id="excerptDestination"></select></label>
@@ -2302,12 +2613,13 @@
 <dialog class="excerpt-dialog" id="excerptEdit" aria-labelledby="excerptEditTitle">
   <form id="excerptEditForm">
     <h2 id="excerptEditTitle"></h2>
+    <label id="excerptMoveField" hidden>目标专题<select id="excerptMoveDestination"></select></label>
     <label id="excerptNameField">专题名称<input type="text" id="excerptName" maxlength="80"></label>
     <label id="excerptNoteField">个人笔记<textarea id="excerptNote" rows="6" maxlength="4000"></textarea></label>
     <p class="excerpt-error" role="status"></p>
     <div class="excerpt-actions">
       <button type="button" class="btn" data-excerpt-close>取消</button>
-      <button type="submit" class="btn primary">保存</button>
+      <button type="submit" class="btn primary" id="excerptEditSubmit">保存</button>
     </div>
   </form>
 </dialog>
@@ -2333,7 +2645,7 @@
 <div class="fb-mask" id="fbMask" hidden>
   <div class="fb-panel" role="dialog" aria-modal="true" aria-labelledby="fbTitle">
     <header class="fb-hd">
-      <div class="fb-title-row">
+      <div class="fb-title-row layout-masthead">
         <h2 id="fbTitle">意见反馈</h2>
         <button type="button" class="btn xs" id="btnFbClose">关闭</button>
       </div>
@@ -2460,14 +2772,16 @@
   </div>
 </dialog>
 <script src="/static/knowledge-explorer.js?v=20261202-2" defer></script>
-<script src="/static/workbench-image.js" defer></script>
+<script src="/static/workbench-image.js?v=20261202-2" defer></script>
 <script src="/static/collation-review.js?v=3" defer></script>
 <script src="/static/guest-identity.js?v=3" defer></script>
-<script src="/static/workbench.js?v=book-text-1" defer></script>
-<script src="/static/excerpts-source.js?v=2" defer></script>
-<script src="/static/excerpts.js?v=6" defer></script>
-<script src="/static/plain-reading.js?v=workbench-4" defer></script>
-<script src="/static/chat-tools.js?v=2" defer></script>
-<script src="/static/workbench-views.js?v=book-text-1" defer></script>
+<script src="/static/workbench.js?v=book-layout-1" defer></script>
+<script src="/static/excerpts-source.js?v=collection-types-3" defer></script>
+<script src="/static/excerpts.js?v=collection-organize-1" defer></script>
+<script src="/static/reading-pronunciation.js?v=2" defer></script>
+<script src="/static/page-layout.js?v=reading-pronunciation-1" defer></script>
+<script src="/static/plain-reading.js?v=reading-pronunciation-1" defer></script>
+<script src="/static/chat-tools.js?v=4" defer></script>
+<script src="/static/workbench-views.js?v=book-layout-1" defer></script>
 </body>
 </html>

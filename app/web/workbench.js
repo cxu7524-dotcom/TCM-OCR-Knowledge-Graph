@@ -108,8 +108,8 @@ function strictEvidenceSources(page, sources, scope) {
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const VIEW_IDS = { recognize: "viewRecognize", smartqa: "viewSmartQA", graph: "viewGraph", chat: "viewChat", excerpts: "viewExcerpts", reading: "viewPlainReading" };
-const VIEW_NAMES = { recognize: "古籍识别", smartqa: "智能问答", graph: "知识图谱", chat: "聊天室", excerpts: "古籍收藏", reading: "古文今译" };
+const VIEW_IDS = { recognize: "viewRecognize", smartqa: "viewSmartQA", graph: "viewGraph", chat: "viewChat", excerpts: "viewExcerpts", reading: "viewPlainReading", layout: "viewPageLayout" };
+const VIEW_NAMES = { recognize: "古籍识别", smartqa: "智能问答", graph: "知识图谱", chat: "聊天室", excerpts: "资料收藏", reading: "古文今译", layout: "古籍断句排版" };
 const viewButtons = document.querySelectorAll(".topbar button[data-view]");
 const EMPTY_PAGE = { id: "", blocks: [], tables: [], entities: [], triples: [], unresolved: [], vlm_review_status: "not_run", vlm_review_audit: null, vlm_review_items: [] };
 const S = {
@@ -185,6 +185,7 @@ function toast(message) {
 }
 
 function switchView(view, updateUrl = true) {
+  if (S.view !== view) stopReadingSpeech();
   S.view = view;
   viewButtons.forEach(btn => {
     const active = btn.dataset.view === view;
@@ -203,7 +204,9 @@ function switchView(view, updateUrl = true) {
   }
   if (view === "chat") refreshChat();
   if (view === "excerpts") renderExcerpts();
-  if (view === "reading") showPlainReading(curPage());
+  if (view === "reading") showPlainReading(curPage(), { refresh: true });
+  if (view === "layout") showPageLayout();
+  else renderLibraryTitle();
   if (updateUrl) syncAddress();
 }
 
@@ -214,6 +217,16 @@ function syncAddress() {
   if (S.view === "recognize") url.searchParams.delete("view");
   else url.searchParams.set("view", S.view);
   if (S.view !== "excerpts") url.searchParams.delete("topic");
+  if (S.view === "graph") {
+    url.searchParams.set("graphScope", S.kgScope);
+    const graphId = graphSelection();
+    if (graphId) url.searchParams.set("graphItem", graphId);
+    else url.searchParams.delete("graphItem");
+  } else {
+    url.searchParams.delete("graphScope");
+    url.searchParams.delete("graphItem");
+  }
+  if (S.view !== "layout") url.searchParams.delete("layoutPage");
   if (S.view === "chat" && CR.room) url.searchParams.set("room", CR.room);
   else url.searchParams.delete("room");
   url.searchParams.delete("step");
@@ -245,10 +258,20 @@ viewButtons.forEach(btn => {
 const displayName = page => page.is_demo ? page.page_id + " · 示例" : page.page_id;
 const pageLabel = p => S.bookId && p.page_no ? "第 " + p.page_no + " 页" : "散页";
 
+function renderLibraryTitle(bookTitle) {
+  const layout = S.view === "layout";
+  const label = layout ? $("pageLayoutBook").textContent
+    : bookTitle || S.books.find(b => b.book_id === S.bookId)?.title ||
+      S.bookDetail?.book?.title || (S.bookId ? "当前书籍" : "未归属散页");
+  $("curPageShort").textContent = label;
+  $("btnLib").title = label;
+  $("btnLib").toggleAttribute("data-layout-context", layout);
+}
+
 function renderLibrary() {
   const listedBook = S.books.find(b => b.book_id === S.bookId);
   const title = listedBook?.title || S.bookDetail?.book?.title || (S.bookId ? "当前书籍" : "未归属散页");
-  $("curPageShort").textContent = title;
+  renderLibraryTitle(title);
   const books = S.bookId && !listedBook ? [...S.books, {book_id: S.bookId, title}] : S.books;
   const options = '<option value="">未归属散页</option>' + books.map(b =>
     '<option value="' + esc(b.book_id) + '">' + esc(b.title) + '</option>').join("");
@@ -266,14 +289,17 @@ function renderLibrary() {
     esc(p.engine || "") + "</span></button>").join("") ||
     '<p class="local-note">' + (search && !S.catalogLoading ? "没有匹配的古籍页" : emptyMessage) + "</p>";
 
+  const starred = excerptStarKeys();
   $("scanFilmstrip").innerHTML = S.pages.map(p => {
     const url = p.image_url || "";
     const thumbnail = url && !p.is_demo && !/\.tiff?$/i.test(p.image_path || "")
       ? '<img alt="" loading="lazy" src="' + esc(url) + '">' : "";
-    return '<button type="button" class="thumb-card ' + (p.page_id === S.pageId ? "cur" : "") +
-      '" data-page="' + esc(p.page_id) + '">' + thumbnail + '<span class="thumb-meta"><b>' +
-      esc(pageLabel(p)) + "</b><span>" + esc(p.page_id) +
-      "</span></span></button>";
+    const current = p.page_id === S.pageId;
+    const key = "page:" + p.page_id;
+    const caption = thumbnail + '<span class="thumb-meta"><b>' + esc(pageLabel(p)) + "</b><span>" + esc(p.page_id) + "</span></span>";
+    const star = !p.book_id && !p.is_demo ? excerptStarButton(key, "散页 " + p.page_id, starred.has(key), 'data-star-page="' + esc(p.page_id) + '"') : "";
+    return '<div class="thumb-card' + (current ? " cur" : "") + '"><button type="button" class="thumb-open" data-page="' +
+      esc(p.page_id) + '"' + (current ? ' aria-current="page"' : "") + '>' + caption + "</button>" + star + "</div>";
   }).join("") || '<p class="local-note">' + (S.catalogLoading ? emptyMessage : "上传扫描页或加载项目示例。") + '</p>';
 }
 $("librarySearch").oninput = renderLibrary;
@@ -283,11 +309,31 @@ function choosePage(event) {
   if (!button) return;
   closeLibrary();
   S.returnOrigin = null;
+  if (S.view === "layout") {
+    chooseLayoutPage(button.dataset.page);
+    return;
+  }
   if (S.view !== "reading") switchView("recognize");
   selectPage(button.dataset.page);
 }
 $("libList").onclick = choosePage;
-$("scanFilmstrip").onclick = choosePage;
+$("scanFilmstrip").onclick = async event => {
+  const star = event.target.closest("[data-star-page]");
+  if (!star) return choosePage(event);
+  const id = star.dataset.starPage;
+  const starKey = star.dataset.excerptStar;
+  if (excerptStarKeys().has(starKey)) return toggleExcerptStar({ starKey });
+  star.disabled = true;
+  try {
+    const page = await readPage(id);
+    const text = page.blocks.map(block => block.text).join("\n").trim();
+    if (!excerptStarKeys().has(starKey)) toggleExcerptStar({ kind: "page", page: id,
+      label: excerptPageLabel(id), text: text || "该散页暂无识别文字。",
+      sourceVersion: excerptPageVersion(page), starKey });
+  } catch (error) {
+    toast("无法收藏散页：" + error.message);
+  } finally { star.disabled = false; }
+};
 $("scanFilmstrip").addEventListener("error", e => {
   if (e.target.tagName === "IMG") e.target.remove();
 }, true);
@@ -299,10 +345,14 @@ async function refreshBooks() {
   if (ticket === S.booksTicket) { S.books = data.books || []; renderLibrary(); }
   return data;
 }
+function fetchBookCatalog(bookId) {
+  return bookId ? api("/api/books/" + encodeURIComponent(bookId))
+    : api(query("/api/pages", { book_id: "__unassigned__" }));
+}
+
 async function refreshCurrentBook() {
   const bookId = S.bookId, ticket = ++S.catalogTicket;
-  const data = bookId ? await api("/api/books/" + encodeURIComponent(bookId))
-    : await api(query("/api/pages", { book_id: "__unassigned__" }));
+  const data = await fetchBookCatalog(bookId);
   if (ticket !== S.catalogTicket || bookId !== S.bookId) return false;
   S.bookDetail = bookId ? data : null;
   S.pages = data.pages || [];
@@ -310,9 +360,9 @@ async function refreshCurrentBook() {
   renderPage();
   return true;
 }
-function setBookContext(bookId, pages = []) {
+function setBookContext(bookId, pages = [], bookDetail = null) {
   S.bookId = bookId || "";
-  S.bookDetail = null;
+  S.bookDetail = bookDetail;
   S.pages = pages;
   const ticket = ++S.catalogTicket;
   window.dispatchEvent(new CustomEvent("workbench:book-selected", { detail: { bookId: S.bookId } }));
@@ -554,7 +604,7 @@ async function readPage(id, { fresh = false } = {}) {
   return S.cachedPages.get(id);
 }
 
-async function selectPage(id, { lineIds = [], source = null, navigation = null, excerptRefs = [] } = {}) {
+async function selectPage(id, { lineIds = [], source = null, excerptRefs = [], navigation = null } = {}) {
   if (navigation === null) ++citationNavigation;
   const ticket = ++S.selection;
   S.pageId = id;
@@ -568,7 +618,8 @@ async function selectPage(id, { lineIds = [], source = null, navigation = null, 
   S.pageStatus = id ? "正在读取识别结果…" : "请上传扫描页或加载项目示例。";
   $("lineSearch").value = "";
   const url = new URL(location.href);
-  if (!excerptRefs.length && url.searchParams.has("excerpt")) {
+  if (!excerptRefs.length && (url.searchParams.has("excerpt") || url.searchParams.get("page") !== id)) {
+    if (url.searchParams.get("page") !== id) url.searchParams.delete("formula");
     url.searchParams.delete("excerpt");
     history.replaceState(null, "", url);
   }
@@ -1270,6 +1321,37 @@ function conditionEvidence(page, table, row) {
   return isStalePage(page) ? evidenceSources(page, sources, "加味条件") : strictEvidenceSources(page, sources, "加味条件");
 }
 
+function captureFormulaEntry(page, table) {
+  const name = String(table.rows?.[1]?.[0] ?? "").trim();
+  if (table.source_type !== "正文抽取" || !name) return;
+  const headings = table.rows[0].slice(1).map(String);
+  const readCell = (row, col) => {
+    const { indices, scope } = tableEvidence(page, table, row, col);
+    return {
+      text: String(table.rows[row]?.[col] ?? ""),
+      status: String(table.cell_statuses?.[row]?.[col] || ""),
+      scope,
+      refs: indices.map(index => page.blocks[index].line_id).filter(Boolean)
+    };
+  };
+  const nameField = readCell(1, 0);
+  const rows = table.rows.slice(1).map((_, index) => ({
+    cells: headings.map((__, col) => readCell(index + 1, col + 1)),
+    processing: String(table.row_processing?.[index + 1]?.value || "")
+  }));
+  const refs = [...new Set([nameField, ...rows.flatMap(row => row.cells)]
+    .filter(cell => cell.scope === "原文字段").flatMap(cell => cell.refs))];
+  const listed = S.pages.find(item => item.page_id === page.id);
+  const book = S.books.find(item => item.book_id === listed?.book_id);
+  const label = book && listed.page_no ? "《" + book.title + "》第 " + listed.page_no + " 页" : excerptPageLabel(page.id);
+  const formula = {
+    name, nameStatus: nameField.status, headers: headings, rows,
+    tableId: String(table.table_id || ""), continuation: String(table.continuation || "")
+  };
+  openExcerptCapture({ kind: "formula", page: page.id, refs, lines: refs, label, formula,
+    text: formulaExcerptText(formula), sourceVersion: excerptPageVersion(page) });
+}
+
 function renderTableTab() {
   const page = curPage();
   const hints = page.result?.formula_continuation_hints || [];
@@ -1322,10 +1404,13 @@ function renderTableTab() {
       ? '<button type="button" class="formula-title-btn formula-name" data-table="' + ti +
         '" data-row="1" data-col="0">' + esc(name) + "</button>"
       : "<b>" + esc(name || "方剂表 " + (ti + 1)) + "</b>";
-    return '<div class="formula-box"><div class="formula-hd">' + title +
+    const tableKey = ' data-formula-table="' + esc(table.table_id || "") + '"';
+    const collect = fromText && String(name || "").trim()
+      ? '<button type="button" class="btn xs formula-collect" data-collect-formula="' + ti + '">收藏方剂</button>' : "";
+    return '<div class="formula-box"' + tableKey + '><div class="formula-hd">' + title +
       '<span class="badge">' + esc(table.source_type || "原书表格") + "</span>" +
       (table.continuation === "可能续页" ? '<span class="badge gold">可能续页</span>' : "") +
-      '</div><table class="fangji-tbl">' + head + "<tbody>" + body + "</tbody></table></div>";
+      collect + '</div><table class="fangji-tbl">' + head + "<tbody>" + body + "</tbody></table></div>";
   }).join("") || '<p class="local-note">' + esc(S.pageStatus || "本页暂无方剂表") + "</p>";
 }
 
@@ -1351,9 +1436,14 @@ $("tableNotice").onclick = e => {
 };
 
 $("formulaWrap").onclick = e => {
-  const button = e.target.closest("button[data-table]");
+  const button = e.target.closest("button[data-table], button[data-collect-formula]");
   if (!button) return;
   const page = curPage();
+  if (button.dataset.collectFormula !== undefined) {
+    const table = page.tables[Number(button.dataset.collectFormula)];
+    if (table) captureFormulaEntry(page, table);
+    return;
+  }
   const { table: index, row, col } = button.dataset;
   const table = page.tables[+index];
   $("formulaWrap").querySelector(".sel")?.classList.remove("sel");
@@ -1638,7 +1728,8 @@ async function boot() {
     ({ "3": "graph", "4": "recognize" }[legacyStep] || "recognize");
   const view = Object.hasOwn(VIEW_NAMES, requestedView) ? requestedView : "recognize";
   if (room) CR.room = room;
-  switchStructTab(!excerptRefs.length && params.get("tab") === "audit" ? "audit" : "text");
+  const formulaTable = params.get("formula");
+  switchStructTab(formulaTable ? "table" : !excerptRefs.length && params.get("tab") === "audit" ? "audit" : "text");
   setQAOpen(window.innerWidth > 1050 || legacyStep === "4");
   $("uprogText").textContent = UPLOAD_HINT;
   initQuestions();
@@ -1671,7 +1762,17 @@ async function boot() {
       const shelf = pages.filter(item => (item.book_id || "") === bookId);
       if (bookId) shelf.sort((a, b) => a.page_no - b.page_no || a.page_id.localeCompare(b.page_id));
       setBookContext(bookId, shelf);
-      selectPage(page?.page_id || "", { excerptRefs });
+      const opened = await selectPage(page?.page_id || "", { excerptRefs });
+      if (opened && formulaTable && page?.page_id === requested) {
+        const target = [...$("formulaWrap").querySelectorAll("[data-formula-table]")]
+          .find(card => card.dataset.formulaTable === formulaTable);
+        if (target) {
+          target.classList.add("formula-linked");
+          target.scrollIntoView({ block: "nearest" });
+        } else {
+          toast("当前方剂表已更新，仍可从收藏查看保存时的方剂条目。");
+        }
+      }
       if (bookId) refreshCurrentBook().catch(() => {});
     } else {
       renderLibrary();
@@ -1681,12 +1782,19 @@ async function boot() {
     if (canInitialize()) {
       S.pageStatus = "古籍库读取失败：" + error.message;
       renderPage();
-      if (requested) selectPage(requested, { excerptRefs });
+      if (requested) await selectPage(requested, { excerptRefs });
     } else {
       renderLibrary();
     }
   }
   if (S.view === "graph") loadGraph();
-  else if (S.view === initialView) switchView(view);
+  else if (S.view === initialView) {
+    if (view === "graph" && ["cur", "book", "all"].includes(params.get("graphScope"))) {
+      showGraphScope(params.get("graphScope"), params.get("graphItem") || undefined);
+    } else {
+      switchView(view);
+      if (view === "layout" && params.get("layoutPage")) await chooseLayoutPage(params.get("layoutPage"));
+    }
+  }
 }
 

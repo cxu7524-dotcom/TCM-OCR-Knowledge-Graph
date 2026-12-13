@@ -6,6 +6,9 @@ const FB_FEATS = [
   { key: "ocr", name: "识别与方剂表", sub: "文字框 / 方表 / 待核" },
   { key: "graph", name: "图谱可视化", sub: "节点 / 关系 / 定位" },
   { key: "chat", name: "研习聊天室", sub: "主题房 / @古籍问答助手" },
+  { key: "collation", name: "人工校勘", sub: "原图对照 / 文字校勘 / 待核" },
+  { key: "layout", name: "断句排版", sub: "自动断句 / 段落 / 导出" },
+  { key: "reading", name: "古文今译", sub: "原文版本 / 白话译文 / 原图定位" },
   { key: "other", name: "其他建议", sub: "布局、投影对比度等" }
 ];
 const FB_TAGS = [
@@ -13,23 +16,35 @@ const FB_TAGS = [
   "答案偏长，想再精简", "识别偶有错字或待核", "字号/对比度可再调大", "入口还能更顺手"
 ];
 const FB_STAR_WORD = ["请选择星级", "1 分 · 很差", "2 分 · 一般", "3 分 · 还行", "4 分 · 满意", "5 分 · 很满意"];
-const FB = { feat: "ocr", rating: 0, tags: [], list: [] };
+const FB_VIEW_FEATS = {
+  recognize: "ocr", smartqa: "qa", graph: "graph", chat: "chat",
+  layout: "layout", reading: "reading", excerpts: "other"
+};
+const FB = { feat: "ocr", rating: 0, tags: [], list: [], view: null, hasDraft: false };
+
+const FB_KEY = "tcm.workbench.feedback";
+
+function readFeedbackRecords() {
+  const records = JSON.parse(localStorage.getItem(FB_KEY) || "[]");
+  if (!Array.isArray(records)) throw new Error("Invalid feedback records");
+  return records.filter(record => record && typeof record === "object");
+}
+
+function selectFeedbackFeature(feat) {
+  FB.feat = feat;
+  $("fbFeats").querySelectorAll(".fb-feat").forEach(button => {
+    const selected = button.dataset.k === feat;
+    button.classList.toggle("sel", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
+}
 
 function fbInit() {
-  try {
-    const saved = JSON.parse(localStorage.getItem("tcm.workbench.feedback") || "[]");
-    if (Array.isArray(saved)) FB.list = saved;
-  } catch (e) {}
+  try { FB.list = readFeedbackRecords(); } catch {}
 
   $("fbFeats").innerHTML = FB_FEATS.map(f => `<button type="button" class="fb-feat ${f.key === FB.feat ? "sel" : ""}" data-k="${f.key}" aria-pressed="${f.key === FB.feat}">${esc(f.name)}<small>${esc(f.sub)}</small></button>`).join("");
   $("fbFeats").querySelectorAll(".fb-feat").forEach(b => {
-    b.onclick = () => {
-      FB.feat = b.dataset.k;
-      $("fbFeats").querySelectorAll(".fb-feat").forEach(x => {
-        x.classList.toggle("sel", x === b);
-        x.setAttribute("aria-pressed", String(x === b));
-      });
-    };
+    b.onclick = () => selectFeedbackFeature(b.dataset.k);
   });
 
   const paintStars = () => {
@@ -41,7 +56,13 @@ function fbInit() {
     });
     $("fbStarHint").textContent = FB_STAR_WORD[FB.rating] || "";
   };
-  $("fbStars").querySelectorAll(".fb-star").forEach(s => { s.onclick = () => { FB.rating = +s.dataset.v; paintStars(); }; });
+  $("fbStars").querySelectorAll(".fb-star").forEach(star => {
+    star.onclick = () => {
+      FB.rating = Number(star.dataset.v);
+      FB.hasDraft = true;
+      paintStars();
+    };
+  });
   paintStars();
 
   $("fbTags").innerHTML = FB_TAGS.map((t, i) => `<button type="button" class="fb-tag" data-i="${i}" aria-pressed="false">${esc(t)}</button>`).join("");
@@ -51,13 +72,21 @@ function fbInit() {
       if (FB.tags.includes(t)) FB.tags = FB.tags.filter(x => x !== t);
       else if (FB.tags.length < 4) FB.tags.push(t);
       else { toast("最多选择 4 个快捷标签"); return; }
+      FB.hasDraft = true;
       b.classList.toggle("sel", FB.tags.includes(t));
       b.setAttribute("aria-pressed", String(FB.tags.includes(t)));
     };
   });
 
-  $("fbText").oninput = () => { $("fbCharCnt").textContent = $("fbText").value.length; };
+  $("fbText").oninput = () => {
+    FB.hasDraft = true;
+    $("fbCharCnt").textContent = $("fbText").value.length;
+  };
   const openFb = () => {
+    if (!FB.hasDraft || !(FB.rating || FB.tags.length || $("fbText").value.trim())) {
+      FB.view = S.view;
+      selectFeedbackFeature(FB_VIEW_FEATS[FB.view] || "other");
+    }
     $("fbMask").hidden = false;
     fbShowTab("form");
     fbRenderHist();
@@ -92,15 +121,23 @@ function fbInit() {
   $("btnFbSubmit").onclick = () => {
     if (!FB.rating) { toast("请先点选评分星级"); return; }
     const featName = FB_FEATS.find(f => f.key === FB.feat)?.name || "其他";
-    FB.list.unshift({
+    const feedback = {
       time: new Date().toLocaleString("zh-CN", { hour12: false }),
       feat: featName,
       rating: FB.rating,
       tags: [...FB.tags],
       text: $("fbText").value.trim() || "（未填写补充文字）",
-      view: VIEW_NAMES[S.view] || "古籍识别"
-    });
-    try { localStorage.setItem("tcm.workbench.feedback", JSON.stringify(FB.list.slice(0, 20))); } catch (e) {}
+      view: VIEW_NAMES[FB.view] || "古籍识别"
+    };
+    try {
+      const records = [feedback, ...readFeedbackRecords()];
+      localStorage.setItem(FB_KEY, JSON.stringify(records));
+      FB.list = records;
+    } catch {
+      toast("保存失败。已保留填写内容，可以重试。");
+      return;
+    }
+    FB.hasDraft = false;
     FB.tags = [];
     $("fbTags").querySelectorAll(".fb-tag").forEach(b => {
       b.classList.remove("sel");
@@ -130,7 +167,7 @@ function fbShowTab(tab) {
 function fbRenderHist() {
   $("fbHistCnt").textContent = FB.list.length;
   $("fbHistList").innerHTML = FB.list.length ? FB.list.map(it => {
-    const score = Math.max(0, Math.min(5, Number(it.rating) || 0));
+    const score = Math.floor(Math.max(0, Math.min(5, Number(it.rating) || 0)));
     const tags = Array.isArray(it.tags) ? it.tags : [];
     return `
     <article class="fb-hist-card">
@@ -150,6 +187,7 @@ let graphRun = 0;
 let graphRevision = 0;
 let graphExplorer = null;
 let graphData = null;
+let graphCollection = null;
 let graphKey = null;
 let graphSearchMapping = null;
 let usageMapping = {};
@@ -178,8 +216,10 @@ function showGraphScope(scope, id) {
   S.kgScope = scope;
   if (scope === "cur") S.kgPageId = id;
   if (scope === "book") S.kgBookId = id;
-  if (S.view === "graph") loadGraph();
-  else switchView("graph");
+  if (S.view === "graph") {
+    syncAddress();
+    loadGraph();
+  } else switchView("graph");
 }
 
 function graphPageTitle(page, bookTitle) {
@@ -218,8 +258,8 @@ async function loadGraph() {
   if (graphExplorer && graphKey === key) return;
 
   graphExplorer?.destroy();
-  graphExplorer = graphData = graphKey = null;
-  $("btnKgJson").disabled = true;
+  graphExplorer = graphData = graphKey = graphCollection = null;
+  $("btnKgCollect").disabled = $("btnKgJson").disabled = true;
   if (!id && scope !== "all") {
     host.textContent = scope === "cur" ? "请从上方选择一张已入库的古籍页。" : "请从上方选择一本书。";
     host.setAttribute("aria-busy", "false");
@@ -262,8 +302,9 @@ async function loadGraph() {
       openFull: openGraphCitation
     });
     graphData = graph;
+    graphCollection = { title, context, scope, id };
     graphKey = key;
-    $("btnKgJson").disabled = false;
+    $("btnKgCollect").disabled = $("btnKgJson").disabled = false;
   } catch (error) {
     if (current()) host.textContent = context + "图谱读取失败：" + error.message;
   } finally {
@@ -368,6 +409,14 @@ $("graphPickerChoices").onclick = event => {
   $("graphPicker").close();
   showGraphScope(graphPickerScope, button.dataset.choice);
 };
+$("btnKgCollect").onclick = () => {
+  if (!graphData || !graphCollection) return;
+  const { title, context, scope, id } = graphCollection;
+  openExcerptCapture({ kind: "graph", page: scope === "cur" ? id : "",
+    label: title + " · " + context + "图谱",
+    text: (graphData.nodes?.length || 0) + " 个节点，" + ((graphData.edges || graphData.links)?.length || 0) + " 条连接",
+    graphScope: scope, graphItem: id || "", graph: JSON.stringify(graphData) });
+};
 $("btnKgJson").onclick = () => {
   if (graphData) downloadJSON("古籍知识图谱.json", graphData);
 };
@@ -394,29 +443,103 @@ try {
 } catch {}
 let session = sessions[0] || newSession();
 let qaMode = "standard";
-const drawerQA = { turns: [] };
+const drawerQA = { id: "drawer-" + crypto.randomUUID(), turns: [] };
 const pendingQA = new Set();
 let pendingQAPage;
+let smartQaPageError = "";
 
 function newSession() {
   return { id: String(Date.now()) + "-" + Math.random().toString(36).slice(2), turns: [] };
 }
 function rememberSession(item) {
   sessions = [item, ...sessions.filter(s => s.id !== item.id)].slice(0, 8);
-  try { localStorage.setItem(SESSION_KEY, JSON.stringify(sessions.map(s => ({ ...s, turns: s.turns.filter(t => t.answer) })))); } catch {}
+  const records = sessions.map(item => ({
+    ...item,
+    turns: item.turns.filter(turn => turn.answer || turn.failedRequest).map(turn =>
+      turn.answer ? turn : { ...turn, error: turn.error || "上次问答未完成，可以重试。" })
+  }));
+  try { localStorage.setItem(SESSION_KEY, JSON.stringify(records)); } catch {}
 }
 function answerSources(answer) {
   if (answer.sources?.length) return answer.sources;
   return (answer.evidences || []).map((source, i) => ({ ...source, index: i + 1 }));
 }
 
-function renderAnswer(answer) {
+function renderSmartSources(sources, citationNumbers) {
+  const cited = [], related = [];
+  sources.forEach((source, i) => {
+    const number = Number(source.index) || i + 1;
+    const used = typeof source.cited === "boolean" ? source.cited : citationNumbers.has(number);
+    const legacy = /^(.*?)__p(\d+)$/u.exec(source.page_id || "");
+    const book = source.book || legacy?.[1];
+    const page = source.page_no > 0 ? source.page_no : legacy?.[2];
+    const place = book && page ? [book, "第 " + page + " 页"].join(" · ") :
+      source.label || [book, source.page_id].filter(Boolean).join(" · ") || "原文资料";
+    const line = source.line_span || source.line_id || source.line;
+    const quote = String(source.quote || "");
+    const card = '<article class="sq-source' + (used ? " sq-source-cited" : "") + '"><div class="sq-source-content">' +
+      '<span class="sq-source-index">[' + number + ']</span>' +
+      '<div class="sq-source-title">' + esc(place) +
+      (line ? ' <span class="sq-source-line">' + esc(line) + "</span>" : "") +
+      (used ? ' <span class="sq-citation-badge">正文已引用</span>' : "") + "</div>" +
+      (quote.trim() ? '<div class="sq-source-quote">' + esc(quote) + "</div>" : "") + "</div>" +
+      (source.page_id ? '<div class="sq-source-actions">' +
+        '<button type="button" class="btn xs sq-source-jump" data-source="' + i + '">核对原图</button>' +
+        (quote.trim() ? '<button type="button" class="btn xs" data-capture-source="' + i + '">加入收藏</button>' : "") +
+        "</div>" : "") + "</article>";
+    (used ? cited : related).push(card);
+  });
+  const visible = cited.length ? '<h3>原文出处</h3><div class="sq-source-grid">' + cited.join("") + "</div>" : "";
+  const additional = related.length ? '<details class="sq-related-sources"><summary>相关原文 <span class="sq-related-count">' +
+    related.length + ' 条</span></summary><div class="sq-source-grid">' + related.join("") + "</div></details>" : "";
+  return '<section class="sq-sources" aria-label="答复的原文资料">' + visible + additional + "</section>";
+}
+
+const LOCAL_QA_LANGUAGES = {
+  "en-US": { code: "en", label: "English", chat: "Ask AI…", search: "Ask about the collection…" },
+  "vi-VN": { code: "vi", label: "Tiếng Việt", chat: "Nhập câu hỏi cho AI…", search: "Nhập câu hỏi về sách cổ…" },
+  "th-TH": { code: "th", label: "ไทย", chat: "พิมพ์คำถามถึง AI…", search: "พิมพ์คำถามเกี่ยวกับตำราโบราณ…" },
+  "id-ID": { code: "id", label: "Bahasa Indonesia", chat: "Tanya AI…", search: "Tanya tentang naskah kuno…" },
+  "ms-MY": { code: "ms", label: "Bahasa Melayu", chat: "Tanya AI…", search: "Tanya tentang manuskrip lama…" },
+  "lo-LA": { code: "lo", label: "ລາວ", chat: "ຖາມ AI…", search: "ຖາມກ່ຽວກັບຕຳລາບູຮານ…" },
+  "my-MM": { code: "my", label: "မြန်မာ", chat: "AI ကို မေးပါ…", search: "ရှေးဟောင်းကျမ်းများအကြောင်း မေးပါ…" }
+};
+
+const QA_SCOPE_LABELS = { page: "本页检索", book: "全书检索", library: "全库检索" };
+
+function renderQaSearchTools(answer, busy, index) {
+  const scope = QA_SCOPE_LABELS[answer.scope];
+  if (!scope || ["about", "boundary"].includes(answer.backend)) return "";
+  const info = {
+    cited: "已找到原文出处",
+    related: "找到相关片段，原文依据仍不足。",
+    none: "当前范围未找到可核对的原文依据。"
+  }[answer.grounding_status];
+  const disabled = busy ? " disabled" : "";
+  const options = (answer.broader_scopes || []).filter(item =>
+    item.scope === "library" || (item.scope === "book" && item.book_id));
+  const actions = options.map((option, i) => '<button type="button" class="btn xs" data-qa-broaden="' + i + '"' +
+    disabled + ">" + (option.scope === "book" ? "扩大到全书" : "扩大到全库") + "</button>").join("");
+  const searchId = "sqSearchQuery-" + index;
+  const query = answer.search_question ? '<details class="sq-query-tools"><summary>本次中文检索词</summary>' +
+    '<form class="sq-query-edit" data-qa-search-edit><label class="visually-hidden" for="' + searchId + '">中文检索词</label>' +
+    '<input type="text" id="' + searchId + '" name="search" maxlength="1200" required value="' + esc(answer.search_question) + '"' + disabled + '>' +
+    '<button type="submit" class="btn xs"' + disabled + '>按修改重查</button></form></details>' : "";
+  return '<div class="sq-search-tools"><div class="sq-evidence-row" data-evidence="' + esc(answer.grounding_status || "") + '">' +
+    '<span class="sq-scope-label">' + scope + "</span>" + (info ? "<span>" + info + "</span>" : "") +
+    (actions ? '<div class="sq-broaden-actions">' + actions + "</div>" : "") + "</div>" + query + "</div>";
+}
+
+function renderAnswer(answer, smart = false, busy = false, index = 0) {
   const sources = answerSources(answer);
   const indices = new Map(sources.map((s, i) => [Number(s.index) || i + 1, i]));
-  const text = esc(answer.text || "").replace(/\[(\d+)\]/g, (raw, value) =>
-    indices.has(+value)
-      ? '<button type="button" class="loc-link" data-source="' + indices.get(+value) + '">' + raw + "</button>"
-      : raw);
+  const citationNumbers = new Set();
+  const text = esc(answer.text || "").replace(/\[(\d+)\]/g, (raw, value) => {
+    const number = +value;
+    if (!indices.has(number)) return raw;
+    citationNumbers.add(number);
+    return '<button type="button" class="loc-link" data-source="' + indices.get(number) + '">' + raw + "</button>";
+  });
   const check = answer.retrieval?.self_check;
   const retrievalLabel = { vector: "语义向量检索", keyword: "关键词检索", graph: "图谱检索" }[answer.retrieval?.retrieval_method];
   const answerType = {
@@ -429,6 +552,8 @@ function renderAnswer(answer) {
   }[answer.backend];
   const stats = [
     answer.refused ? "已拒答" : "",
+    Object.values(LOCAL_QA_LANGUAGES).find(item => item.code === answer.answer_language)?.label,
+    answer.translation_notice,
     answer.refused ? (answer.backend === "boundary" ? answerType : "") : answerType || answer.backend,
     Number.isFinite(answer.elapsed) ? answer.elapsed + " 秒" : "",
     check?.marked ? "自查标出 " + check.marked + " 句未获原文支持"
@@ -436,7 +561,8 @@ function renderAnswer(answer) {
   ].filter(Boolean);
   return (stats.length ? '<div class="local-note">' + esc(stats.join(" · ")) + "</div>" : "") +
     '<div class="answer-text">' + text + "</div>" +
-    (sources.length ? '<div class="src-list">' + sources.map((source, i) =>
+    (smart ? renderQaSearchTools(answer, busy, index) : "") +
+    (sources.length && smart ? renderSmartSources(sources, citationNumbers) : sources.length ? '<div class="src-list">' + sources.map((source, i) =>
       '<div class="src-entry"><button type="button" class="src-card" data-source="' + i + '"' + (source.page_id ? "" : " disabled") +
       "><b>[" + esc(source.index || i + 1) + "] " + esc([source.label || [source.book, source.page_id].filter(Boolean).join(" · "),
         source.line_span || source.line_id || source.line].filter(Boolean).join(" · ")) +
@@ -447,22 +573,67 @@ function renderAnswer(answer) {
       "</div>" : "");
 }
 
-function renderConversation(stream, item, directChat = false) {
+function renderConversation(stream, item, directChat = false, focusIndex = -1) {
+  const smart = stream.id === "sqStream";
+  const saved = excerptStarKeys();
+  const busy = pendingQA.has(item);
   const html = item.turns.map((turn, i) => '<div class="msg user"><div class="avatar">問</div>' +
     '<div class="bubble">' + esc(turn.question) + "</div></div>" + (turn.answer
     ? '<div class="msg ai" data-turn="' + i + '"><div class="avatar">醫</div><div class="bubble ' +
-      (turn.answer.refused ? "refused" : "") + '">' + renderAnswer(turn.answer) + "</div></div>"
-    : '<div class="msg ai"><div class="avatar">醫</div><div class="bubble">' +
-      esc(turn.error || (turn.scope === "chat" ? "本机模型正在回复…" : "正在检索古籍…")) + "</div></div>")).join("");
-  stream.innerHTML = html || '<p class="local-note">' +
-    (directChat ? "可以闲聊，也可以问古籍术语和背景。" : "提问后可点击引用或出处卡片核对原文。") + "</p>";
-  stream.scrollTop = stream.scrollHeight;
+      (turn.answer.refused ? "refused" : "") + '">' + excerptStarButton("qa:" + item.id + ":" + i, "本条问答", saved.has("qa:" + item.id + ":" + i), "data-qa-star") + renderAnswer(turn.answer, smart, busy, i) + "</div></div>"
+    : '<div class="msg ai" data-turn="' + i + '"><div class="avatar">醫</div><div class="bubble">' +
+      esc(turn.error || (turn.scope === "chat" ? "本机模型正在回复…" : "正在检索古籍…")) +
+      (smart && turn.error && turn.failedRequest ? '<div class="sq-retry-actions"><button type="button" class="btn xs" data-qa-retry' +
+        (busy ? " disabled" : "") + '>重试</button></div>' : "") + "</div></div>")).join("");
+  const hint = directChat ? "可以闲聊，也可以问古籍术语和背景。" : "提问后，可点击引用编号核对原文。";
+  stream.innerHTML = html || (smart
+    ? '<div class="sq-empty"><span class="layout-bookmark" aria-hidden="true"></span><strong>' +
+      (directChat ? "和 AI 聊聊" : "你想查哪一段古籍？") + "</strong><p>" + hint + "</p></div>"
+    : '<p class="local-note">提问后可点击引用或出处卡片核对原文。</p>');
+  const questions = smart ? Array.from(stream.querySelectorAll(".msg.user")) : [];
+  const latest = questions[focusIndex] || questions.at(-1);
+  stream.scrollTop = latest
+    ? latest.getBoundingClientRect().top - stream.getBoundingClientRect().top + stream.scrollTop - 15
+    : stream.scrollHeight;
   stream.onclick = e => {
-    const button = e.target.closest("[data-source], [data-capture-source]");
+    const button = e.target.closest("[data-source], [data-capture-source], [data-qa-broaden], [data-qa-star], [data-qa-retry]");
     if (!button) return;
-    const turn = item.turns[+button.closest("[data-turn]").dataset.turn];
-    actOnAnswerSource(button, answerSources(turn.answer));
+    const index = Number(button.closest("[data-turn]")?.dataset.turn);
+    const turn = item.turns[index];
+    if (button.hasAttribute("data-qa-retry")) {
+      if (item === session && turn?.error && turn.failedRequest && !pendingQA.has(item)) {
+        sendQuestionTurn(item, turn, turn.failedRequest, true);
+      }
+      return;
+    }
+    if (!turn?.answer) return;
+    if (button.hasAttribute("data-qa-star")) {
+      captureQaAnswer(turn.question, turn.answer, button.dataset.excerptStar);
+    } else if (button.hasAttribute("data-qa-broaden")) {
+      const target = turn.answer.broader_scopes[Number(button.dataset.qaBroaden)];
+      if (target) retrySmartQuestion(item, index, { scope: target.scope, bookId: target.book_id });
+    } else {
+      actOnAnswerSource(button, answerSources(turn.answer));
+    }
   };
+  stream.onsubmit = e => {
+    if (!e.target.matches("[data-qa-search-edit]")) return;
+    e.preventDefault();
+    const index = Number(e.target.closest("[data-turn]")?.dataset.turn);
+    const search = e.target.elements.search.value.trim();
+    if (!/[\u3400-\u9fff]/u.test(search)) return toast("请输入含汉字的中文检索词。");
+    retrySmartQuestion(item, index, { search });
+  };
+}
+
+async function actOnAnswerSource(button, sources) {
+  if (button.hasAttribute("data-capture-source")) {
+    button.disabled = true;
+    try { await captureAnswerSource(sources[+button.dataset.captureSource]); }
+    finally { button.disabled = false; }
+  } else {
+    await jumpToCitation(sources[+button.dataset.source]);
+  }
 }
 
 let smartQaPages = null, smartQaPageRequest = 0;
@@ -479,34 +650,24 @@ async function refreshSmartQaPages() {
   }
 }
 
-async function actOnAnswerSource(button, sources) {
-  if (button.hasAttribute("data-capture-source")) {
-    button.disabled = true;
-    try { await captureAnswerSource(sources[+button.dataset.captureSource]); }
-    finally { button.disabled = false; }
-  } else {
-    await jumpToCitation(sources[+button.dataset.source]);
-  }
-}
-
-function renderSmartQA() {
+function renderSmartQA(focusIndex = -1) {
   const list = $("sqHistList");
   $("sqHistCnt").textContent = sessions.length;
   list.innerHTML = sessions.map((item, i) => {
     const title = item.turns[0]?.question || "新对话";
     return '<button type="button" class="btn xs session-button ' + (item === session ? "active" : "") +
-      '" data-session="' + i + '">' + esc(title) + "</button>";
+      '" data-session="' + i + '" aria-pressed="' + (item === session) + '" title="' + esc(title) + '">' + esc(title) + "</button>";
   }).join("") || '<p class="local-note">暂无对话记录。</p>';
   $("btnSqExport").disabled = !session.turns.some(t => t.answer);
   $("sqScope").querySelector('[value="book"]').disabled = !S.bookId;
-  if (!S.bookId && $("sqScope").value === "book") $("sqScope").value = "library";
+  if (!S.bookId && $("sqScope").value === "book" && !pendingQAPage) $("sqScope").value = "library";
   const scope = $("sqScope").value;
-  $("btnSqSend").disabled = pendingQA.has(session) || (scope === "current" && Boolean(pendingQAPage));
+  $("btnSqSend").disabled = pendingQA.has(session) || ((scope === "current" || scope === "book") && Boolean(pendingQAPage));
   const directChat = scope === "chat";
   const pageControls = $("sqPageControls");
   pageControls.hidden = scope !== "current";
   if (!pageControls.hidden) {
-    const pick = $("sqPagePick"), currentId = curPage().id || S.pageId || "";
+    const pick = $("sqPagePick"), currentId = pendingQAPage?.id ?? (curPage().id || S.pageId || "");
     const pages = (smartQaPages || S.pages || []).filter(page => page.page_id);
     pick.innerHTML = '<option value="">请选择古籍页</option>' + pages.map(page =>
       '<option value="' + esc(page.page_id) + '">' + esc(displayName(page)) + "</option>").join("");
@@ -515,18 +676,23 @@ function renderSmartQA() {
     }
     pick.value = currentId;
     $("sqPageBadge").textContent = pendingQAPage ? "加载中" : curPage().id ? "已指定" : "未指定";
+    const error = $("sqPageError");
+    error.textContent = smartQaPageError;
+    error.hidden = !smartQaPageError;
   }
   $("sqIndexBadge").hidden = directChat;
   $("sqPresets").hidden = directChat;
   $("sqInput").placeholder = directChat ? "输入你想和 AI 聊的问题…" : "向古籍知识库提问…";
+  const language = LOCAL_QA_LANGUAGES[$("sqVoiceLang").value];
+  if (language) $("sqInput").placeholder = directChat ? language.chat : language.search;
   setMode(qaMode);
-  renderConversation($("sqStream"), session, directChat);
+  renderConversation($("sqStream"), session, directChat, focusIndex);
 }
 
 function setMode(mode) {
   qaMode = mode;
   const directChat = $("sqScope").value === "chat";
-  $("sqModeTitle").textContent = directChat ? "本机模型" : "回答模式（三档）";
+  $("sqModeTitle").textContent = directChat ? "本机模型" : "回答模式";
   $("sqModes").hidden = directChat;
   $("sqCurModeChip").textContent = directChat ? "直接与 AI 对话" : "当前：" + QA_MODES[mode].label;
   $("sqModeNote").textContent = directChat ? "直接由本机模型回答，未检索古籍库。" : QA_MODES[mode].note;
@@ -554,23 +720,50 @@ $("btnSqNew").onclick = () => {
 };
 
 $("sqScope").onchange = () => renderSmartQA();
+$("sqVoiceLang").onchange = () => renderSmartQA();
 
 $("sqPagePick").onchange = async () => {
   const id = $("sqPagePick").value;
-  const change = {};
+  const change = { id };
+  const selection = S.selection, catalogTicket = S.catalogTicket;
+  const canApply = () => pendingQAPage === change && S.view === "smartqa" &&
+    S.selection === selection && S.catalogTicket === catalogTicket;
   pendingQAPage = change;
-  const loading = (async () => {
-    const page = (smartQaPages || S.pages).find(item => item.page_id === id);
-    const bookId = page?.book_id || "";
-    if (page && bookId !== S.bookId && !await switchBook(bookId, { selectFirst: false })) return;
+  smartQaPageError = "";
+  renderSmartQA();
+  try {
+    if (!id) {
+      await selectPage("");
+      return;
+    }
+    const listed = (smartQaPages || S.pages).find(item => item.page_id === id);
+    const page = await readPage(id);
+    if (!canApply()) return;
+    const bookId = page.book_id ?? listed?.book_id ?? "";
+    const catalog = bookId !== S.bookId ? await fetchBookCatalog(bookId) : null;
+    if (!canApply()) return;
+    if (catalog) {
+      const pages = catalog.pages || [];
+      if (!pages.some(item => item.page_id === id)) throw new Error("该页已移出这本书，请重新选择。");
+      for (const entry of pages) S.graphPages.set(entry.page_id, entry);
+      setBookContext(bookId, pages, bookId ? catalog : null);
+    }
+    S.returnOrigin = null;
     await selectPage(id);
-  })();
-  renderSmartQA();
-  await loading;
-  if (pendingQAPage !== change) return;
-  pendingQAPage = null;
-  renderSmartQA();
-  if (S.view === "smartqa" && $("sqScope").value === "current") $("sqInput").focus();
+  } catch (error) {
+    if (canApply()) {
+      const hint = curPage().id ? "已保留原来的古籍页。" : "请选择可用的古籍页。";
+      smartQaPageError = "选页失败。" + hint + " " + error.message;
+    }
+  } finally {
+    if (pendingQAPage === change) {
+      pendingQAPage = null;
+      if (S.view === "smartqa") {
+        renderSmartQA();
+        if ($("sqScope").value === "current" && !smartQaPageError) $("sqInput").focus();
+      }
+    }
+  }
 };
 $("btnSqExport").onclick = () => {
   const text = session.turns.filter(t => t.answer).map(t =>
@@ -581,43 +774,74 @@ $("btnSqExport").onclick = () => {
   downloadFile("古籍问答.md", "# 古籍问答\n\n" + text, "text/markdown;charset=utf-8");
 };
 
-async function askQuestion(question, smart) {
+function retrySmartQuestion(item, index, options) {
+  const turn = item.turns[index];
+  if (item !== session || !turn?.answer || pendingQA.has(item)) return;
+  const { answer } = turn;
+  const scope = options.scope || answer.scope;
+  const language = turn.language || answer.requested_answer_language ||
+    (answer.search_question && answer.answer_language !== "zh" ? answer.answer_language : "");
+  return askQuestion(turn.question, true, {
+    index, scope, language,
+    pageId: scope === "page" ? answer.page_id : "",
+    bookId: scope === "book" ? options.bookId || answer.book_id || turn.bookId : "",
+    mode: answer.qa_mode || turn.mode || qaMode,
+    search: language ? options.search || answer.search_question : ""
+  });
+}
+
+async function askQuestion(question, smart, retry = null) {
   question = question.trim();
   if (!question) return;
   const item = smart ? session : drawerQA;
-  const pageId = curPage().id;
+  const pageId = retry ? retry.pageId : curPage().id;
+  const bookId = retry ? retry.bookId : S.bookId;
   // 智能问答按「检索范围」；右侧可溯源问答抽屉保持原来的当前页语义。
   const choice = smart ? $("sqScope").value : (pageId ? "current" : "library");
-  if (pendingQA.has(item) || (smart && choice === "current" && pendingQAPage)) return;
-  const scope = choice === "current" ? "page" : choice;
+  if (pendingQA.has(item) || (!retry && smart && (choice === "current" || choice === "book") && pendingQAPage)) return;
+  const scope = retry?.scope || (choice === "current" ? "page" : choice);
   if (scope === "page" && !pageId) return toast("请先选择古籍页。");
-  const history = item.turns.filter(t => t.answer && ((t.answer.scope === "chat") === (scope === "chat"))).slice(-3).flatMap(t => [
-    { role: "user", content: t.question }, { role: "assistant", content: t.answer.text }
+  if (scope === "book" && !bookId) return toast("请先选择书籍。");
+  const priorTurns = retry ? item.turns.slice(0, retry.index) : item.turns;
+  const history = priorTurns.filter(t => t.answer && ((t.answer.scope === "chat") === (scope === "chat"))).slice(-3).flatMap(t => [
+    { role: "user", content: t.answer.search_question || t.question }, { role: "assistant", content: t.answer.text }
   ]);
-  const turn = { question, scope };
+  const language = retry ? retry.language : LOCAL_QA_LANGUAGES[$(smart ? "sqVoiceLang" : "voiceLang").value]?.code;
+  const mode = retry?.mode || (smart ? qaMode : "standard");
+  const turn = { question, scope, language, mode, bookId };
   item.turns.push(turn);
+  if (!retry) $(smart ? "sqInput" : "qaInput").value = "";
+  return sendQuestionTurn(item, turn, {
+    question, history, mode, scope,
+    ...(language ? { answer_language: language } : {}),
+    ...(retry?.search ? { search_override: retry.search } : {}),
+    ...(scope === "book" ? { book_id: bookId } : scope === "page" ? { page_id: pageId } : {})
+  }, smart);
+}
+
+async function sendQuestionTurn(item, turn, request, smart) {
+  delete turn.error;
   pendingQA.add(item);
+  if (smart) {
+    turn.failedRequest = request;
+    rememberSession(item);
+  }
   const refresh = () => {
-    if (smart) renderSmartQA();
+    if (smart) renderSmartQA(session === item ? item.turns.indexOf(turn) : -1);
     else {
       $("btnSendQA").disabled = pendingQA.has(item);
       renderConversation($("qaStream"), item);
     }
   };
-  const input = $(smart ? "sqInput" : "qaInput");
-  input.value = "";
   refresh();
   try {
-    turn.answer = await post("/api/qa", {
-      question, history, mode: smart ? qaMode : "standard",
-      scope,
-      ...(scope === "book" ? { book_id: S.bookId } : scope === "page" ? { page_id: pageId } : {})
-    });
-    if (smart) rememberSession(item);
+    turn.answer = await post("/api/qa", request);
+    delete turn.failedRequest;
   } catch (error) {
     turn.error = "问答失败：" + error.message;
   } finally {
     pendingQA.delete(item);
+    if (smart) rememberSession(item);
     refresh();
   }
 }
@@ -684,7 +908,7 @@ function bindVoice({ button, input, language, bar, note, cancel }) {
     recording = null;
     reset();
   }
-  async function startLocal(ticket) {
+  async function startLocal(ticket, locale) {
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
       reset();
       return toast("此浏览器不支持录音，请输入文字。");
@@ -707,10 +931,12 @@ function bindVoice({ button, input, language, bar, note, cancel }) {
         const mime = recorder.mimeType || "audio/webm";
         const ext = mime.includes("ogg") ? "ogg" : mime.includes("mp4") ? "m4a" : "webm";
         data.append("file", new Blob(chunks, { type: mime }), "录音." + ext);
-        data.append("lang", { "zh-CN": "zh", "yue-Hant-HK": "yue", "en-US": "en" }[$(language).value]);
+        data.append("lang", LOCAL_QA_LANGUAGES[locale]?.code || { "zh-CN": "zh", "yue-Hant-HK": "yue" }[locale]);
         try {
           const result = await api("/api/asr", { method: "POST", body: data });
-          if (ticket === generation && result.text) $(input).value = result.text;
+          if (ticket !== generation) return;
+          if (result.text) $(input).value = result.text;
+          else toast("未识别到文字，请再试一次。");
         } catch (error) { if (ticket === generation) toast(error.message); }
       };
       recorder.start();
@@ -732,10 +958,11 @@ function bindVoice({ button, input, language, bar, note, cancel }) {
     $(button).classList.add("rec");
     $(note).textContent = "正在开启语音输入…";
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) return startLocal(ticket);
+    const locale = $(language).value;
+    if ((LOCAL_QA_LANGUAGES[locale] && locale !== "en-US") || !SpeechRecognition) return startLocal(ticket, locale);
     const speech = new SpeechRecognition();
     recognition = speech;
-    speech.lang = $(language).value;
+    speech.lang = locale;
     speech.onstart = () => { $(note).textContent = "正在聆听，再点麦克风结束。"; };
     speech.onresult = e => { if (ticket === generation) $(input).value = e.results[0][0].transcript; };
     let fallback = false;
@@ -744,7 +971,7 @@ function bindVoice({ button, input, language, bar, note, cancel }) {
       if (e.error === "network" || e.error === "service-not-allowed") {
         fallback = true;
         recognition = null;
-        startLocal(ticket);
+        startLocal(ticket, locale);
       } else if (e.error !== "aborted") toast("语音识别失败：" + e.error);
     };
     speech.onend = () => {
@@ -752,7 +979,7 @@ function bindVoice({ button, input, language, bar, note, cancel }) {
       if (!fallback && ticket === generation) reset();
     };
     try { speech.start(); }
-    catch { recognition = null; startLocal(ticket); }
+    catch { recognition = null; startLocal(ticket, locale); }
   };
   $(cancel).onclick = () => {
     generation++;
@@ -768,9 +995,31 @@ bindVoice({ button: "btnSqMic", input: "sqInput", language: "sqVoiceLang", bar: 
 
 
 const CR = {
-  id: window.tcmGuest.current(), room: "", rooms: [], messages: [], cursor: 0, reply: null,
-  selection: 0, invites: new Map(), pending: false, notice: null, members: [], highlighted: null
+  id: window.tcmGuest.current(), room: "", rooms: [], messages: [], cursor: 0,
+  selection: 0, invites: new Map(), drafts: new Map(), pending: false, notice: null, members: [], highlighted: null
 };
+const emptyChatDraft = { text: "", reply: null };
+
+function currentChatDraft() {
+  return CR.drafts.get(CR.room) || emptyChatDraft;
+}
+
+function renderChatDraft() {
+  const { text, reply } = currentChatDraft();
+  const input = $("crInput");
+  if (input.value !== text) input.value = text;
+  $("crReplyBar").classList.toggle("show", Boolean(reply));
+  $("crReplyTxt").textContent = reply ? "引用：" + String(reply.q || reply.text).slice(0, 80) : "";
+}
+
+function updateChatDraft(text, reply = currentChatDraft().reply) {
+  if (!CR.room) return;
+  if (text || reply) CR.drafts.set(CR.room, { text, reply });
+  else CR.drafts.delete(CR.room);
+  renderChatDraft();
+}
+
+$("crInput").addEventListener("input", event => updateChatDraft(event.target.value));
 
 function renderRooms() {
   const selected = CR.rooms.find(room => room.id === CR.room);
@@ -812,7 +1061,6 @@ function selectRoom(id) {
   syncAddress();
   CR.messages = [];
   CR.cursor = 0;
-  CR.reply = null;
   CR.notice = null;
   CR.members = [];
   CR.highlighted = null;
@@ -820,7 +1068,7 @@ function selectRoom(id) {
   $("crMemberList").replaceChildren();
   $("crStatus").textContent = "";
   $("crMemberCnt").textContent = "0 在线";
-  renderChatReply();
+  renderChatDraft();
   renderRooms();
   renderChatMessages(true);
 }
@@ -837,15 +1085,18 @@ for (const id of ["crOfficialList", "crGuestList"]) {
 function renderChatMessages(scroll) {
   const stream = $("crStream");
   const bottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
+  const saved = excerptStarKeys();
   stream.innerHTML = CR.messages.map(msg => {
     const bot = msg.kind === "qa";
     const answer = { text: msg.text, refused: msg.refused, sources: msg.cites || [] };
+    const starKey = "chat:" + CR.room + ":" + msg.seq + ":" + (msg.at || 0);
     const clock = msg.at ? new Date(msg.at * 1000).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) : "";
     return '<article class="cr-msg' + (msg.id === CR.id ? " me" : "") + (bot ? " bot" : "") +
       (msg.seq === CR.highlighted ? " cr-search-hit" : "") + '" data-seq="' + esc(msg.seq) + '">' +
       '<div class="avatar" aria-hidden="true">' + (bot ? "醫" : "客") + '</div><div class="cr-body"><div class="cr-msg-hd"><b>' +
       esc(bot ? "古籍问答助手" : msg.name) + "</b><span>" + esc(clock) +
-      '</span><button type="button" class="btn xs" data-reply>引用</button></div><div class="cr-bubble">' +
+      '</span><button type="button" class="btn xs" data-reply>引用</button>' +
+      (bot ? excerptStarButton(starKey, "助手回答", saved.has(starKey), "data-chat-star") : "") + '</div><div class="cr-bubble">' +
       (msg.reply ? '<p class="local-note">引用 ' + esc(msg.reply_name) + " · " + esc(msg.reply_text) + "</p>" : "") +
       (bot ? "<b>" + esc(msg.q) + "</b>" + renderAnswer(answer) : '<div class="answer-text">' + esc(msg.text) + "</div>") +
       (msg.annotation ? CollationDiscussion.card(msg.annotation, msg.annotation_event).outerHTML : "") +
@@ -859,20 +1110,20 @@ $("crStream").onclick = e => {
   if (!article) return;
   const msg = CR.messages.find(row => row.seq === +article.dataset.seq);
   if (!msg) return;
+  const star = e.target.closest("[data-chat-star]");
+  if (star && msg.kind === "qa") {
+    captureQaAnswer(msg.q, { text: msg.text, sources: msg.cites || [] }, star.dataset.excerptStar, CR.room);
+    return;
+  }
   const cite = e.target.closest("[data-source], [data-capture-source]");
   if (cite) actOnAnswerSource(cite, msg.cites || []);
   if (e.target.closest("[data-reply]")) {
-    CR.reply = msg;
-    renderChatReply();
+    updateChatDraft(currentChatDraft().text, msg);
     $("crInput").focus();
   }
 };
 
-function renderChatReply() {
-  $("crReplyBar").classList.toggle("show", Boolean(CR.reply));
-  $("crReplyTxt").textContent = CR.reply ? "引用：" + String(CR.reply.q || CR.reply.text).slice(0, 80) : "";
-}
-$("btnCrCancelReply").onclick = () => { CR.reply = null; renderChatReply(); };
+$("btnCrCancelReply").onclick = () => updateChatDraft(currentChatDraft().text, null);
 
 function renderInvites() {
   $("crInvites").innerHTML = [...CR.invites.values()].map(invite =>
@@ -966,18 +1217,17 @@ async function sendChat(text, ask = false) {
     text = text.slice(botPrefix.length).trim();
   }
   if (!text || !CR.room || CR.pending) return;
-  const room = CR.room;
-  const selection = CR.selection;
+  const identity = { room: CR.room, id: CR.id };
+  const drafts = CR.drafts;
+  const draft = currentChatDraft();
   CR.pending = true;
   renderRooms();
   try {
-    const identity = { room, id: CR.id };
     if (ask) await post("/api/chat/ask", { ...identity, question: text, mode: "fast" });
-    else await post("/api/chat/send", { ...identity, text, reply: CR.reply?.seq });
-    if (selection === CR.selection) {
-      $("crInput").value = "";
-      CR.reply = null;
-      renderChatReply();
+    else await post("/api/chat/send", { ...identity, text, reply: draft.reply?.seq });
+    if (drafts.get(identity.room) === draft) {
+      drafts.delete(identity.room);
+      if (CR.drafts === drafts && CR.room === identity.room) renderChatDraft();
     }
     refreshChat();
   } catch (error) {
@@ -990,7 +1240,7 @@ async function sendChat(text, ask = false) {
 bindSend("crInput", "btnCrSend", sendChat);
 $("btnCrAskBot").onclick = () => {
   if (!$("crInput").value.trim()) {
-    $("crInput").value = "@古籍问答助手 ";
+    updateChatDraft("@古籍问答助手 ");
     return $("crInput").focus();
   }
   sendChat($("crInput").value, true);
@@ -1018,7 +1268,7 @@ document.addEventListener("tcm:guest", event => {
   CR.id = id;
   CR.rooms = [];
   CR.invites.clear();
-  $("crInput").value = "";
+  CR.drafts = new Map();
   renderInvites();
   selectRoom(CR.room);
   refreshChat();
@@ -1065,9 +1315,9 @@ $("demoBar").onclick = e => {
     $("sqInput").value = question;
     $("sqInput").focus();
   } else if (demo === "chat") {
-    CR.room = CR.room || "o-peiwu";
+    if (!CR.room) selectRoom("o-peiwu");
     switchView("chat");
-    $("crInput").value = "@古籍问答助手 " + question;
+    if (!currentChatDraft().text) updateChatDraft("@古籍问答助手 " + question);
     $("crInput").focus();
   }
 };

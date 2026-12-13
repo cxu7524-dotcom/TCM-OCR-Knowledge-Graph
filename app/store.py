@@ -87,7 +87,7 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
-SCHEMA_VERSION = "11"
+SCHEMA_VERSION = "12"
 
 DDL = """
 CREATE TABLE IF NOT EXISTS block_revisions (page_id TEXT NOT NULL, block_ref TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL, PRIMARY KEY(page_id,block_ref));
@@ -342,6 +342,16 @@ CREATE TABLE IF NOT EXISTS collation_reviews (
     revision INTEGER NOT NULL,
     PRIMARY KEY(page_id, scope, item_key)
 );
+
+CREATE TABLE IF NOT EXISTS page_layouts (
+    page_id TEXT NOT NULL REFERENCES pages(page_id) ON DELETE CASCADE,
+    content_version INTEGER NOT NULL,
+    line_ids TEXT NOT NULL,
+    text TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    previous_text TEXT,
+    PRIMARY KEY (page_id, content_version, line_ids)
+);
 """
 
 
@@ -370,10 +380,10 @@ def _schema_is_current(conn: sqlite3.Connection) -> bool:
                 ("table", "book_import_jobs"), ("table", "book_import_items"), ("table", "book_generations"),
                 ("index", "ix_import_jobs_book"), ("index", "ix_import_items_job"),
                 ("table", "block_revisions"), ("table", "vlm_review_events"),
-                ("index", "ux_vlm_review_events_request")}
+                ("index", "ux_vlm_review_events_request"), ("table", "page_layouts")}
     present = {(row[0], row[1]) for row in conn.execute(
         "SELECT type, name FROM sqlite_master WHERE tbl_name IN "
-        "('book_generations','book_curations','book_import_jobs','book_import_items','vlm_review_items','block_revisions','vlm_review_events')"
+        "('book_generations','book_curations','book_import_jobs','book_import_items','vlm_review_items','block_revisions','vlm_review_events','page_layouts')"
     )}
     # 早期 v7 数据库已有导入表，但没有页面重算字段。
     page_columns = {row[1] for row in conn.execute("PRAGMA table_info(pages)")}
@@ -381,6 +391,7 @@ def _schema_is_current(conn: sqlite3.Connection) -> bool:
             and "auto_extract" in {r[1] for r in conn.execute("PRAGMA table_info(book_import_jobs)")}
             and "failure_stage" in {r[1] for r in conn.execute("PRAGMA table_info(book_import_items)")}
             and "expected_block_revision" in {r[1] for r in conn.execute("PRAGMA table_info(vlm_review_items)")}
+            and "previous_text" in {r[1] for r in conn.execute("PRAGMA table_info(page_layouts)")}
             and "extract_status" in {r[1] for r in conn.execute("PRAGMA table_info(upload_requests)")})
 
 
@@ -411,6 +422,7 @@ def init_db() -> str:
                                      old_version is None or not str(old_version[0]).isdigit() or int(old_version[0]) < 8)
         _ensure_column(conn, "vlm_review_items", "expected_block_revision", "INTEGER")
         conn.execute("INSERT OR IGNORE INTO block_revisions SELECT page_id,block_ref,1,? FROM blocks WHERE kind<>'small_column_evidence'", (_now(),))
+        _ensure_column(conn, "page_layouts", "previous_text", "TEXT")
         _ensure_column(conn, "pages", "identity_token", "TEXT DEFAULT ''")
         _ensure_column(conn, "pages", "success_generation", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "pages", "book_id", "TEXT DEFAULT ''")
@@ -2991,6 +3003,80 @@ def content_version(page_id: str) -> int:
         if row is None:
             return 0
         return int(row[0] or 1)
+    finally:
+        conn.close()
+
+
+def page_ids_with_layouts() -> set[str]:
+    init_db()
+    conn = connect()
+    try:
+        return {row[0] for row in conn.execute("SELECT DISTINCT page_id FROM page_layouts")}
+    finally:
+        conn.close()
+
+
+def page_layouts(page_id: str, version: int) -> tuple[list[dict], list[dict]]:
+    """Current segments and the last punctuation version before this source revision."""
+    init_db()
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT p.content_version,p.line_ids,p.text,p.revision,p.previous_text FROM page_layouts p WHERE p.page_id=? "
+            "AND p.content_version=(SELECT MAX(v.content_version) FROM page_layouts v "
+            "WHERE v.page_id=p.page_id AND v.line_ids=p.line_ids AND v.content_version<=?) "
+            "ORDER BY p.content_version DESC,p.rowid",
+            (page_id, version),
+        ).fetchall()
+    finally:
+        conn.close()
+    current, stale = [], []
+    for row in rows:
+        item = {**dict(row), "line_ids": json.loads(row["line_ids"])}
+        (current if row["content_version"] == version else stale).append(item)
+    return current, stale
+
+
+def save_page_layout(page_id: str, version: int, line_ids: list[str], text: str,
+                     expected_revision: int, *, whole_page: bool = False) -> dict:
+    """Save an exact span without overwriting another tab or a neighboring span."""
+    init_db()
+    conn = connect()
+    key = json.dumps(line_ids, ensure_ascii=False, separators=(",", ":"))
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        page = conn.execute("SELECT content_version FROM pages WHERE page_id=?", (page_id,)).fetchone()
+        current = int(page[0] or 1) if page else 0
+        if version != current:
+            raise CollationConflict(version, current, "原文版本已更新，请刷新原文后重新断句。")
+        rows = conn.execute(
+            "SELECT line_ids,text,revision,previous_text FROM page_layouts WHERE page_id=? AND content_version=?",
+            (page_id, version),
+        ).fetchall()
+        previous = next((row for row in rows if row["line_ids"] == key), None)
+        revision = previous["revision"] if previous else 0
+        if previous and previous["text"] == text:
+            return {"line_ids": line_ids, "text": text, "revision": revision, "content_version": version,
+                    "previous_text": previous["previous_text"]}
+        if expected_revision != revision:
+            raise CollationConflict(expected_revision, revision, "该选段已在其他窗口更新，请重新载入。")
+        selected = set(line_ids)
+        if whole_page:
+            # A new full-page version takes precedence but retains previously saved spans.
+            revision = max((row["revision"] for row in rows), default=0)
+        elif any(row["line_ids"] != key and selected.intersection(json.loads(row["line_ids"])) for row in rows):
+            raise CollationError("选段与已保存的断句有重叠，请打开对应选段继续编辑。")
+        revision += 1
+        previous_text = previous["text"] if previous else None
+        conn.execute(
+            "INSERT INTO page_layouts(page_id,content_version,line_ids,text,revision,previous_text) VALUES(?,?,?,?,?,?) "
+            "ON CONFLICT(page_id,content_version,line_ids) DO UPDATE SET text=excluded.text,"
+            "revision=excluded.revision,previous_text=excluded.previous_text",
+            (page_id, version, key, text, revision, previous_text),
+        )
+        conn.commit()
+        return {"line_ids": line_ids, "text": text, "revision": revision, "content_version": version,
+                "previous_text": previous_text}
     finally:
         conn.close()
 

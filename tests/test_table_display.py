@@ -279,10 +279,20 @@ vm.runInNewContext(source + `
   renderTableTab();
   const html = $('formulaWrap').innerHTML;
   for (const value of ['加味条件', '条件加味', '若痛甚', '基础组成']) assert.ok(html.includes(value), value);
+  assert.ok(html.includes('data-collect-formula="0"'));
+  const click = button => $('formulaWrap').onclick({ target: { closest: selector => {
+    const attr = button.dataset.collectFormula !== undefined ? 'data-collect-formula' : 'data-table';
+    return selector.includes('[' + attr + ']') ? button : null;
+  } } });
+  let collected = null;
+  captureFormulaEntry = (page, table) => { collected = table; };
+  click({ dataset: { collectFormula: '0' } });
+  assert.strictEqual(collected, data.conditional);
+  assert.deepStrictEqual(Array.from(selected), []);
+  collected = null;
   const row = data.conditional.row_roles.indexOf('addition');
-  const button = { dataset: { table: '0', row: String(row), col: 'condition' },
-    classList: { add() {} } };
-  $('formulaWrap').onclick({ target: { closest: () => button } });
+  click({ dataset: { table: '0', row: String(row), col: 'condition' }, classList: { add() {} } });
+  assert.strictEqual(collected, null);
   assert.deepStrictEqual(Array.from(selected), ['c']);
   const trace = $('cellTraceBox').textContent;
   for (const value of ['若痛甚', '[0, 3]', '若痛甚加细辛一钱']) assert.ok(trace.includes(value), value);

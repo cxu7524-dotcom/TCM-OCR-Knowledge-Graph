@@ -75,7 +75,7 @@ from app import book_import
 from app import store, book_knowledge, book_export                        # noqa: E402
 from app.schemas import Answer, Block, BookCuration, Entity, GraphData, OCRResult, Triple, source_hash_of  # noqa: E402
 from app import collation as collate_mod                         # noqa: E402
-from app import plain_reading                                           # noqa: E402
+from app import page_layout, plain_reading                                           # noqa: E402
 from extract.rules import (candidate_triples,                           # noqa: E402
                            extract_all_audited,
                            extract_entities as candidate_entities)
@@ -108,9 +108,9 @@ from ocr import table as table_mod                                         # noq
 from ocr.recognize import get_adapter, rec_model_name, resolve_rec_model, det_model_name, resolve_det_model, det_backend_name   # noqa: E402
 from qa.disclaimer import DISCLAIMER, page_banner                          # noqa: E402
 from qa.disclaimer import out_of_scope_note, wrap                          # noqa: E402
+from qa import llm_client, prompt as qa_prompt, translation as qa_translation                            # noqa: E402
 from qa.generate import generate_answer, answer as qa_answer                                # noqa: E402
 from qa.graph_qa import book_curated_answer, detect_intent, graph_answer as graph_qa_answer     # noqa: E402
-from qa import llm_client, prompt as qa_prompt                            # noqa: E402
 from qa.index import build_index                                           # noqa: E402
 from qa.index import kick_rebuild, rebuild_now                             # noqa: E402
 from qa.retrieve import retrieve_with_trace
@@ -2396,6 +2396,15 @@ def _unresolved_payload(page_id: str, snap: Dict[str, Any],
             "unresolved_source": source, "unresolved_note": note}
 
 
+def _ocr_payload_blocks(page_id: str, snap: Dict[str, Any]) -> List[dict]:
+    # get_page() hydrates both current SQLite fields and matching OCR evidence
+    # in one read. An empty list is an authoritative deletion, not a fallback.
+    blocks = (snap.get("page") or {}).get("blocks")
+    if isinstance(blocks, list):
+        return blocks
+    return [b.to_dict() for b in store.get_blocks(page_id)]
+
+
 def _page_image_path(image_path: str) -> Path:
     path = store.allowed_page_image(image_path)
     if path is None:
@@ -2547,15 +2556,6 @@ async def vlm_review_page(page_id: str, include_confirmed: bool = False):
         raise HTTPException(status_code=500, detail="视觉大模型定点复核失败，原本地识别结果保持不变")
 
 
-def _ocr_payload_blocks(page_id: str, snap: Dict[str, Any]) -> List[dict]:
-    # get_page() hydrates both current SQLite fields and matching OCR evidence
-    # in one read. An empty list is an authoritative deletion, not a fallback.
-    blocks = (snap.get("page") or {}).get("blocks")
-    if isinstance(blocks, list):
-        return blocks
-    return [b.to_dict() for b in store.get_blocks(page_id)]
-
-
 @app.get("/api/pages/{page_id:path}/ocr")
 def get_ocr(page_id: str):
     snap = store.get_page(page_id)
@@ -2564,13 +2564,13 @@ def get_ocr(page_id: str):
     page = snap.get("page", {})
     blocks = _ocr_payload_blocks(page_id, snap)
     ocr_obj = OCRResult.from_dict(page)
-    image_record = store.page_image_record(page_id)
+    image = _page_image_payload(page)
     return {
         "page_id": page_id,
-        "image_url": _image_url(page_id, (image_record or {}).get("image_path")),
+        "image_url": image["url"] or None,
         "extraction": snap.get("extraction"),
         "page": page,
-        "image": _page_image_payload(page),
+        "image": image,
         "entities": snap.get("entities", []),
         "triples": snap.get("triples", []),
         "blocks": blocks,
@@ -2603,49 +2603,323 @@ def get_ocr(page_id: str):
     }
 
 
-@app.post("/api/pages/{page_id:path}/plain-reading")
-def read_plain_chinese(page_id: str, line_ids: List[str] = Body(...),
-                       content_version: int = Body(...)):
-    """Translate consecutive lines from the current published page version."""
-    if not 1 <= len(line_ids) <= plain_reading.MAX_LINES or len(set(line_ids)) != len(line_ids):
-        raise HTTPException(400, f"请选择 1 至 {plain_reading.MAX_LINES} 个连续文字块。")
+def _source_blocks(page_id: str, content_version: Optional[int] = None) -> tuple[int, list[dict]]:
     version = store.content_version(page_id)
-    snap = store.get_page(page_id)
-    if snap is None:
+    snapshot = store.get_page(page_id)
+    if not version or snapshot is None:
         raise HTTPException(404, "古籍页已不在库中。")
-    if version != content_version:
-        raise HTTPException(409, "原文版本已更新，请刷新页面后重新选择。")
-    blocks = _ocr_payload_blocks(page_id, snap)
+    blocks = _ocr_payload_blocks(page_id, snapshot)
+    if (content_version is not None and version != content_version) or store.content_version(page_id) != version:
+        raise HTTPException(409, "原文版本已更新，请刷新原文后重新选择。")
+    return version, blocks
+
+
+def _source_span(blocks: list[dict], line_ids: list[str], max_lines: int, max_chars: int) -> list[dict]:
+    if not 1 <= len(line_ids) <= max_lines or len(set(line_ids)) != len(line_ids) or "" in line_ids:
+        raise HTTPException(400, f"请选择 1 至 {max_lines} 个连续文字块。")
     selected_ids = set(line_ids)
     positions = [index for index, block in enumerate(blocks) if block.get("line_id") in selected_ids]
     if len(positions) != len(line_ids) or positions[-1] - positions[0] + 1 != len(positions):
         raise HTTPException(400, "请选择本页连续的文字块。")
     selected = [blocks[index] for index in positions]
+    if sum(len(block.get("text") or "") for block in selected) > max_chars:
+        raise HTTPException(400, f"选段超过 {max_chars} 字，请缩短选段。")
+    return selected
+
+
+def _layout_span(blocks: list[dict], line_ids: list[str]) -> list[dict]:
+    if line_ids and line_ids == [block["line_id"] for block in blocks]:
+        return blocks
+    return _source_span(blocks, line_ids, page_layout.MAX_LINES, page_layout.MAX_CHARS)
+
+
+@app.get("/api/pages/{page_id:path}/layout")
+def get_page_layout(page_id: str):
+    version, blocks = _source_blocks(page_id)
+    current, stale = store.page_layouts(page_id, version)
+    valid = []
+    for layout in current:
+        try:
+            selected = _layout_span(blocks, layout["line_ids"])
+            rows = page_layout.sentences(layout["text"], selected)
+            if [block["line_id"] for block in selected] != layout["line_ids"]:
+                raise ValueError("原文阅读顺序已改变。")
+        except (HTTPException, ValueError):
+            stale.append(layout)
+        else:
+            valid.append({**layout, "sentences": rows})
+    if store.content_version(page_id) != version:
+        raise HTTPException(409, "原文版本已更新，请刷新原文后重新选择。")
+    order = {block["line_id"]: index for index, block in enumerate(blocks)}
+    valid.sort(key=lambda item: order[item["line_ids"][0]])
+    page_line_ids = [block["line_id"] for block in blocks]
+    full = next((layout for layout in valid if layout["line_ids"] == page_line_ids), None)
+    batch_sources = ["\n".join(block.get("text") or "" for block in batch)
+                     for batch in page_layout.page_batches(blocks)]
+    return {"content_version": version, "segments": [full] if full else valid, "stale": [] if full else stale,
+            "whole_page": full is not None, "batch_count": len(batch_sources), "batch_sources": batch_sources}
+
+
+@app.get("/api/pages/{page_id:path}/layout/export")
+def export_page_layout(page_id: str, content_version: Optional[int] = None, revision: Optional[int] = None):
+    data = get_page_layout(page_id)
+    if not data["whole_page"]:
+        raise HTTPException(409, "请先保存当前正文版本的整页断句，再导出。")
+    saved = data["segments"][0]
+    if ((content_version is not None and content_version != data["content_version"]) or
+            (revision is not None and revision != saved["revision"])):
+        raise HTTPException(409, "断句版本已更新，请重新打开该页后导出。")
+    metadata = store.get_page_metadata(page_id)
+    if metadata is None:
+        raise HTTPException(404, "古籍页已不在库中。")
+    book = store.get_book(metadata["book_id"]) if metadata["book_id"] else None
+    legacy = re.fullmatch(r"(.+)__p([0-9]+)", page_id)
+    title = book.title if book else legacy[1] if legacy else ""
+    number = metadata["page_no"] or (legacy[2] if legacy else None)
+    source = f"《{title.strip('《》')}》" if title else f"页面 {page_id}"
+    if number:
+        source += f"，第 {number} 页"
+    elif title:
+        source += f"，页面 {page_id}"
+    filename_source = title or page_id
+    filename_source = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", filename_source)[:90].rstrip(" .")
+    page_tag = f"_第{number}页" if number else ""
+    filename = f"断句稿_{filename_source}{page_tag}.docx"
+    content = book_export.layout_docx(source, data["content_version"], saved["revision"], saved["text"])
+    return Response(content, media_type=book_export.DOCX_MEDIA_TYPE, headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename, safe=""),
+        "Cache-Control": "no-store",
+    })
+
+
+@app.get("/api/layout/pages")
+def list_layout_pages():
+    books = {book.book_id: book.title for book in store.list_books()}
+    saved_ids = store.page_ids_with_layouts()
+    pages = []
+    for page in store.list_pages():
+        page_id = page["page_id"]
+        status, sentence_count = "pending", 0
+        if page_id in saved_ids:
+            try:
+                layout = get_page_layout(page_id)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    continue
+                if exc.status_code != 409:
+                    raise
+                status = "review"
+            else:
+                if layout["whole_page"]:
+                    status = "complete"
+                    sentence_count = len(layout["segments"][0]["sentences"])
+                elif layout["stale"]:
+                    status = "review"
+        pages.append({"page_id": page_id, "book_id": page["book_id"], "book_title": books.get(page["book_id"], ""),
+                      "page_no": page["page_no"], "content_version": page["content_version"],
+                      "status": status, "sentence_count": sentence_count})
+    return {"pages": pages}
+
+
+def _layout_neighbor_pages(page_id: str) -> dict:
+    current = store.get_page_metadata(page_id)
+    if current is None:
+        raise HTTPException(404, "古籍页已不在库中。")
+    book_id = current.get("book_id")
+    number = current.get("page_no") or 0
+    if book_id and number:
+        candidates = [(page["page_no"], page["page_id"]) for page in store.list_pages(book_id)]
+    elif not book_id and (legacy := re.fullmatch(r"(.+)__p([0-9]+)", page_id)):
+        number = int(legacy.group(2))
+        pattern = re.compile(re.escape(legacy.group(1)) + r"__p([0-9]+)")
+        candidates = [(int(match.group(1)), page["page_id"]) for page in store.list_pages("__unassigned__")
+                      if (match := pattern.fullmatch(page["page_id"]))]
+    else:
+        return {}
+    neighbors = {}
+    for side, offset in (("previous", -1), ("next", 1)):
+        nearby = [neighbor_id for page_no, neighbor_id in candidates if page_no == number + offset]
+        if len(nearby) == 1 and number + offset > 0:
+            neighbors[side] = {"page_id": nearby[0], "page_no": number + offset}
+    return neighbors
+
+
+@app.get("/api/pages/{page_id:path}/layout/context")
+def get_layout_context(page_id: str):
+    return {"neighbors": _layout_neighbor_pages(page_id)}
+
+
+def _layout_boundary_context(neighbors: dict, *, first: bool, last: bool) -> dict:
+    context = {}
+    for side, allowed in (("previous", first), ("next", last)):
+        if allowed and side in neighbors:
+            page = neighbors[side]
+            text = "".join(block.text for block in _reference_blocks(page["page_id"])).strip()
+            if text:
+                key = "previous_page_end" if side == "previous" else "next_page_start"
+                context[key] = text[-100:] if side == "previous" else text[:100]
+    return context
+
+
+@app.post("/api/pages/{page_id:path}/layout/suggest")
+def suggest_page_layout(page_id: str, content_version: int = Body(...),
+                        line_ids: List[str] = Body(default=[]), batch_index: Optional[int] = Body(None, ge=0),
+                        with_page_context: bool = Body(False)):
+    version, blocks = _source_blocks(page_id, content_version)
+    if batch_index is None:
+        selected = _source_span(blocks, line_ids, page_layout.MAX_LINES, page_layout.MAX_CHARS)
+    else:
+        batches = page_layout.page_batches(blocks)
+        if batch_index >= len(batches):
+            raise HTTPException(400, "该页没有这个断句批次。")
+        selected = batches[batch_index]
+    original = "\n".join(block.get("text") or "" for block in selected)
+    if not page_layout.content_chars(original):
+        return {"text": original, "content_version": version}
+    if not CONFIG.llm.enabled or not CONFIG.llm.is_local():
+        raise HTTPException(503, "AI 断句需要启用本机大模型，可以先手动添加标点。")
+    needs_review = False
+    context = {}
+    if with_page_context and batch_index is not None and batch_index in (0, len(batches) - 1):
+        context = _layout_boundary_context(_layout_neighbor_pages(page_id),
+                                           first=batch_index == 0, last=batch_index == len(batches) - 1)
+    try:
+        text = page_layout.suggest(selected, context=context) if context else page_layout.suggest(selected)
+    except ValueError as exc:
+        if batch_index is None:
+            raise HTTPException(422, "模型改动了原文字序或标记，已保留你的编辑。可以重试或手动断句。") from exc
+        text, needs_review = original, True
+    if store.content_version(page_id) != version:
+        raise HTTPException(409, "原文版本已更新，请刷新原文后重新选择。")
+    if text is None:
+        if batch_index is None:
+            raise HTTPException(503, "本机模型未返回断句，可以重试或手动添加标点。")
+        text, needs_review = original, True
+    return {"text": text, "content_version": version, "needs_review": needs_review}
+
+
+@app.put("/api/pages/{page_id:path}/layout")
+def put_page_layout(page_id: str, content_version: int = Body(...), text: str = Body(...),
+                    expected_revision: int = Body(0, ge=0), whole_page: bool = Body(False),
+                    line_ids: List[str] = Body(default=[])):
+    version, blocks = _source_blocks(page_id, content_version)
+    selected = blocks if whole_page else _source_span(blocks, line_ids, page_layout.MAX_LINES, page_layout.MAX_CHARS)
+    max_length = max(2 * page_layout.MAX_CHARS, 4 * sum(len(block.get("text") or "") for block in selected))
+    if len(text) > max_length:
+        raise HTTPException(400, "断句正文过长，请核对多余的标点或空行。")
+    try:
+        rows = page_layout.sentences(text.strip(), selected)
+        saved = store.save_page_layout(page_id, version, [block["line_id"] for block in selected],
+                                       text.strip(), expected_revision, whole_page=whole_page)
+    except store.CollationConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {**saved, "sentences": rows}
+
+
+def _reading_line_reviews(page_id: str, blocks: list[dict]) -> list[dict]:
     reviews = store.get_collation_reviews(page_id).get("block", {})
     legacy = ((store.get_collation_draft(page_id) or {}).get("payload") or {}).get("marks") or {}
     lines = []
-    for block in selected:
+    for block in blocks:
         line_id = block["line_id"]
         key = block.get("block_ref") or line_id
-        review = reviews.get(key) or {}
-        status = review.get("status") or (legacy.get(key) or {}).get("status")
+        status = (reviews.get(key) or {}).get("status") or (legacy.get(key) or {}).get("status")
         confidence = float(block.get("conf") or 0)
         lines.append({"line_id": line_id, "text": block.get("text") or "",
                       "pending": status == "pending",
-                      "low_confidence": status != "confirmed" and 0 < confidence < 0.85,
-                      "skip_translation": status != "confirmed" and 0 < confidence < 0.5})
+                      "low_confidence": status != "confirmed" and 0 < confidence < 0.85})
+    return lines
+
+
+def _reading_layout(page_id: str, version: int, first_line: str, revision: Optional[int]) -> dict:
+    current, _ = store.page_layouts(page_id, version)
+    saved = max((item for item in current if item["line_ids"][0] == first_line),
+                key=lambda item: len(item["line_ids"]), default=None)
+    if not saved or saved["revision"] != revision:
+        raise HTTPException(409, "断句版已更新或需要复核，请重新载入后选择。")
+    return saved
+
+
+def _reading_layout_selection(page_id: str, blocks: list[dict], saved: dict,
+                              indices: list[int]) -> tuple[list[dict], dict]:
+    selected = _layout_span(blocks, saved["line_ids"])
+    if [block["line_id"] for block in selected] != saved["line_ids"]:
+        raise HTTPException(409, "原文阅读顺序已更新，请先复核断句。")
+    try:
+        rows = page_layout.sentences(saved["text"], selected)
+    except ValueError as exc:
+        raise HTTPException(409, "原文已更新，请先复核断句。") from exc
+    indices = sorted(indices)
+    if (not 1 <= len(indices) <= plain_reading.MAX_LINES or indices[0] < 0 or indices[-1] >= len(rows)
+            or indices != list(range(indices[0], indices[-1] + 1))):
+        raise HTTPException(400, f"请选择同一断句选段内连续的 1 至 {plain_reading.MAX_LINES} 句。")
+    by_id = {line["line_id"]: line for line in _reading_line_reviews(page_id, selected)}
+    flags = ("pending", "low_confidence")
+    lines = []
+    for index in indices:
+        row = rows[index]
+        reviews = [by_id[ref] for ref in row["line_ids"]]
+        lines.append({"line_id": str(index + 1), "text": row["text"], "source_line_ids": row["line_ids"],
+                      "review_line_ids": [line["line_id"] for line in reviews
+                                          if line["pending"] or line["low_confidence"]],
+                      **{flag: any(line[flag] for line in reviews) for flag in flags}})
+    def context_at(index: int) -> str:
+        if 0 <= index < len(rows) and not any(
+            by_id[ref]["pending"] for ref in rows[index]["line_ids"]
+        ):
+            return rows[index]["text"]
+        return ""
+    return lines, {"before": context_at(indices[0] - 1), "after": context_at(indices[-1] + 1)}
+
+
+@app.post("/api/reading/pinyin")
+def read_pinyin(texts: List[str] = Body(..., embed=True)):
+    """Return one pronunciation slot for each character, preserving punctuation offsets."""
+    if len(texts) > 1500 or sum(map(len, texts)) > 20000:
+        raise HTTPException(400, "注音文字过多，请缩短选段。")
+    try:
+        from opencc import OpenCC
+        from pypinyin import Style, lazy_pinyin
+    except ImportError as exc:
+        raise HTTPException(503, "本机尚未安装拼音组件。") from exc
+
+    simplify = OpenCC("t2s.json")
+    syllables = []
+    for text in texts:
+        simplified = simplify.convert(text)
+        source = simplified if len(simplified) == len(text) else text
+        syllables.append(lazy_pinyin(source, style=Style.TONE, errors=lambda chars: [""] * len(chars)))
+    return {"syllables": syllables}
+
+
+@app.post("/api/pages/{page_id:path}/plain-reading")
+def read_plain_chinese(page_id: str, content_version: int = Body(...),
+                       line_ids: List[str] = Body(default=[]), layout_start: Optional[str] = Body(None),
+                       layout_revision: Optional[int] = Body(None), sentence_indices: List[int] = Body(default=[])):
+    """Translate OCR lines or consecutive sentences from a confirmed layout."""
+    version, blocks = _source_blocks(page_id, content_version)
+    context = None
+    if layout_start is None:
+        selected = _source_span(blocks, line_ids, plain_reading.MAX_LINES, plain_reading.MAX_CHARS)
+        lines = _reading_line_reviews(page_id, selected)
+    else:
+        saved = _reading_layout(page_id, version, layout_start, layout_revision)
+        lines, context = _reading_layout_selection(page_id, blocks, saved, sentence_indices)
     if not any(line["text"].strip() for line in lines):
         raise HTTPException(400, "选段没有可以译读的文字。")
     if sum(len(line["text"]) for line in lines) > plain_reading.MAX_CHARS:
         raise HTTPException(400, f"选段超过 {plain_reading.MAX_CHARS} 字，请缩短选段。")
-    can_translate = any(line["text"].strip() and not line["skip_translation"] for line in lines)
-    if can_translate and (not CONFIG.llm.enabled or not CONFIG.llm.is_local()):
+    if not CONFIG.llm.enabled or not CONFIG.llm.is_local():
         raise HTTPException(503, "古文今译需要启用本机大模型。")
     if store.content_version(page_id) != version:
-        raise HTTPException(409, "原文版本已更新，请刷新页面后重新选择。")
-    result = plain_reading.translate_passage(lines)
+        raise HTTPException(409, "原文版本已更新，请刷新原文后重新选择。")
+    result = plain_reading.translate_passage(lines) if context is None else plain_reading.translate_passage(lines, context=context)
     if store.content_version(page_id) != version:
-        raise HTTPException(409, "原文版本已更新，请刷新页面后重新选择。")
+        raise HTTPException(409, "原文版本已更新，请刷新原文后重新选择。")
+    if layout_start is not None:
+        _reading_layout(page_id, version, layout_start, layout_revision)
     if result is None:
         raise HTTPException(503, "本机模型未返回可用译文，可以重试或缩短选段。")
     return {**result, "lines": lines, "content_version": version, "disclaimer": DISCLAIMER}
@@ -2689,11 +2963,11 @@ def _collation_labels(page_id: str) -> Dict[str, str]:
 
 
 def _page_image_file(page: Dict[str, Any]) -> Optional[Path]:
-    """Resolve a saved upload by filename in the current worktree."""
+    """Resolve a managed scan, including uploads from older worktrees."""
     raw = str(page.get("image_path") or "")
-    allowed = store.allowed_page_image(raw)
-    if allowed is not None and allowed.is_file():
-        return allowed
+    managed = store.allowed_page_image(raw)
+    if managed and managed.is_file():
+        return managed
     name = raw.replace("\\", "/").rsplit("/", 1)[-1]
     if Path(name).suffix.lower() not in ALLOWED_SUFFIXES:
         return None
@@ -3406,7 +3680,7 @@ def delete_collation_draft(page_id: str, draft_version: Optional[int] = None):
 
 @app.post("/api/pages/{page_id:path}/collation/preview")
 def preview_collation(page_id: str, payload: Dict[str, Any] = Body(default={})):
-    """不落库的影响预览：重抽取后会新增/消失哪些实体与关系。"""
+    """预览现有结构中引用待改文字的项目，不写入数据库。"""
     payload = payload or {}
     snap = store.get_page(page_id)
     if snap is None:
@@ -3760,7 +4034,7 @@ def get_graph(page_id: Optional[str] = None, book_id: Optional[str] = None,
 # ④ 可溯源问答
 # ------------------------------------------------------------------
 
-def _book_qa(question, snapshot, page_id, mode, history):
+def _book_qa(question, snapshot, page_id, mode, history, *, original_question="", language=None, exact_search=False):
     """用同一书籍快照逐页核验图谱，并限制原文和向量候选。"""
     pages = [entry for entry in snapshot["pages"]
              if not page_id or entry["page"]["page_id"] == page_id]
@@ -3796,6 +4070,7 @@ def _book_qa(question, snapshot, page_id, mode, history):
                          is_demo=all(entry["page"]["is_demo"] for entry in pages),
                          allowed_page_ids=ids,
                          snapshot_blocks={entry["page"]["page_id"]: entry["blocks"] for entry in pages},
+                         original_question=original_question, language=language, exact_search=exact_search,
                          page_labels={entry["page"]["page_id"]: (snapshot["book"].title, entry["page"]["page_no"])
                                       for entry in pages})
         if not rag.refused and (rag.sources or rag.evidences):
@@ -3841,7 +4116,10 @@ def ask(payload: Dict[str, Any] = Body(default={})):
     允许按配置补充通识。单页查询、指定出处查询和诊疗类请求遵守各自的回答边界。
     """
     payload = payload or {}
-    question = str(payload.get("question") or payload.get("q") or "").strip()
+    original_question = str(payload.get("question") or payload.get("q") or "").strip()
+    question = original_question
+    requested_language = str(payload.get("answer_language") or "").strip().lower()
+    language = qa_translation.LANGUAGES.get(requested_language)
     mode = str(payload.get("mode") or "standard").strip().lower()
     if mode not in ("fast", "standard", "expert"):
         mode = "standard"
@@ -3850,11 +4128,19 @@ def ask(payload: Dict[str, Any] = Body(default={})):
     snapshot = None
     requested_scope = str(payload.get("scope") or "").strip().lower()
     direct_chat = requested_scope == "chat"
+    search_override = ""
+    if "search_override" in payload:
+        value = payload["search_override"]
+        if not language or direct_chat or not original_question:
+            raise HTTPException(400, "只有外语古籍检索支持修改中文检索词。")
+        if not isinstance(value, str) or not qa_translation.is_chinese_search(value.strip()):
+            raise HTTPException(400, "请输入含汉字、最多 1200 个字符的中文检索词。")
+        search_override = value.strip()
     history = payload.get("history")
     if not isinstance(history, list):
         history = None
     library_scope = "book_id" not in payload and requested_scope == "library"
-    if "book_id" in payload:
+    if not direct_chat and "book_id" in payload:
         if not isinstance(book_id, str) or not book_id.strip() or book_id == "__unassigned__":
             raise HTTPException(status_code=400, detail="书籍 ID 无效")
         snapshot = store.read_knowledge_snapshot(book_id)
@@ -3867,12 +4153,12 @@ def ask(payload: Dict[str, Any] = Body(default={})):
             raise HTTPException(status_code=400, detail="指定页面不属于该书或不存在")
     else:
         page_id = None if library_scope or direct_chat else (payload.get("page_id") or _STATE["page_id"])
-    if snapshot is not None:
+    if direct_chat:
+        flags = {"is_demo": False, "badge": "直接与 AI 对话"}
+    elif snapshot is not None:
         selected = [item["page"] for item in snapshot["pages"] if not page_id or item["page"]["page_id"] == page_id]
         demo = bool(selected) and all(page["is_demo"] for page in selected)
         flags = {"is_demo": demo, "badge": CONFIG.demo_badge if demo else real_badge()}
-    elif direct_chat:
-        flags = {"is_demo": False, "badge": "直接与 AI 对话"}
     elif library_scope:
         flags = {"is_demo": False, "badge": "全库检索"}
     elif page_id and page_id != _STATE["page_id"]:
@@ -3881,6 +4167,16 @@ def ask(payload: Dict[str, Any] = Body(default={})):
                  "badge": CONFIG.demo_badge if snap.get("is_demo", True) else real_badge()}
     else:
         flags = _flags_for(_STATE["ocr"]) if _STATE["ocr"] else demo_flags()
+    translated_question = question
+    if language and question:
+        if len(question) > 900:
+            raise HTTPException(400, f"{language.name}问题请控制在 900 个字符以内。")
+        translated_question = qa_translation.translate_question(original_question, history, language)
+        if not translated_question:
+            raise HTTPException(503, f"暂时无法将{language.name}问题转成中文检索词。请重试，或直接使用中文提问。")
+    question = search_override or translated_question
+    generation_question = (original_question + "\n（按用户校正后的中文检索词理解："
+                           + search_override + "）" if search_override else original_question)
     if not question:
         ans = Answer(
             text="问题为空，原文未检索到依据。" + DISCLAIMER,
@@ -3888,7 +4184,7 @@ def ask(payload: Dict[str, Any] = Body(default={})):
             disclaimer=DISCLAIMER, trace=["空问题直接拒答"],
             backend="stub", is_demo=flags["is_demo"],
         )
-    elif is_out_of_scope(question):
+    elif is_out_of_scope(question) or (search_override and is_out_of_scope(translated_question)):
         # 输出边界优先于一切检索：个人诊疗 / 剂量 / 疗效一律拒答
         note = out_of_scope_note()
         ans = Answer(
@@ -3906,18 +4202,25 @@ def ask(payload: Dict[str, Any] = Body(default={})):
     elif direct_chat:
         if not llm_client.llm_available():
             raise HTTPException(503, "请先启用本机大模型，再使用直接对话。")
-        reply = llm_client.chat_messages(qa_prompt.build_direct_messages(question, history),
-                                         temperature=0.3, max_tokens=900)
+        messages = qa_prompt.build_direct_messages(question, history)
+        if language:
+            messages[0]["content"] = messages[0]["content"].replace(
+                "用自然、清楚的现代汉语", f"请只用自然、清楚的{language.name}")
+            messages[-1]["content"] = original_question
+        reply = llm_client.chat_messages(messages, temperature=0.3, max_tokens=900)
         if not reply:
             raise HTTPException(503, "本机模型暂未返回回复，请稍后重试。")
         ans = Answer(
-            text=wrap(reply, "direct_chat"), evidences=[], refused=False, refuse_reason="",
+            text=(reply + "\n\n" + language.disclaimer + " " + language.direct_notice
+                  if language and qa_translation.is_localized(reply, language) else wrap(reply, "direct_chat")),
+            evidences=[], refused=False, refuse_reason="",
             disclaimer=DISCLAIMER, trace=["直接调用本机模型，未检索古籍库"],
             backend="direct-chat", is_demo=False, sources=[],
             retrieval={"mode": "direct-chat", "scope": "chat", "has_evidence": False},
         )
     elif snapshot is not None:
-        ans = _book_qa(question, snapshot, page_id, mode, payload.get("history"))
+        ans = _book_qa(question, snapshot, page_id, mode, history,
+                       original_question=generation_question, language=language, exact_search=bool(search_override))
     else:
         if library_scope:
             blocks = _library_blocks()
@@ -3938,8 +4241,8 @@ def ask(payload: Dict[str, Any] = Body(default={})):
         if CONFIG.rag.enabled and (not page_id or bool(blocks)):
             scope = "library" if library_scope or not page_id else "page"
             ans = rag_answer(question, history=history, page_id=page_id, scope=scope,
-                             is_demo=flags["is_demo"], mode=mode,
-                             blocks=None if graph_ans and graph_ans.refused else blocks,
+                             is_demo=flags["is_demo"], mode=mode, blocks=blocks,
+                             original_question=generation_question, language=language, exact_search=bool(search_override),
                              graph_evidences=graph_ans.evidences if graph_ans and not graph_ans.refused else None)
             if not ans.refused and ans.evidences and graph_ans and graph_ans.objects:
                 ans.objects = list(graph_ans.objects)
@@ -3948,8 +4251,9 @@ def ask(payload: Dict[str, Any] = Body(default={})):
         if ans is None:
             index = _STATE["vector_index"] if page_id and page_id == _STATE["page_id"] else None
             ans = qa_answer(question, blocks, vector_index=index, is_demo=flags["is_demo"], use_llm=mode != "fast")
+    localized = language and qa_translation.translate_answer(ans, language)
     try:
-        store.log_qa(question, ans)
+        store.log_qa(original_question, ans)
     except Exception:
         pass
     version = store.content_version(page_id) if page_id else 0
@@ -3961,6 +4265,32 @@ def ask(payload: Dict[str, Any] = Body(default={})):
               if page_id and version > 1 and store.has_confirmed_collation(page_id) else "",
               "badge": flags["badge"], "is_demo": flags["is_demo"],
               "qa_mode": "chat" if direct_chat else mode, "elapsed": round(time.time() - t_start, 2)}
+    if not direct_chat and ans.backend not in ("boundary", "about") and original_question:
+        grounding = ans.retrieval.get("grounding_status")
+        if not grounding:
+            if ans.sources or ans.evidences:
+                grounding = "cited"
+            elif ans.retrieval.get("answered_without_evidence") or (
+                ans.refused and re.search(r"未检索到|未找到|缺乏.*依据", ans.refuse_reason)
+            ):
+                grounding = "none"
+        if grounding:
+            result["grounding_status"] = grounding
+        if grounding in ("related", "none") and result["scope"] in ("page", "book"):
+            result["broader_scopes"] = [{"scope": "library"}]
+            if page_id:
+                metadata = store.get_page_metadata(page_id) or {}
+                parent_book = book_id if snapshot is not None else metadata.get("book_id")
+                if parent_book and parent_book != "__unassigned__":
+                    result["broader_scopes"].insert(0, {"scope": "book", "book_id": parent_book})
+    if language:
+        result.update(answer_language=requested_language if localized else "zh",
+                      requested_answer_language=requested_language,
+                      search_question=ans.retrieval.get("search_query") or question)
+        if localized:
+            result["disclaimer"] = ans.disclaimer
+        else:
+            result["translation_notice"] = language.translation_notice
     if snapshot is not None:
         result["book_id"] = book_id
         _decorate_book_qa(result, snapshot, book_id)
@@ -3988,7 +4318,7 @@ def api_asr_status():
 async def api_asr(file: UploadFile = File(...), lang: str = Form("zh")):
     """录音（webm / m4a / wav …）→ 文字。
 
-    lang：zh 普通话 / yue 粤语 / en English（与 app/asr_voice.LANGS 同一张表）
+    lang 使用 app/asr_voice.LANGS 定义的语种代码。
     """
     from app import asr_voice
     info = asr_voice.info()

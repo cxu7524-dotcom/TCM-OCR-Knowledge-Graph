@@ -268,13 +268,14 @@ class SemanticIndex:
             return self
 
     # ---------- 检索 ----------
-    def search(self, query: str, top_k: int = 6, allowed_page_ids=None, page_id: Optional[str] = None) -> List[Tuple[object, float]]:
+    def search(self, query: str, top_k: int = 6, allowed_page_ids=None,
+               *, page_id: Optional[str] = None) -> List[Tuple[object, float]]:
         """返回 [(Passage, cosine)]，按相似度降序；不可用时返回空列表。"""
         if not self.available() or not (query or "").strip():
             return []
         try:
             # Never pair old vectors with new text after a page rerun.
-            if self.signature != kb.corpus_signature():
+            if self.signature and self.signature != kb.corpus_signature():
                 kick_rebuild()
                 return []
             by_pid = {ps.pid: ps for ps in kb.build_passages()}

@@ -244,12 +244,11 @@ class BookImportStoreTests(IsolatedPathsTest):
                 INSERT INTO pages(page_id,book_id,page_no,image_path,created_at)
                     VALUES('page','old',3,'old.png','旧时间');
             """)
-        self.assertEqual(store.SCHEMA_VERSION, '11')
         store.init_db()
         with closing(sqlite3.connect(self.paths.db_path)) as conn:
             self.assertEqual(conn.execute("SELECT value FROM schema_meta WHERE key='version'").fetchone()[0], store.SCHEMA_VERSION)
             objects = {row[0] for row in conn.execute('SELECT name FROM sqlite_master')}
-            self.assertTrue({'book_generations', 'book_import_jobs', 'book_import_items', 'ix_import_jobs_book',
+            self.assertTrue({'book_generations', 'page_layouts', 'book_import_jobs', 'book_import_items', 'ix_import_jobs_book',
                              'ix_import_items_job'} <= objects)
             self.assertEqual(conn.execute('SELECT book_id,title,author FROM books').fetchone(), ('old', '旧书', '作者'))
             self.assertEqual(conn.execute('SELECT page_id,book_id,page_no,image_path,created_at FROM pages').fetchone(),

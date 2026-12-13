@@ -1,7 +1,10 @@
-"""全书知识载荷的下载序列化。"""
+"""古籍知识与正文的下载序列化。"""
 import csv
 import io
 import json
+import re
+from xml.sax.saxutils import escape
+from zipfile import ZIP_DEFLATED, ZipFile
 
 
 def _json(value):
@@ -51,3 +54,65 @@ def knowledge_csv(payload):
                     curation_value('raw_ocr_value'), curation_value('curation_note'),
                 ])
     return output.getvalue().encode('utf-8-sig')
+
+
+DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_PACKAGE_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+_OFFICE_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+
+def _word_paragraph(text: str, style: str = "Normal") -> str:
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "", text)
+    controls = {"\n": "<w:br/>", "\t": "<w:tab/>"}
+    runs = "".join(controls[part] if part in controls else
+                   f'<w:t xml:space="preserve">{escape(part)}</w:t>'
+                   for part in re.split(r"([\n\t])", text) if part)
+    return (f'<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr>'
+            f"<w:r>{runs}</w:r></w:p>")
+
+
+def layout_docx(source: str, content_version: int, revision: int, text: str) -> bytes:
+    """写入可编辑的断句稿，不引入额外的服务依赖。"""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    paragraphs = [
+        _word_paragraph("古籍断句稿", "Title"),
+        _word_paragraph(source, "Source"),
+        _word_paragraph(f"正文版本 v{content_version}，断句修订 v{revision}", "Source"),
+    ]
+    paragraphs.extend(_word_paragraph(part) for part in re.split(r"\n(?:[^\S\n]*\n)+", text))
+    section = ('<w:sectPr><w:pgSz w:w="12240" w:h="15840"/>'
+               '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" '
+               'w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>')
+    document = f'<w:document xmlns:w="{_WORD_NS}"><w:body>{"".join(paragraphs)}{section}</w:body></w:document>'
+    styles = f"""<w:styles xmlns:w="{_WORD_NS}">
+      <w:style w:type="paragraph" w:styleId="Normal" w:default="1">
+        <w:name w:val="Normal"/><w:pPr><w:widowControl/><w:spacing w:after="120" w:line="280" w:lineRule="auto"/></w:pPr>
+        <w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="SimSun"/><w:sz w:val="24"/></w:rPr>
+      </w:style>
+      <w:style w:type="paragraph" w:styleId="Title">
+        <w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:keepLines/></w:pPr>
+        <w:rPr><w:b/><w:sz w:val="36"/></w:rPr>
+      </w:style>
+      <w:style w:type="paragraph" w:styleId="Source">
+        <w:name w:val="Source"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/></w:pPr>
+        <w:rPr><w:sz w:val="22"/></w:rPr>
+      </w:style>
+    </w:styles>"""
+    types = """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+      <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+      <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+      <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+    </Types>"""
+    output = io.BytesIO()
+    with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", types)
+        archive.writestr("_rels/.rels", f'<Relationships xmlns="{_PACKAGE_NS}">'
+                         f'<Relationship Id="rId1" Type="{_OFFICE_NS}/officeDocument" Target="word/document.xml"/>'
+                         '</Relationships>')
+        archive.writestr("word/_rels/document.xml.rels", f'<Relationships xmlns="{_PACKAGE_NS}">'
+                         f'<Relationship Id="rId1" Type="{_OFFICE_NS}/styles" Target="styles.xml"/>'
+                         '</Relationships>')
+        archive.writestr("word/document.xml", document)
+        archive.writestr("word/styles.xml", styles)
+    return output.getvalue()

@@ -96,14 +96,14 @@ async function refreshExcerptSources(topic, manual = false) {
   const check = ++excerptSourceCheck;
   excerptSourceReviews.clear();
   const checkButton = $("excerptCheckSources");
+  const cards = new Map([...$("excerptCards").querySelectorAll("[data-item]")].map(card => [card.dataset.item, card]));
   const byPage = new Map();
   for (const item of topic?.items || []) {
-    if (!excerptRefs(item).length) continue;
+    if (!cards.has(item.id) || !isOriginalExcerpt(item) || !excerptRefs(item).length) continue;
     if (!byPage.has(item.page)) byPage.set(item.page, []);
     byPage.get(item.page).push(item);
   }
   const groups = [...byPage];
-  const cards = new Map([...$("excerptCards").querySelectorAll("[data-item]")].map(card => [card.dataset.item, card]));
   for (const card of cards.values()) card.querySelector('[data-action="review"]').hidden = true;
   checkButton.disabled = true;
   checkButton.textContent = groups.length ? "正在检查校改…" : "检查校改";
@@ -265,11 +265,13 @@ async function handleExcerptSourceAction(action, button, id) {
     if (action === "review") {
       const review = excerptSourceReviews.get(id);
       if (review) showExcerptReview(item, review);
+    } else if (action === "graph-json") {
+      downloadFile("图谱收藏.json", item.graph, "application/json;charset=utf-8");
     } else if (action === "copy") {
       const link = new URL(excerptSourceUrl(item), location.origin).href;
-      const citation = [item.text, "出处 " + excerptSourceLabel(item), link].join("\n");
+      const citation = [excerptDetails(item), "出处 " + excerptSourceLabel(item), link].join("\n");
       await navigator.clipboard.writeText(citation);
-      toast("已复制引文和出处");
+      toast("已复制收藏内容和出处");
     } else {
       const response = await fetch("/api/pages/" + encodeURIComponent(item.page) + "/excerpt-image", {
         method: "POST", headers: { "Content-Type": "application/json" },
