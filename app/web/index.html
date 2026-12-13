@@ -481,7 +481,7 @@
   }
 
   .scan-viewport {
-    flex: 1 1 auto;
+    flex: 1 1 0;
     min-height: 0;
     overflow: auto;
     background:
@@ -490,15 +490,16 @@
     display: flex;
   }
   .scan-stage {
+    min-height: 0;
     position: relative;
     margin: auto;
     flex: 0 0 auto;
     background: #fbf5e6;
     border: 1px solid #b59e72;
     box-shadow: 0 6px 22px rgba(50,35,12,.18), 0 0 0 4px rgba(252,248,238,.65);
-    transition: width .14s ease;
   }
   .scan-stage img.scan-img {
+    position: absolute; inset: 0;
     display: block;
     width: 100%;
     height: 100%;
@@ -522,6 +523,7 @@
 
   /* 叠加文字框 bbox */
   .bbox {
+    padding: 0;
     position: absolute;
     border: 1.5px solid rgba(38, 89, 84, .68);
     background: rgba(38, 89, 84, .08);
@@ -544,6 +546,7 @@
     box-shadow: 0 0 0 3px rgba(166, 54, 32, .25);
     z-index: 5;
   }
+  .bbox.at-left .btag { left: 0; right: auto; }
   .bbox .btag {
     position: absolute;
     top: 0;
@@ -617,14 +620,6 @@
   }
   #footConfBadge { flex: 0 0 auto; }
 
-  .scan-bottom-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1.65fr) minmax(175px, 0.95fr);
-    gap: 10px;
-    padding: 9px 12px;
-    background: #f4ebd6;
-    align-items: stretch;
-  }
   .shelf-box {
     display: flex;
     flex-direction: column;
@@ -642,11 +637,6 @@
     font-family: var(--serif);
     color: var(--ink);
     letter-spacing: 0.5px;
-  }
-  .scan-filmstrip {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 7px;
   }
   .thumb-card {
     min-width: 0;
@@ -670,8 +660,8 @@
     box-shadow: inset 0 0 0 1px var(--cinnabar);
   }
   .thumb-card img {
-    width: 44px;
-    height: 36px;
+    width: 35px;
+    height: 31px;
     object-fit: cover;
     border-radius: 2px;
     border: 1px solid var(--line);
@@ -700,11 +690,11 @@
     text-overflow: ellipsis;
   }
 
-  /* 右下常驻拖拽上传框 */
+  /* 拖拽上传与识别任务 */
   .inline-dropzone {
     border: 1.5px dashed var(--gold);
     border-radius: 4px;
-    padding: 8px 10px;
+    position: relative; flex: 1; padding: 4px 7px; white-space: nowrap;
     background: repeating-linear-gradient(90deg, transparent 0 28px, rgba(181,144,68,.08) 28px 29px), #fffdf8;
     cursor: pointer;
     transition: .15s;
@@ -720,8 +710,8 @@
     background-color: var(--cinnabar-soft);
   }
   .inline-dropzone input { display: none; }
-  .recognition-queue { margin-top: 6px; padding: 8px; background: #fffdf8; border: 1px solid var(--line-soft); color: var(--ink); }
-  .recognition-queue ol { margin: 6px 0 0; padding-left: 22px; max-height: 180px; overflow: auto; }
+  .recognition-queue { margin: 0; padding: 5px 10px; background: #fffdf8; border: 1px solid var(--line-soft); color: var(--ink); }
+  .recognition-queue ol { margin: 6px 0 0; padding-left: 22px; overflow: auto; }
   .recognition-queue li { margin: 5px 0; overflow-wrap: anywhere; }
   .recognition-queue input { width: 6em; color: var(--ink); background: white; }
   .inline-dropzone b {
@@ -729,22 +719,13 @@
     font-size: 13px;
     color: var(--cinnabar-dark);
   }
-  .inline-dropzone small {
-    font-size: 11px;
-    color: var(--muted-solid);
-    line-height: 1.35;
-  }
+
 
   @media (max-width: 1400px) {
     #footMeta { max-width: 155px; }
-    .thumb-card img { display: none; }
   }
   @media (max-height: 820px) {
     .scan-quote-bar { padding: 4px 10px; min-height: 30px; }
-    .scan-bottom-grid { padding: 6px 10px; gap: 8px; }
-    .thumb-card { padding: 4px 6px; }
-    .thumb-card img { width: 38px; height: 30px; }
-    .inline-dropzone { padding: 5px 8px; }
   }
 
   /* ============ 右栏：四标签页（文字 | 方剂表 | 实体关系 | 待核） ============ */
@@ -1536,8 +1517,6 @@
   .answer-text, #cellTraceBox { white-space: pre-wrap; overflow-wrap: anywhere; }
   .session-button { display: block; width: 100%; margin-bottom: 5px; text-align: left; white-space: normal; }
   .src-card-quote { display: block; }
-  .scan-filmstrip { overflow-x: auto; }
-  .scan-filmstrip { max-height: 240px; overflow-y: auto; }
   .book-controls { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:8px 0; }
   .book-controls select { min-width: 140px; max-width:100%; padding:5px; color:var(--ink); background:#fffdf5; border:1px solid var(--line-soft); }
   .book-order { max-height:220px; overflow:auto; padding:0; list-style:none; }
@@ -1608,7 +1587,6 @@
     .view-page { flex-wrap: wrap; align-content: flex-start; padding: 8px; }
     .col-scan, .col-struct, .graph-main { flex: 1 1 100%; min-width: 0; width: 100%; }
     .col-scan, .col-struct, .graph-main { height: 68vh; }
-    .scan-bottom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .qchip-list { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
     .subbar-left { align-items: flex-start; }
   }
@@ -1654,11 +1632,149 @@
     .import-options-grid { grid-template-columns:1fr; gap:0; }
     .import-dialog-hd h2 { flex:1 1 100%; }
   }
+  /* 原图占用剩余空间，展开的书架浮在画布上。 */
+  #viewRecognize { overflow: auto; }
+  #viewRecognize > :is(.col-scan, .col-struct, .qa-drawer) {
+    container-type: inline-size;
+    min-height: 460px;
+  }
+  #viewRecognize > .col-scan:has(.recognition-queue[open]) { min-height: 570px; }
+  .col-scan .frame-card { position: relative; container: scan / size; }
+  .col-scan .card-hd { gap: 6px; padding: 8px 10px; }
+  #scanTitle { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+  .col-scan .hd-tools { gap: 4px; }
+  .scan-actions {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+    padding: 7px 10px; background: #f6eedc;
+  }
+  .scan-actions > :is(.btn, .inline-dropzone) { min-height: 30px; justify-content: center; }
+  .inline-dropzone .uprog { position: absolute; bottom: 0; }
+  #toggleShelf::after {
+    content: ""; width: 6px; height: 6px; margin: 3px 2px 0 4px;
+    border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(-45deg);
+  }
+  .shelf-box { padding: 0 10px 8px; }
+  .shelf-box:not(.expanded) > :not(.scan-filmstrip) { display: none; }
+  .shelf-box.expanded {
+    position: absolute; inset: auto 0 0; z-index: 8;
+    max-height: 85%; padding: 12px; background: var(--paper-2);
+    border-top: 2px solid var(--gold); box-shadow: 0 -6px 20px #39260c24;
+    overflow: auto;
+  }
+  .shelf-box .book-controls { margin: 2px 0; }
+  .shelf-hd { gap: 6px; flex-wrap: wrap; }
+  .shelf-hd b { font-size: 14px; }
+  #closeShelf { margin-left: auto; }
+  .scan-filmstrip {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+    grid-auto-rows: 44px; gap: 5px; overflow: auto; max-height: 44px;
+    scroll-snap-type: y proximity;
+  }
+  .scan-filmstrip .thumb-card { padding: 3px 6px; scroll-snap-align: start; }
+  .scan-filmstrip .local-note { grid-column: 1 / -1; margin: auto 0; }
+  .expanded .scan-filmstrip { max-height: 52cqh; flex: none; }
+  .recognition-queue:has(ol:empty) { display: none; }
+  .recognition-queue summary { cursor: pointer; color: var(--qing-dark); }
+  .recognition-queue ol { max-height: min(120px, 20cqh); }
+  @container scan (min-height: 840px) {
+    .scan-filmstrip { max-height: 93px; }
+  }
+  @container scan (max-height: 620px) {
+    .shelf-box:not(.expanded) { display: none; }
+    .col-scan .card-hd { padding-block: 5px; }
+    .scan-quote-bar { min-height: 28px; padding-block: 3px; }
+  }
+  @container scan (max-width: 760px) {
+    .col-scan .card-hd { display: grid; grid-template-columns: minmax(0,1fr) auto; }
+    #scanTitle { font-size: 14px; white-space: nowrap; display: block; text-overflow: ellipsis; overflow: hidden; }
+    .col-scan .hd-tools { grid-row: 2; grid-column: 1 / -1; }
+    .col-scan .hd-tools .btn { flex: auto; justify-content: center; }
+    .col-scan .btn.collate-entry { padding: 4px 7px; font-size: 12px; min-height: 28px; }
+    #footMeta { max-width: 120px; }
+    .scan-actions { gap: 4px; padding: 5px 6px; }
+    .scan-actions > .btn { padding-inline: 6px; }
+    .inline-dropzone b { font-size: 12px; }
+  }
+  @container scan (max-width: 390px) {
+    .col-scan .card-hd { display: flex; }
+    .scan-actions > .btn { min-width: 0; }
+    #viewRecognize .scan-workbench-actions { margin: 0; }
+    .col-scan .hd-tools .btn { padding-inline: 5px; }
+    .scan-quote-bar { padding-inline: 7px; gap: 5px; }
+    .scan-foot-meta { flex-direction: column; gap: 1px; }
+    .thumb-card img { display: none; }
+    #footMeta { max-width: 100px; }
+  }
+  @container scan (max-width: 340px) {
+    .scan-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  }
+  @container (max-width: 440px) {
+    .struct-tabs { padding-inline: 5px; overflow-x: auto; }
+    .stab { flex: auto; justify-content: center; padding: 6px 3px; gap: 3px; white-space: nowrap; font-size: 12px; }
+    .stab .cnt { padding-inline: 4px; }
+    .col-struct :is(.pane-toolbar, .pane-body) { padding: 7px; gap: 5px; }
+    .col-struct .search-inp { min-width: 0; }
+    .line-txt { overflow-wrap: anywhere; }
+    #qaDrawer .voice-language { width: clamp(86px, 26cqw, 110px); }
+    #qaDrawer .qa-foot { padding: 7px; }
+    #qaDrawer .card-hd { padding: 8px; gap: 4px; }
+  }
+  @container (max-width: 330px) {
+    .stab { flex-direction: column; }
+    #qaDrawer .qa-foot { flex-wrap: wrap; }
+    #qaDrawer .qa-inp { order: -1; flex-basis: 100%; }
+    #qaDrawer .voice-controls { flex: 1; }
+    #qaDrawer .voice-language { width: auto; flex: 1; }
+  }
+  @media (max-width: 1050px) {
+    #viewRecognize > :is(.col-scan, .col-struct) { height: clamp(500px, 77dvh, 1050px); }
+  }
+  @media (max-width: 760px) {
+    #viewRecognize > :is(.col-scan, .col-struct) { flex: 1 1 100%; min-width: 0; }
+    #viewRecognize .qa-drawer { min-width: 0; }
+  }
+  /* 矮屏及浏览器放大时，允许整页滚动到工作区。 */
+  .app-shell:has(#viewRecognize.active) { height: 100dvh; overflow-y: auto; }
+  .app-shell:has(#viewRecognize.active) .view-stage { flex: 1 0 380px; }
+  /* 长书名和系统标题不能挤占导航。 */
+  @media (min-width: 1051px) and (max-width: 1640px) {
+    header.topbar { height: auto; min-height: 52px; padding-block: 4px; }
+    .topbar .brand-txt { min-width: 0; }
+    .topbar .brand-txt b { display: block; white-space: normal; text-wrap: balance; line-height: 1.25; }
+    .topbar .main-nav, .topbar .hdr-actions { gap: 4px; }
+    .topbar .nav-btn { padding-inline: 8px; }
+    .topbar .hdr-btn { padding-inline: 7px; }
+  }
+  @media (min-width: 1051px) and (max-width: 1160px) {
+    .topbar .brand-txt b { font-size: 14px; letter-spacing: 0; }
+    .topbar .nav-btn { padding-inline: 3px; letter-spacing: 0; }
+    .topbar .hdr-btn { padding-inline: 5px; gap: 3px; }
+  }
+  .app-shell:has(#viewRecognize.active) #btnLib #curPageShort {
+    max-width: clamp(86px, 100vw - 1440px, 200px);
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  @media (max-width: 1050px) {
+    .topbar { position: relative; }
+    .topbar .lib-wrap { position: static; }
+    .topbar .lib-pop { left: auto; right: 10px; max-height: min(60dvh, 560px); overflow: auto; }
+    .app-shell:has(#viewRecognize.active) .view-stage { flex: none; }
+    #viewRecognize { height: auto; }
+  }
+  @media (max-width: 680px) {
+    .topbar .hdr-actions { gap: 5px; }
+    .topbar .hdr-btn { padding-inline: 7px; }
+    .topbar .brand-txt b { font-size: 14px; }
+    .topbar .main-nav { gap: 2px; }
+    .topbar .nav-btn { padding-inline: 5px; letter-spacing: 0; }
+    .subbar { gap: 4px; }
+  }
 </style>
 <link rel="stylesheet" href="/static/smart-qa.css?v=qa-recovery-1">
 <link rel="stylesheet" href="/static/collation-discussion.css">
 <script src="/static/collation-discussion.js" defer></script>
 <link rel="stylesheet" href="/static/knowledge-explorer.css?v=20261202-2">
+<link rel="stylesheet" href="/static/recognition-panes.css?v=2">
 </head>
 <body>
 <div class="app-shell">
@@ -1783,57 +1899,55 @@
     <!-- ======== 视图 1：古籍识别主页 ======== -->
     <section class="view-page active" id="viewRecognize">
       <!-- 左栏：古籍扫描原图 + 文字框 -->
-      <div class="col-scan">
+      <div class="col-scan" id="scanPane">
         <div class="frame-card">
-          <div class="card-hd">
-            <h2 class="card-title" id="scanTitle">古籍扫描原图</h2>
-            <div class="hd-tools">
-              <button type="button" class="btn xs active" id="btnToggleBoxes" aria-pressed="true">文字框</button>
-              <button type="button" class="btn xs active" id="btnToggleTags" aria-pressed="true">行号</button>
-              <button type="button" class="btn xs" id="btnDiagnostics" aria-pressed="false" aria-controls="diagnosticPanel">识别诊断</button>
-              <button type="button" class="btn xs" id="btnZoomOut" title="缩小">－</button>
-              <button type="button" class="btn xs" id="btnZoomFit" title="点击重置为适应视口大小"><span id="zoomLabel">适应 100%</span></button>
-              <button type="button" class="btn xs" id="btnZoomIn" title="放大">＋</button>
-              <a class="btn xs" id="scanDownload" download hidden>原图</a>
+          <div class="scan-reader" id="scanReader">
+            <div class="card-hd">
+              <div class="pane-heading"><button type="button" class="pane-grip"></button><h2 class="card-title" id="scanTitle">古籍扫描原图</h2></div>
+              <div class="hd-tools">
+                <button type="button" class="btn xs active" id="btnToggleBoxes" aria-pressed="true">文字框</button>
+                <button type="button" class="btn xs active" id="btnToggleTags" aria-pressed="true">行号</button>
+                <button type="button" class="btn xs" id="btnDiagnostics" aria-pressed="false" aria-controls="diagnosticPanel">识别诊断</button>
+                <button type="button" class="btn xs" id="btnZoomOut" title="缩小">－</button>
+                <button type="button" class="btn xs" id="btnZoomFit" title="点击重置为适应视口大小"><span id="zoomLabel">适应 100%</span></button>
+                <button type="button" class="btn xs" id="btnZoomIn" title="放大">＋</button>
+                <a class="btn xs" id="scanDownload" download hidden>原图</a>
+              </div>
+              <div class="scan-workbench-actions">
+                <button type="button" class="btn primary collate-entry" id="btnOpenLayout" aria-controls="viewPageLayout">断句排版工作台</button>
+                <button type="button" class="btn primary collate-entry" id="btnCollatePage" title="对照原图校勘本页正文；确认后保存正文">人工校勘工作台</button>
+              </div>
             </div>
-            <div class="scan-workbench-actions">
-              <button type="button" class="btn primary collate-entry" id="btnOpenLayout" aria-controls="viewPageLayout">断句排版工作台</button>
-              <button type="button" class="btn primary collate-entry" id="btnCollatePage" title="对照原图校勘本页正文；确认后保存正文">人工校勘工作台</button>
-            </div>
-          </div>
 
-          <!-- 跨页跳转提示条（点击异页引用时自动弹出） -->
-          <div class="jump-banner" id="jumpBanner">
-            <span id="jumpText">📍 已由问答溯源跨页跳转至此页</span>
-            <button type="button" class="btn primary xs" id="btnReturnOrigin">↩ 返回原页</button>
-          </div>
-
-          <!-- 原图画布滚动视口 -->
-          <p class="local-note image-note" id="scanImageNote" role="status"></p>
-          <section class="diagnostic-panel" id="diagnosticPanel" hidden aria-label="识别诊断">
-            <div class="diagnostic-legend" id="diagnosticLegend" aria-label="筛选诊断图层">
-              <label><input type="checkbox" data-diagnostic-filter="normal" checked><span class="diagnostic-swatch normal"></span>正常</label>
-              <label><input type="checkbox" data-diagnostic-filter="raw" checked><span class="diagnostic-swatch raw"></span>原始检测</label>
-              <label><input type="checkbox" data-diagnostic-filter="warning" checked><span class="diagnostic-swatch warning"></span>空读／低分</label>
-              <label><input type="checkbox" data-diagnostic-filter="annotation" checked><span class="diagnostic-swatch annotation"></span>夹注</label>
-              <label><input type="checkbox" data-diagnostic-filter="review" checked><span class="diagnostic-swatch review"></span>复核风险</label>
-              <label><input type="checkbox" data-diagnostic-filter="missing"><span class="diagnostic-swatch missing"></span>疑似漏字</label>
-              <label><input type="checkbox" data-diagnostic-filter="character"><span class="diagnostic-swatch character"></span>估计字框</label>
+            <!-- 跨页跳转提示条（点击异页引用时自动弹出） -->
+            <div class="jump-banner" id="jumpBanner">
+              <span id="jumpText">📍 已由问答溯源跨页跳转至此页</span>
+              <button type="button" class="btn primary xs" id="btnReturnOrigin">↩ 返回原页</button>
             </div>
-            <p class="diagnostic-hint" id="diagnosticHint" role="status">点击图框查看详情；重叠时可用图例筛选。</p>
-            <div class="diagnostic-detail" id="diagnosticDetail" aria-live="polite" hidden></div>
-          </section>
-          <div class="scan-viewport" id="scanViewport">
-            <div class="scan-stage" id="scanStage">
-              <img class="scan-img" id="scanImg" alt="古籍扫描原图">
-              <div class="scan-fallback" id="scanFallback" role="status"></div>
-              <div id="bboxLayer"></div>
-              <div id="diagnosticLayer" hidden></div>
-            </div>
-          </div>
 
-          <!-- 底部：单行原文核对尺 + 常驻「古籍卷页切换 & 拖拽上传」输入区 -->
-          <div class="scan-deck">
+            <!-- 原图画布滚动视口 -->
+            <p class="local-note image-note" id="scanImageNote" role="status"></p>
+            <section class="diagnostic-panel" id="diagnosticPanel" hidden aria-label="识别诊断">
+              <div class="diagnostic-legend" id="diagnosticLegend" aria-label="筛选诊断图层">
+                <label><input type="checkbox" data-diagnostic-filter="normal" checked><span class="diagnostic-swatch normal"></span>正常</label>
+                <label><input type="checkbox" data-diagnostic-filter="raw" checked><span class="diagnostic-swatch raw"></span>原始检测</label>
+                <label><input type="checkbox" data-diagnostic-filter="warning" checked><span class="diagnostic-swatch warning"></span>空读／低分</label>
+                <label><input type="checkbox" data-diagnostic-filter="annotation" checked><span class="diagnostic-swatch annotation"></span>夹注</label>
+                <label><input type="checkbox" data-diagnostic-filter="review" checked><span class="diagnostic-swatch review"></span>复核风险</label>
+                <label><input type="checkbox" data-diagnostic-filter="missing"><span class="diagnostic-swatch missing"></span>疑似漏字</label>
+                <label><input type="checkbox" data-diagnostic-filter="character"><span class="diagnostic-swatch character"></span>估计字框</label>
+              </div>
+              <p class="diagnostic-hint" id="diagnosticHint" role="status">点击图框查看详情；重叠时可用图例筛选。</p>
+              <div class="diagnostic-detail" id="diagnosticDetail" aria-live="polite" hidden></div>
+            </section>
+            <div class="scan-viewport" id="scanViewport">
+              <div class="scan-stage" id="scanStage">
+                <img class="scan-img" id="scanImg" alt="古籍扫描原图">
+                <div class="scan-fallback" id="scanFallback" role="status"></div>
+                <div id="bboxLayer"></div>
+                <div id="diagnosticLayer" hidden></div>
+              </div>
+            </div>
             <div class="scan-quote-bar">
               <div class="scan-foot-quote" id="footQuote">点击原图文字框或右侧条目以核对出处</div>
               <div class="scan-foot-meta">
@@ -1841,41 +1955,44 @@
                 <span class="badge ok" id="footConfBadge">置信度 —</span>
               </div>
             </div>
-
-            <div class="scan-bottom-grid">
-              <div class="shelf-box">
-                <div class="book-controls"><label for="scanBookSelect">书籍</label><select id="scanBookSelect"></select><button type="button" class="btn xs" id="scanNewBook">新建书籍</button><button type="button" class="btn xs" id="editBook">管理书籍</button><button type="button" class="btn xs qing" id="scanImportBook">📥 导入 PDF / ZIP 整书</button></div>
-                <div class="shelf-hd">
-                  <b>最近入库古籍页</b>
-                  <span id="pageStatLine"></span>
-                </div>
-                <div class="scan-filmstrip" id="scanFilmstrip" aria-label="古籍库快速切页"></div>
-              </div>
-
-              <div class="inline-dropzone" id="dropzone" role="button" tabindex="0" title="点击选择本地扫描页，或直接拖拽图片至此处">
-                <b>📤 上传古籍扫描页</b>
-                <small id="uprogText" role="status">拖拽或点击上传（PNG / JPG / BMP / WebP / TIFF）</small>
-                <div class="uprog" id="uprog" style="width:100%;margin-top:3px">
-                  <div class="uprog-bar"><i></i></div>
-                </div>
+          </div>
+          <div id="scanSplit" role="separator" tabindex="0" aria-orientation="horizontal"
+               aria-controls="scanDeck" aria-label="调整选页与上传区高度" title="上下拖动调整高度，双击恢复自动高度"></div>
+          <div class="scan-deck" id="scanDeck">
+            <div class="scan-actions">
+              <button type="button" class="deck-grip" aria-label="移动选页与上传区或设置布局" aria-haspopup="dialog" title="拖到原图区域交换上下位置，点击设置布局"></button>
+              <button type="button" class="btn xs qing" id="toggleShelf" aria-controls="scanShelf" aria-expanded="false">选页与书籍</button>
+              <div class="inline-dropzone" id="dropzone" role="button" tabindex="0" aria-describedby="uprogText" title="点击或拖拽上传 PNG / JPG / BMP / WebP / TIFF">
+                <b>上传扫描页</b>
+                <small id="uprogText" hidden></small>
+                <div class="uprog" id="uprog" style="width:100%"><div class="uprog-bar"><i></i></div></div>
                 <input type="file" id="fileInput" multiple accept=".png,.jpg,.jpeg,.bmp,.webp,.tif,.tiff">
-                <button type="button" class="btn xs qing" id="dropzoneImportBook">📥 导入 PDF / ZIP 整书</button>
               </div>
-              <label><input type="checkbox" id="chkUploadAutoExtract"> 识别后自动生成方剂表与图谱</label>
+              <button type="button" class="btn xs" id="dropzoneImportBook" title="导入 PDF / ZIP 整书">导入整书</button>
+              <button type="button" class="btn xs" id="btnRerunPage" title="使用纯本地离线模型重新识别本页（可恢复默认离线结果）" disabled>重跑识别</button>
+              <label class="scan-auto-extract"><input type="checkbox" id="chkUploadAutoExtract"> 识别后自动生成方剂表与图谱</label>
             </div>
-            <section class="recognition-queue" id="recognitionQueue" aria-label="执行识别" aria-live="polite">
-              <b>执行识别</b> <button type="button" class="btn xs" id="btnRerunPage" title="使用纯本地离线模型重新识别本页（可恢复默认离线结果）" disabled>重跑识别</button>
-              <span id="recognitionQueueStatus">队列为空</span>
+            <div class="shelf-box" id="scanShelf">
+              <div class="shelf-hd">
+                <b>最近入库古籍页</b>
+                <span id="pageStatLine"></span>
+                <button type="button" class="btn xs" id="closeShelf">收起</button>
+              </div>
+              <div class="book-controls"><label for="scanBookSelect">书籍</label><select id="scanBookSelect"></select><button type="button" class="btn xs" id="scanNewBook">新建书籍</button><button type="button" class="btn xs" id="editBook">管理书籍</button><button type="button" class="btn xs qing" id="scanImportBook">📥 导入 PDF / ZIP 整书</button></div>
+              <div class="scan-filmstrip" id="scanFilmstrip" aria-label="古籍库快速切页"></div>
+            </div>
+            <details class="recognition-queue" id="recognitionQueue">
+              <summary>识别队列 · <span id="recognitionQueueStatus" aria-live="polite">队列为空</span></summary>
               <ol id="recognitionQueueList"></ol>
-            </section>
+            </details>
           </div>
         </div>
       </div>
 
       <!-- 中/右栏：四标签结构化结果 -->
-      <div class="col-struct">
+      <div class="col-struct" id="resultsPane">
         <div class="frame-card">
-          <div class="pane-toolbar" id="knowledgeModeTabs"><button type="button" class="btn xs active" id="modePage">当前页结果</button><button type="button" class="btn xs" id="modeBook">全书知识库 · 整书生成</button></div>
+          <div class="pane-toolbar" id="knowledgeModeTabs"><button type="button" class="pane-grip"></button><button type="button" class="btn xs active" id="modePage">当前页结果</button><button type="button" class="btn xs" id="modeBook">全书知识库 · 整书生成</button></div>
           <div id="currentPageResults" style="display:contents">
           <div id="pageActionBar" class="pane-toolbar">
             <div class="vlm-bar" id="vlmBar">
@@ -1984,7 +2101,7 @@
       <aside class="qa-drawer" id="qaDrawer" aria-label="可溯源问答抽屉">
         <div class="frame-card">
           <div class="card-hd">
-            <h2 class="card-title">可溯源问答</h2>
+            <div class="pane-heading"><button type="button" class="pane-grip"></button><h2 class="card-title">可溯源问答</h2></div>
             <div class="hd-tools">
               <span class="badge ok" title="点击答案中的 [编号] 可直接跨页跳转至对应古籍原图">支持跨页跳回原图</span>
               <button type="button" class="btn qing xs" id="btnCollapseQA" aria-controls="qaDrawer">收起问答 <span aria-hidden="true">×</span></button>
@@ -2775,7 +2892,7 @@
 <script src="/static/workbench-image.js?v=20261202-2" defer></script>
 <script src="/static/collation-review.js?v=3" defer></script>
 <script src="/static/guest-identity.js?v=3" defer></script>
-<script src="/static/workbench.js?v=book-layout-1" defer></script>
+<script src="/static/workbench.js?v=recognition-layout-1" defer></script>
 <script src="/static/excerpts-source.js?v=collection-types-3" defer></script>
 <script src="/static/excerpts.js?v=collection-organize-1" defer></script>
 <script src="/static/reading-pronunciation.js?v=2" defer></script>
@@ -2783,5 +2900,10 @@
 <script src="/static/plain-reading.js?v=reading-pronunciation-1" defer></script>
 <script src="/static/chat-tools.js?v=4" defer></script>
 <script src="/static/workbench-views.js?v=book-layout-1" defer></script>
+<dialog id="paneOptions" aria-labelledby="paneOptionsTitle">
+  <header><h2 id="paneOptionsTitle">面板布局</h2><button type="button" class="btn xs">关闭</button></header>
+  <form method="dialog"></form>
+</dialog>
+<script src="/static/recognition-panes.js?v=2" defer></script>
 </body>
 </html>
