@@ -48,26 +48,61 @@ const _AUDIT_REASON_ZH = {
   uncertain_ocr_herb: "药名 OCR 识读存疑",
 };
 
-function fieldSources(page, table, r, c) {
-  const detail = table.field_details?.[r]?.[c];
-  const scope = table.cell_ref_scopes?.[r]?.[c] || "无";
-  const evidence = detail?.source || detail?.evidence_context;
-  const expectedRefs = table.cell_refs_multi?.[r]?.[c] || [];
-  if (!evidence || !Array.isArray(evidence.sources) || !expectedRefs.length) return { indices: [], scope };
-  const indices = [];
-  for (const src of evidence.sources) {
-    const ref = String(src.block_ref || "");
-    if (!ref || !expectedRefs.includes(ref)) return { indices: [], scope };
-    const idx = page.blocks.findIndex(b => b.block_ref === ref && b.page_id === page.id);
-    const b = page.blocks[idx], range = src.block_raw_range;
-    if (!b || blockIndexOfRef(page, ref) !== idx || !Array.isArray(range) || range.length !== 2 ||
-        !Number.isInteger(range[0]) || !Number.isInteger(range[1]) || range[0] < 0 ||
-        range[1] < range[0] || range[1] > Array.from(String(b.text || "")).length ||
-        Array.from(String(b.text || "")).slice(range[0], range[1]).join("") !== String(src.text || "")) return { indices: [], scope };
-    indices.push(idx);
+function isStalePage(page) {
+  return page?.extraction_state === "content_stale" || page?.extraction_state === "dependency_stale" ||
+    (page?.extracted_content_version != null && page?.content_version != null && page.extracted_content_version !== page.content_version);
+}
+function resolveEvidenceLocation(page, ref, oldQuote, oldRange) {
+  const blocks = page.blocks || [], key = String(ref || "");
+  let matches = blocks.map((block, index) => ({block, index})).filter(x => key && x.block.block_ref === key);
+  if (!matches.length && key) {
+    const line = key.split(":").pop();
+    matches = blocks.map((block, index) => ({block, index})).filter(x => x.block.line_id === key || x.block.line_id === line);
   }
-  if (new Set(evidence.sources.map(s => s.block_ref)).size !== new Set(expectedRefs).size) return { indices: [], scope };
-  return { indices: [...new Set(indices)], scope };
+  if (matches.length !== 1) return {found: false, reason: "该证据对应的原文块已不存在，请重新生成方剂表与图谱"};
+  const {block, index} = matches[0], chars = Array.from(String(block.text || "")), quote = String(oldQuote || "");
+  const valid = Array.isArray(oldRange) && oldRange.length === 2 && oldRange.every(Number.isInteger) && oldRange[0] >= 0 && oldRange[1] >= oldRange[0] && oldRange[1] <= chars.length;
+  if (quote && valid && chars.slice(oldRange[0], oldRange[1]).join("") === quote) return {found: true, index, block, charRange: oldRange, exact: true, note: ""};
+  const needle = Array.from(quote), positions = [];
+  if (needle.length) for (let i = 0; i <= chars.length - needle.length; i++) if (chars.slice(i, i + needle.length).join("") === quote) positions.push(i);
+  const charRange = positions.length === 1 ? [positions[0], positions[0] + needle.length] : null;
+  return {found: true, index, block, charRange, exact: false, note: charRange ? "" : "已定位原图整列（旧引文在当前正文中无法唯一匹配，未展示字级高亮）"};
+}
+window.resolveEvidenceLocation = resolveEvidenceLocation;
+function evidenceSources(page, sources, scope) {
+  const indices = [], ranges = [], notes = [];
+  for (const src of sources || []) {
+    const loc = resolveEvidenceLocation(page, src.block_ref || src.line_id, src.text || src.quote, src.block_raw_range || src.char_range);
+    if (!loc.found) { notes.push(loc.reason); continue; }
+    indices.push(loc.index);
+    if (loc.charRange) ranges.push({line_id: loc.block.line_id, start: loc.charRange[0], end: loc.charRange[1], text: Array.from(loc.block.text).slice(...loc.charRange).join("")});
+    if (loc.note) notes.push(loc.note);
+  }
+  return {indices: [...new Set(indices)], scope, ranges, notes};
+}
+function fieldSources(page, table, r, c) {
+  const detail = table.field_details?.[r]?.[c], scope = table.cell_ref_scopes?.[r]?.[c] || "列";
+  const sources = (detail?.source || detail?.evidence_context)?.sources;
+  const refs = table.cell_refs_multi?.[r]?.[c] || [];
+  if (isStalePage(page)) return evidenceSources(page, sources?.length ? sources : refs.map(block_ref => ({block_ref})), scope);
+  if (!Array.isArray(sources) || !refs.length || sources.some(src => !refs.includes(src.block_ref)) ||
+      new Set(sources.map(src => src.block_ref)).size !== new Set(refs).size) return {indices: [], scope, ranges: [], notes: []};
+  return strictEvidenceSources(page, sources, scope);
+}
+function strictEvidenceSources(page, sources, scope) {
+  const indices = [], ranges = [];
+  for (const src of sources) {
+    const ref = String(src.block_ref || ""), matches = (page.blocks || []).map((block, index) => ({block, index}))
+      .filter(x => ref && x.block.block_ref === ref);
+    if (matches.length !== 1) return {indices: [], scope, ranges: [], notes: []};
+    const {block, index} = matches[0], range = src.block_raw_range, chars = Array.from(String(block.text || ""));
+    if (block.page_id !== page.id || blockIndexOfRef(page, ref) !== index || !Array.isArray(range) || range.length !== 2 ||
+        !range.every(Number.isInteger) || range[0] < 0 || range[1] < range[0] || range[1] > chars.length ||
+        chars.slice(range[0], range[1]).join("") !== String(src.text || "")) return {indices: [], scope, ranges: [], notes: []};
+    indices.push(index);
+    ranges.push({line_id: block.line_id, start: range[0], end: range[1], text: chars.slice(...range).join("")});
+  }
+  return {indices: [...new Set(indices)], scope, ranges, notes: []};
 }
 
 const $ = id => document.getElementById(id);
@@ -76,7 +111,7 @@ const esc = value => String(value ?? "").replace(/[&<>"']/g, c =>
 const VIEW_IDS = { recognize: "viewRecognize", smartqa: "viewSmartQA", graph: "viewGraph", chat: "viewChat", excerpts: "viewExcerpts", reading: "viewPlainReading" };
 const VIEW_NAMES = { recognize: "古籍识别", smartqa: "智能问答", graph: "知识图谱", chat: "聊天室", excerpts: "古籍收藏", reading: "古文今译" };
 const viewButtons = document.querySelectorAll(".topbar button[data-view]");
-const EMPTY_PAGE = { id: "", blocks: [], tables: [], entities: [], triples: [], unresolved: [] };
+const EMPTY_PAGE = { id: "", blocks: [], tables: [], entities: [], triples: [], unresolved: [], vlm_review_status: "not_run", vlm_review_audit: null, vlm_review_items: [] };
 const S = {
   healthData: null,
   view: "recognize", page: EMPTY_PAGE, pages: [], pageId: "", cachedPages: new Map(),
@@ -85,10 +120,39 @@ const S = {
   rangeMode: false, lineAnchor: "",
   pendingReviews: [], handledAuditKeys: new Set(), pendingReviewError: "",
   zoom: 100, qaOpen: true, returnOrigin: null, showBoxes: true, showTags: true,
+  diagnostics: false, diagnosticFilters: new Set(["normal", "raw", "warning", "annotation", "review"]), diagnosticEntries: [],
   kgScope: "cur", kgPageId: null, kgBookId: null, graphPages: new Map()
 };
 const UPLOAD_HINT = "拖拽或点击上传（PNG / JPG / BMP / WebP / TIFF）";
+const extractingPages = new Set();
+const extractErrors = new Map();
 const rerunningPages = new Set();
+const vlmReviewingPages = new Set();
+const vlmDecidingIds = new Set();
+const _VLM_TRIGGER_ZH = { "detected_dual_jiazhu": "已检出双列夹注", "weak_track_disagrees_with_column": "低置信小字分段与整列初识不一致", "ultra_short_dual_column": "超短并排双列", "ink_height_ratio_high": "有效墨迹字高偏大", "ink_height_ratio_low": "有效墨迹字高偏小", "severe_ink_underread": "高墨迹极少识字", "top_inverted_or_circle": "列首阴文或圈点", "near_border_or_banxin": "邻近边栏或版心", "fragmented_column_slot": "同列槽纵向碎裂", "empty_read_layout_column": "版面列框空读", "dose_unit_missing_numeral": "剂量单位缺数词", "dose_shared_missing_value": "各／俱／並后缺合法剂量", "dose_similar_wrong_unit": "数词后形近错单位", "dose_rufen_corruption": "疑似入分错字", "unknown_between_herbs": "药间未知短片段", "truncated_formula_title": "疑似残缺方题", "truncated_processing_term": "炮制词断尾", "isolated_radical_or_noise": "孤立偏旁或杂符密集", "formula_composition_zone": "方剂组成区加权", "regular_multi_gaps": "多段规整留白", "trailing_right_small_char": "末位偏右小字",  weak_track_disagrees_with_column: "低置信小字分段与整列初识不一致", dose_unit_glyph_confusion: "剂量单位字形易混", dose_order_or_numeral_confusion: "剂量语序/数字易混", xref_jiazhu_glyph_confusion: "交叉引用夹注易混", jiazhu_or_ocr_anomaly: "双行夹注/列宽异常", suspected_typo_formula_title: "方名疑似错字", herb_missing_dose: "药材缺剂量", low_confidence_or_noise: "低置信或噪声", herb_missing_dose_callback: "抽取回溯缺剂量" };
+const _VLM_FALLBACK_ZH = { changed_not_true: "大模型确认无需修改", needs_review_or_missing: "字迹存疑，保留原识别待人工核查", variant_only: "仅繁简/异体差异，保留原字形", unchanged_text: "文本无变化", segment_alignment_failed: "双行夹注分段未对齐，安全回退", short_block_truncation: "短块防截断守卫拦截", excessive_truncation: "防过度截断守卫拦截", excessive_length: "长度异常守卫拦截", non_target_body_modified: "非目标正文被改写，安全拦截", cjk_ratio_drop_or_ascii_noise: "噪声守卫拦截", explanation_or_markdown: "非纯文本输出守卫拦截", empty_or_multiline: "空值/多行输出守卫拦截", invalid_or_low_confidence: "置信度不足，保留原识别", missing_or_invalid_configuration: "未配置视觉大模型服务" };
+Object.assign(_VLM_FALLBACK_ZH, { dose_mutation_requires_review: "涉及剂量变动，需人工确认", herb_insertion_requires_review: "新增药材内容，需人工确认", dual_track_order_requires_review: "双行夹注顺序变化，需人工确认", boundary_segment_deleted_requires_review: "边界分段被删除，需人工确认", segment_deleted_requires_review: "分段被删除，需人工确认", human_confirmed_requires_review: "该列含人工已确认文本，新建议需人工确认", empty_read_layout_candidate: "疑似漏读版面列，无对应正文块，请前往人工校勘工作台补录", empty_read_detection_candidate: "疑似漏读检测框，无对应正文块，请前往人工校勘工作台补录" });
+
+function vlmItemButtonState(item) {
+  const status = item.effective_status || item.decision_status || item.status;
+  const suggestion = String(item.proposed_text ?? item.after_text ?? "").trim();
+  const hasValidSuggestion = Boolean(suggestion && suggestion !== String(item.before_text ?? "").trim());
+  const state = { acceptDisabled: true, revertDisabled: true, acceptLabel: "同意", revertLabel: "撤销", statusLabel: "无需修改", note: "" };
+  if (item.has_writable_block === false) return { ...state, statusLabel: "无对应正文块", note: "该候选无对应正文块，请前往人工校勘工作台补录" };
+  if (item.legacy_readonly || item.effective_status === "legacy_readonly") {
+    const labels = { pending_manual: "待人工确认", accepted: "人工已同意", reverted: "人工已撤销", auto_applied: "已自动应用", failed: "复核失败", no_change: "无修改" };
+    return { ...state, statusLabel: labels[item.decision_status] || "历史复核", note: item.readonly_reason || "历史复核记录，请重新发起复核" };
+  }
+  if (item.superseded || item.effective_status === "superseded") return { ...state, statusLabel: "已被后续校勘修改", note: "该列已被后续校勘修改，请核对最新正文" };
+  if (status === "auto_applied") { state.revertDisabled = false; state.statusLabel = "已自动采纳"; }
+  else if (status === "pending_manual") { state.acceptDisabled = !hasValidSuggestion; state.statusLabel = "待人工确认"; }
+  else if (status === "accepted") { state.revertDisabled = false; state.statusLabel = "人工已同意"; }
+  else if (status === "reverted") { state.acceptDisabled = !hasValidSuggestion; state.acceptLabel = "重新同意"; state.statusLabel = "人工已撤销"; }
+  else if (status === "failed") state.statusLabel = "调用失败";
+  if (item.can_accept === false) state.acceptDisabled = true;
+  if (item.can_revert === false) state.revertDisabled = true;
+  return state;
+}
 
 async function api(path, options) {
   const response = await fetch(path, { cache: "no-store", ...options });
@@ -96,6 +160,7 @@ async function api(path, options) {
   if (!response.ok) {
     const detail = data?.detail || data?.error?.message || data?.message;
     const error = new Error(typeof detail === "string" ? detail : "请求失败（HTTP " + response.status + "）");
+    error.data = data;
     error.status = response.status;
     error.code = data?.code;
     throw error;
@@ -189,6 +254,7 @@ function renderLibrary() {
     '<option value="' + esc(b.book_id) + '">' + esc(b.title) + '</option>').join("");
   for (const id of ["topBookSelect", "scanBookSelect"]) { $(id).innerHTML = options; $(id).value = S.bookId; }
   $("editBook").disabled = !S.bookId;
+  $("chkUploadAutoExtract").closest("label").hidden = Boolean(S.bookId);
   $("libraryCount").textContent = S.catalogLoading ? "正在读取书页…" : "共 " + S.pages.length + " 页";
   const emptyMessage = S.catalogLoading ? "正在读取已入库书页…" : "古籍库暂无入库页面";
   const search = $("librarySearch").value.trim().toLowerCase();
@@ -302,6 +368,7 @@ $("bookForm").onsubmit = async e => {
   if (!title) { $("bookFormError").textContent = "请输入书名。"; return; }
   const body = { title, author: $("bookAuthor").value, dynasty: $("bookDynasty").value, description: $("bookDescription").value };
   if (editingBookId) body.page_order = orderDraft.map(p => p.page_id);
+  else body.whole_book = true;
   const id = editingBookId;
   const submit = e.submitter; if (submit) submit.disabled = true;
   try {
@@ -346,19 +413,132 @@ function validBox(bbox) {
     && bbox[2] > bbox[0] && bbox[3] > bbox[1];
 }
 
+function vlmEffectiveApplied(audit) {
+  const status = audit.effective_status || audit.decision_status || audit.status || "";
+  if (audit.superseded || audit.legacy_readonly || ["superseded", "reverted", "legacy_readonly", "pending_manual"].includes(status)) return false;
+  if (typeof audit.effective_applied === "boolean") return audit.effective_applied;
+  return status === "accepted" || status === "auto_applied" || audit.applied === true;
+}
+
+function vlmOperationsSummary(audit) {
+  return (Array.isArray(audit.character_operations) ? audit.character_operations : [])
+    .filter(op => op && typeof op === "object").map(op => {
+      const kind = {insert:"补字", delete:"删字", replace:"替换"}[op.type] || "字符调整";
+      const source = op.original || "∅";
+      const target = op.proposed || "∅";
+      const active = op.effective_applied ?? (vlmEffectiveApplied(audit) && op.applied === true);
+      return kind + " " + source + "→" + target + "（" + (active ? "已生效" : "未生效") + "）";
+    }).join("；");
+}
+
+function diagnosticReviewStatus(audit) {
+  const status = audit.effective_status || audit.decision_status || audit.status || "";
+  const reason = audit.fallback_reason || audit.gate_reason || "";
+  const handled = {accepted: "人工已采纳", auto_applied: "已自动采纳", reverted: "已撤销", superseded: "已被后续修改", legacy_readonly: "历史只读"};
+  if (handled[status]) return handled[status];
+  if (vlmEffectiveApplied(audit)) return "已采纳";
+  if (status === "pending_manual" || audit.requires_manual_review || audit.has_writable_block === false) return "待处理";
+  const blocked = ["segment_alignment_failed", "short_block_truncation", "excessive_truncation", "excessive_length", "non_target_body_modified", "cjk_ratio_drop_or_ascii_noise", "explanation_or_markdown", "empty_or_multiline", "invalid_or_low_confidence", "needs_review_or_missing"];
+  if (blocked.includes(reason)) return "被拦截";
+  if (status === "failed" || reason === "missing_or_invalid_configuration" || reason.startsWith("request_or_response_error:")) return "复核失败";
+  return "无变动";
+}
+
+// Diagnostic entries retain their own geometry; no proximity-based association is assumed.
+function buildDiagnosticEntries(page) {
+  page = page || {};
+  const blocks = Array.isArray(page.blocks) ? page.blocks.filter(b => b && typeof b === "object") : [];
+  const detections = Array.isArray(page.detections) ? page.detections : [];
+  const items = Array.isArray(page.vlm_review_items) ? page.vlm_review_items : [];
+  const audits = (Array.isArray(page.vlm_review_audit) ? page.vlm_review_audit : []).map(a => {
+    const item = a && a.review_id && items.find(i => i && i.review_id === a.review_id);
+    return item ? {...a, ...item} : a;
+  });
+  const matchBlock = item => blocks.find(b => (item.block_ref && b.block_ref === item.block_ref) ||
+    (item.line_id != null && String(item.line_id) !== "" && String(b.line_id) === String(item.line_id)));
+  const matchAudit = block => block && audits.find(a => a && ((a.block_ref && a.block_ref === block.block_ref) ||
+    (a.line_id != null && String(a.line_id) !== "" && String(a.line_id) === String(block.line_id))));
+  const entries = [];
+  const add = (kind, item, block, audit) => {
+    const detection = kind === "raw" || kind === "warning" ? item : block && detections.find(d =>
+      d && d.line_id != null && String(d.line_id) !== "" && String(d.line_id) === String(block.line_id));
+    if (item && validBox(item.bbox)) entries.push({kind, item, block: block || null, audit: audit || null, detection: detection || null, bbox: item.bbox});
+  };
+  for (const block of blocks) {
+    add("normal", block, block, matchAudit(block));
+    for (const segment of Array.isArray(block.segments) ? block.segments : []) {
+      if (!segment || typeof segment !== "object") continue;
+      const type = String(segment.seg_type || segment.kind || segment.type || segment.role || "");
+      add(/dual|single_track|annotation|jiazhu/i.test(type) ? "annotation" : "normal", segment, block, matchAudit(block));
+      if (segment.character_coverage?.needs_rerecognition) {
+        add("missing", {...segment, status: "疑似漏字"}, block, matchAudit(block));
+        const bands = segment.character_coverage.bands;
+        if (Array.isArray(bands)) {
+          for (const bbox of bands) add("character", {...segment, bbox, status: "估计字框"}, block, matchAudit(block));
+        }
+      }
+    }
+  }
+  for (const detection of detections) {
+    if (!detection || typeof detection !== "object") continue;
+    const block = matchBlock(detection);
+    add(["empty", "low"].includes(detection.status) ? "warning" : "raw", detection, block, matchAudit(block));
+  }
+  for (const audit of audits) {
+    if (!audit || typeof audit !== "object") continue;
+    if (!["待处理", "被拦截"].includes(diagnosticReviewStatus(audit))) continue;
+    const block = matchBlock(audit);
+    add("review", validBox(audit.bbox) ? audit : {...audit, bbox: block?.bbox}, block, audit);
+  }
+  return entries;
+}
+
+function diagnosticDetails(entry) {
+  const item = entry.item || {}, block = entry.block || {}, audit = entry.audit || {};
+  const detection = entry.detection || {};
+  const present = value => value === null || value === undefined || value === "" ? "—" : String(value);
+  const segments = Array.isArray(block.segments) ? block.segments : [];
+  const reason = audit.fallback_reason || audit.gate_reason || (item.status === "suppressed" ? "检测框被抑制" : "");
+  return [
+    ["类型", {normal: "正常", raw: "原始检测", warning: "空读／低分", annotation: "夹注", review: "复核风险", missing: "疑似漏字", character: "估计字框"}[entry.kind]],
+    ["行号 / 状态 / 角色", [item.line_id || block.line_id, item.status, item.role || item.seg_type].filter(Boolean).join(" / ")],
+    ["检测分数", detection.score ?? item.score], ["识别置信度", item.conf ?? detection.conf ?? block.conf],
+    ["初识", block.text_original ?? audit.before_ocr ?? item.text],
+    ["分段", segments.length ? segments.map(s => s && s.text || "").join("") : (entry.kind === "annotation" ? item.text : "")],
+    ["字符完整度", item.character_coverage ? `已识别 ${item.character_coverage.recognized_char_count} 字；图像估计 ${item.character_coverage.expected_count_min}–${item.character_coverage.expected_count_max} 字（待人工核对）` : ""],
+    ["局部重识别候选", (item.character_coverage?.candidates || []).map(c => c.text + "（" + (c.reads || []).map(r => r.variant).join("、") + "）").join("；")],
+    ["复核状态", entry.audit ? diagnosticReviewStatus(audit) : ""],
+    ["复核建议", audit.proposed_ocr ?? audit.proposed_text ?? audit.after_ocr],
+    ["采用文字", audit.effective_text ?? block.text ?? audit.applied_ocr ?? audit.applied_text],
+    ["字符操作", vlmOperationsSummary(audit)],
+    [vlmEffectiveApplied(audit) ? "原始门禁原因" : "未采用原因", reason.startsWith("request_or_response_error:") ? "模型调用或响应异常" : (_VLM_FALLBACK_ZH[reason] || reason)],
+    ["翻转 / 重试", [item.flipped === true ? "已翻转" : item.flipped === false ? "未翻转" : "", item.retried === true ? "已重试" : item.retried === false ? "未重试" : ""].filter(Boolean).join(" / ")],
+    ["父检测框", validBox(item.parent_bbox) ? item.parent_bbox.join(", ") : ""]
+  ].map(([label, value]) => [label, present(value)]);
+}
+
 function normalizePage(id, result) {
   const page = result.page || {};
   return {
     ...page, id, result,
+    content_version: result.content_version ?? page.content_version ?? 1,
+    extracted_content_version: result.extracted_content_version ?? page.extracted_content_version ?? null,
+    needs_recompute: result.needs_recompute ?? page.needs_recompute ?? false,
+    recompute_reason: result.recompute_reason ?? page.recompute_reason ?? "",
+    extraction_state: result.extraction_state || page.extraction_state || ((result.extracted_content_version ?? page.extracted_content_version) == null ? "not_generated" : (result.extracted_content_version ?? page.extracted_content_version) !== (result.content_version ?? page.content_version ?? 1) ? "content_stale" : (result.needs_recompute ?? page.needs_recompute) ? "dependency_stale" : "up_to_date"),
     width: page.width > 0 ? page.width : 720,
     height: page.height > 0 ? page.height : 1000,
     imageUrl: result.image_url || result.image?.url || "", is_demo: Boolean(result.is_demo),
+    detections: Array.isArray(page.detections) ? page.detections : (Array.isArray(result.detections) ? result.detections : []),
     blocks: (result.blocks || page.blocks || []).map((b, i) => ({
       ...b, line_id: String(b.line_id || ""), text: String(b.text || ""),
       text_norm: String(b.text_norm || ""), reading_order: b.reading_order ?? i + 1
     })),
     tables: result.tables || page.tables || [],
     entities: result.entities || [], triples: result.triples || [],
+    vlm_review_status: result.vlm_review_status || page.vlm_review_status || "not_run",
+    vlm_review_audit: Array.isArray(result.vlm_review_audit) ? result.vlm_review_audit : (Array.isArray(page.vlm_review_audit) ? page.vlm_review_audit : null),
+    vlm_review_items: Array.isArray(result.vlm_review_items) ? result.vlm_review_items : (Array.isArray(page.vlm_review_items) ? page.vlm_review_items : []),
     unresolved: result.unresolved || page.unresolved || []
   };
 }
@@ -421,21 +601,155 @@ async function selectPage(id, { lineIds = [], source = null, navigation = null, 
   }
 }
 
+function renderVlmBar() {
+  const p = curPage(), audit = p.vlm_review_audit || [];
+  const items = p.vlm_review_items || [];
+  const count = (items.length ? items : audit).filter(vlmEffectiveApplied).length;
+  const pending = items.filter(a => !a.superseded && !a.legacy_readonly && a.effective_status !== "legacy_readonly" && (a.effective_status || a.decision_status) === "pending_manual").length;
+  const busy = rerunningPages.has(p.id) || vlmReviewingPages.has(p.id);
+  $("btnRerunPage").disabled = !p.id || busy;
+  const button = $("btnVlmReview");
+  button.disabled = !p.id || p.is_demo || busy;
+  button.textContent = vlmReviewingPages.has(p.id) ? "定点复核中…" : "大模型定点复核";
+  button.title = p.is_demo ? "示例页无真实扫描原图，不支持视觉大模型定点复核" : "对本页低置信、双行夹注与剂量易混块发起视觉大模型定点复核；不影响默认本地离线识别";
+  let label = "纯本地离线识别 (Tier-1)", style = "ok";
+  let meta = "默认纯本地离线模型，按需启用视觉大模型定点复核";
+  const vlm = S.healthData?.modules?.vlm;
+  if (vlm?.configured === true) meta = "默认纯本地离线模型 · 视觉大模型已就绪" + (vlm.model ? "（" + vlm.model + "）" : "");
+  else if (vlm?.configured === false) meta = "默认纯本地离线模型 · 视觉大模型未配置（需设置 TCM_VLM_*）";
+  if (p.vlm_review_status === "completed") {
+    label = count ? "Tier-2 定点复核已完成（采纳 " + count + " 处）" : audit.length ? "Tier-2 已核验（无生效建议）" : "Tier-2 已核验（无高风险块）";
+    style = count ? "gold" : "ok";
+    meta = "可点击重跑识别，一键恢复纯本地离线结果。";
+  } else if (p.vlm_review_status === "partial") {
+    label = "Tier-2 部分完成（采纳 " + count + " 处）"; style = "gold";
+    meta = "可点击重跑识别，一键恢复纯本地离线结果。";
+  } else if (["failed", "skipped"].includes(p.vlm_review_status)) {
+    label = "Tier-2 未生效（保持本地识别）"; style = "red";
+  }
+  if (items.length && pending) { label = "Tier-2 定点复核：待人工确认 " + pending + " 处（已生效 " + count + " 处）"; style = "gold"; }
+  else if (items.length) label += " · 已生效 " + count + " 处";
+  $("vlmTierBadge").className = "badge " + style;
+  $("vlmTierBadge").textContent = label;
+  $("vlmTierMeta").textContent = meta;
+}
+
+function renderVlmAuditPanel() {
+  const p = curPage(), panel = $("vlmAuditPanel");
+  const items = p.vlm_review_items || [];
+  if (!p.id || (!items.length && p.vlm_review_status === "not_run")) { panel.hidden = true; panel.innerHTML = ""; return; }
+  if (items.length) {
+    panel.hidden = false;
+    panel.innerHTML = '<details open><summary>Tier-2 视觉定点复核对照（' + items.length + ' 处）</summary>' + items.map(item => {
+      const state = vlmItemButtonState(item), busy = vlmDecidingIds.has(item.review_id);
+      const reason = String(item.gate_reason || item.fallback_reason || "");
+      const explanation = reason.startsWith("request_or_response_error:") ? "模型调用或响应异常" : (_VLM_FALLBACK_ZH[reason] || reason);
+      const tags = item.suspect_tags || item.trigger_reasons || [];
+      return '<div class="vlm-diff-card vlm-card-grid">' + (item.crop_url ? '<img class="vlm-crop-img" src="' + esc(item.crop_url) + '" alt="复核原图裁片" loading="lazy">' : '') +
+        '<div class="vlm-card-main"><div>' + (item.line_id ? '<button type="button" class="btn xs" data-line="' + esc(item.line_id) + '">' + esc(item.line_id) + '</button> ' : '') + '<span class="badge">' + esc(state.statusLabel) + '</span> ' + (item.content_version != null ? '<span class="badge">正文 v' + esc(item.content_version) + '</span>' : '') + '</div>' +
+        '<div>' + (Array.isArray(tags) ? tags.map(tag => '<span class="vlm-tag">' + esc(_VLM_TRIGGER_ZH[tag] || tag) + '</span> ').join('') : '') + '</div>' +
+        '<div>复核前文本：' + esc(item.before_text || '') + '</div><div>模型建议：' + esc(item.proposed_text || item.after_text || '（无）') + '</div><div>当前生效文本：' + esc(item.effective_text ?? item.current_text ?? '（无）') + '</div>' +
+        (vlmOperationsSummary(item) ? '<div>字符操作：' + esc(vlmOperationsSummary(item)) + '</div>' : '') +
+        (explanation ? '<div class="vlm-gate-line">门禁原因：' + esc(explanation) + '</div>' : '') + (state.note ? '<div class="vlm-superseded-note">' + esc(state.note) + '</div>' : '') +
+        (item.events?.length ? '<div>决策记录 ' + item.events.length + ' 条</div>' : '') +
+        '<div class="vlm-card-actions"><button type="button" class="btn xs" data-vlm-action="accept" data-review-id="' + esc(item.review_id) + '"' + (busy || state.acceptDisabled ? ' disabled' : '') + '>' + esc(state.acceptLabel) + '</button> <button type="button" class="btn xs" data-vlm-action="revert" data-review-id="' + esc(item.review_id) + '"' + (busy || state.revertDisabled ? ' disabled' : '') + '>' + esc(state.revertLabel) + '</button></div></div></div>';
+    }).join('') + '</details>';
+    return;
+  }
+  const audit = p.vlm_review_audit || [], applied = audit.filter(vlmEffectiveApplied);
+  const doses = applied.filter(a => a.dose_mutation).length;
+  panel.hidden = false;
+  panel.innerHTML = '<details open><summary>Tier-2 视觉定点复核对照（核验 ' + esc(audit.length) + ' 块 · 采纳 ' + esc(applied.length) + ' 块）' + (doses ? ' <span class="badge red">⚠ 涉及剂量变动 ' + esc(doses) + ' 处</span>' : '') + '</summary>' + (audit.length ? audit.map(a => {
+    const reason = String(a.fallback_reason || "");
+    const explanation = reason.startsWith("request_or_response_error:") ? "模型调用或响应异常" : (_VLM_FALLBACK_ZH[reason] || reason);
+    return '<div class="vlm-diff-card"><div>' + (a.line_id ? '<button type="button" class="btn xs" data-line="' + esc(a.line_id) + '">' + esc(a.line_id) + '</button> ' : '') + '<span class="badge' + (vlmEffectiveApplied(a) ? ' ok">' : '">') + esc(diagnosticReviewStatus(a)) + '</span> ' + (a.dose_mutation ? '<span class="badge red">⚠ 涉及剂量变动</span> ' : '') + (Number.isFinite(a.confidence) ? esc(Math.round(a.confidence * 100)) + '% ' : '') + (a.dual_image ? '<span class="badge">双图放大</span> ' : '') + (a.cache_hit ? '<span class="badge">缓存命中</span>' : '') + '</div><div>' + (Array.isArray(a.trigger_reasons) ? a.trigger_reasons.map(r => '<span class="vlm-tag">' + esc(_VLM_TRIGGER_ZH[r] || r) + '</span> ').join('') : '') + '</div><div>' + (vlmEffectiveApplied(a) ? '<del class="vlm-before">' + esc(a.before_ocr || '') + '</del> <span aria-hidden="true">→</span> <ins class="vlm-after">' + esc(a.effective_text ?? a.applied_ocr ?? '') + '</ins>' : '原识别：' + esc(a.before_ocr || '') + (a.after_ocr && a.after_ocr !== a.before_ocr ? '<br>大模型建议：' + esc(a.after_ocr) : '') + (explanation ? '<br>未采纳原因：' + esc(explanation) : '')) + '</div>' +
+      (a.effective_text != null ? '<div>当前生效文本：' + esc(a.effective_text) + '</div>' : '') +
+      (vlmOperationsSummary(a) ? '<div>字符操作：' + esc(vlmOperationsSummary(a)) + '</div>' : '') + '</div>';
+  }).join('') : '<p>本页未检出低置信、夹注异常或剂量易混高风险块，保持纯本地离线识别结果。</p>') + '</details>';
+}
+$("vlmAuditPanel").onclick = async e => {
+  const line = e.target.closest("button[data-line]")?.dataset.line;
+  if (line && !highlightLines([line], { forceScan: true })) toast("未找到对应的 OCR 原文行。");
+  const button = e.target.closest('button[data-vlm-action]');
+  if (!button || button.disabled) return;
+  const { vlmAction: action, reviewId } = button.dataset, id = curPage().id, bookId = curPage().book_id || S.bookId;
+  if (!id || !reviewId || !["accept", "revert"].includes(action) || vlmDecidingIds.has(reviewId)) return;
+  vlmDecidingIds.add(reviewId); renderVlmAuditPanel();
+  const refresh = async () => {
+    S.cachedPages.delete(id);
+    if (S.pageId === id) { const page = await readPage(id, {fresh: true}); if (S.pageId === id) { S.page = page; renderPage(); } }
+  };
+  try {
+    await api('/api/pages/' + encodeURIComponent(id) + '/vlm-review/items/' + encodeURIComponent(reviewId) + '/decision', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action, request_id: "vrd-" + Date.now() + "-" + Math.random().toString(16).slice(2, 10)})});
+    await refresh();
+    await notifyBookChanged(bookId, id);
+    toast(action === 'accept' ? '已同意该复核建议' : '已撤销该复核建议');
+  } catch (error) {
+    if (error.status === 409) { try { await refresh(); } catch (_) {} }
+    toast(error.message);
+  } finally { vlmDecidingIds.delete(reviewId); renderVlmAuditPanel(); }
+};
+
+function extractionMessage(p) {
+  if (!p?.id) return "";
+  if (p.extraction_state === "not_generated") return "本页尚未生成方剂表与图谱，请点击「生成方剂表与图谱」。";
+  if (p.extraction_state === "content_stale") return `当前方剂表与图谱基于正文 v${p.extracted_content_version} 生成，最新正文为 v${p.content_version}，请点击更新。`;
+  if (p.extraction_state === "dependency_stale") return `前页依赖已变化（${p.recompute_reason || "前页方题或组方已修改"}），请点击更新方剂表与图谱。`;
+  return "";
+}
+function renderExtractionState(p) {
+  const button = $("btnExtractPage"), busy = extractingPages.has(p.id);
+  const labels = {not_generated: "生成方剂表与图谱", up_to_date: "重新生成（已是最新）", content_stale: "正文已修改，点击更新方剂表与图谱", dependency_stale: "前页依赖已变化，点击更新方剂表与图谱"};
+  button.disabled = !p.id || busy;
+  button.textContent = busy ? "正在生成…" : labels[p.extraction_state] || labels.not_generated;
+  button.classList.toggle("primary", ["content_stale", "dependency_stale"].includes(p.extraction_state));
+  $("tableExtractionBanner").textContent = (busy ? "正在生成… " : "") + extractionMessage(p) + (extractErrors.has(p.id) ? " 生成失败：" + extractErrors.get(p.id) : "");
+  $("extractErrorBanner").textContent = extractErrors.has(p.id) ? "生成失败：" + extractErrors.get(p.id) : "";
+}
+$("btnExtractPage").onclick = async () => {
+  const id = curPage().id, bookId = curPage().book_id || S.bookId;
+  if (!id || extractingPages.has(id)) return;
+  extractingPages.add(id); extractErrors.delete(id); renderPage();
+  try {
+    await api("/api/pages/" + encodeURIComponent(id) + "/extract", {method: "POST"});
+    S.cachedPages.delete(id);
+    if (S.pageId === id) { const refreshed = await readPage(id, {fresh: true}); if (S.pageId === id) { S.page = refreshed; renderPage(); } }
+    await notifyBookChanged(bookId, id);
+    toast("方剂表与图谱生成完成");
+  } catch (error) { extractErrors.set(id, error.message); toast("生成失败：" + error.message); }
+  finally { extractingPages.delete(id); renderPage(); }
+};
+
 function renderPage() {
   const p = curPage();
+  renderExtractionState(p);
+  const inBook = Boolean(p.book_id || S.bookId);
+  $("btnExtractPage").hidden = inBook;
+  $("btnVlmReview").hidden = inBook;
+  $("btnJumpGraph").hidden = inBook;
+  $("entityTabLabel").textContent = inBook ? "本页实体" : "实体关系";
+  document.querySelector('.stab[data-tab="table"]').hidden = inBook;
+  $("tabBtnAudit").hidden = inBook;
+  $("triTotalBadge").parentElement.hidden = inBook;
+  $("triTbody").closest("table").hidden = inBook;
+  if (inBook && ["table", "audit"].includes(S.structTab)) switchStructTab("text");
+  if (inBook) $("extractErrorBanner").textContent = p.result?.book_generation?.state === "content_stale"
+    ? "正文或页序已修改，请在全书知识库重新生成两张总表。"
+    : "整书方剂表与实体表可在全书知识库统一生成。";
   if (S.view === "reading") showPlainReading(p);
   const listedPage = S.pages.find(item => item.page_id === S.pageId);
   $("scanTitle").textContent = S.pageId ? (listedPage ? pageLabel(listedPage) + " · " : "") + displayName(p.id ? p : { page_id: S.pageId }) : "古籍扫描原图";
   $("pageStatLine").textContent = p.id
-    ? p.blocks.length + " 行 · " + p.tables.length + " 张表 · " + p.triples.length + " 条关系" : "";
+    ? p.blocks.length + " 行 · " + (inBook ? p.entities.length + " 个实体" : p.tables.length + " 张表 · " + p.triples.length + " 条关系") : "";
   $("cntText").textContent = p.blocks.length;
   $("cntTable").textContent = p.tables.length;
-  $("cntEntity").textContent = p.triples.length + " / " + p.entities.length;
+  $("cntEntity").textContent = inBook ? p.entities.length : p.triples.length + " / " + p.entities.length;
   $("btnStructureExport").disabled = !p.id;
   updateExcerptSelection([]);
   $("btnTableExport").disabled = !p.tables.length;
   $("btnRemovePage").hidden = !p.id;
-  $("btnRerunPage").disabled = !p.id || rerunningPages.has(p.id);
+  renderVlmBar();
+  renderVlmAuditPanel();
   $("footQuote").textContent = p.id
     ? (p.result.badge || "点击文字框或结果条目核对出处") : S.pageStatus;
   $("footMeta").textContent = "—";
@@ -469,7 +783,8 @@ function renderScan() {
   $("scanDownload").hidden = !p.imageUrl;
   const cbtn = $("btnCollatePage");
   cbtn.disabled = !p.id;
-  cbtn.title = p.id ? "对照原图校勘本页正文；确认后重新抽取"
+  $("btnCollatePageAction").disabled = cbtn.disabled;
+  cbtn.title = p.id ? "对照原图校勘本页正文；确认后保存正文"
     : "先从古籍库选一页，再进入校勘";
   if (p.imageUrl) $("scanDownload").href = p.imageUrl;
   else $("scanDownload").removeAttribute("href");
@@ -498,7 +813,64 @@ function renderScan() {
       '" title="' + esc(b.text) + '"><span class="btag">' + esc(b.line_id) +
       '</span><span class="vtxt">' + esc(b.text) + "</span></button>";
   }).join("");
+  renderDiagnostics();
 }
+
+function renderDiagnostics() {
+  const panel = $("diagnosticPanel"), layer = $("diagnosticLayer"), detail = $("diagnosticDetail"), bboxLayer = $("bboxLayer");
+  panel.hidden = layer.hidden = !S.diagnostics;
+  bboxLayer.hidden = S.diagnostics;
+  detail.hidden = true;
+  detail.replaceChildren();
+  layer.replaceChildren();
+  S.diagnosticEntries = [];
+  if (!S.diagnostics) return;
+  const page = curPage();
+  if (!page || !page.id || page.id !== S.pageId) {
+    $("diagnosticHint").textContent = "请先选择已加载的页面。";
+    return;
+  }
+  S.diagnosticEntries = buildDiagnosticEntries(page);
+  const visible = S.diagnosticEntries.filter(entry => S.diagnosticFilters.has(entry.kind)).sort((a, b) =>
+    (b.bbox[2] - b.bbox[0]) * (b.bbox[3] - b.bbox[1]) - (a.bbox[2] - a.bbox[0]) * (a.bbox[3] - a.bbox[1]));
+  $("diagnosticHint").textContent = S.diagnosticEntries.length
+    ? (visible.length ? "点击图框查看详情；重叠时可用图例筛选。" : "当前筛选没有可显示的图框。")
+    : "本页没有可显示的识别诊断数据。";
+  for (const entry of visible) {
+    const [x1, y1, x2, y2] = entry.bbox, box = document.createElement("button");
+    box.type = "button";
+    box.className = "diagnostic-box " + entry.kind;
+    box.style.left = x1 / page.width * 100 + "%";
+    box.style.top = y1 / page.height * 100 + "%";
+    box.style.width = (x2 - x1) / page.width * 100 + "%";
+    box.style.height = (y2 - y1) / page.height * 100 + "%";
+    box.setAttribute("aria-label", diagnosticDetails(entry)[0][1] + "，点击查看诊断详情");
+    box.onclick = () => {
+      detail.replaceChildren();
+      for (const [label, value] of diagnosticDetails(entry)) {
+        const row = document.createElement("div"), name = document.createElement("b"), text = document.createElement("span");
+        name.textContent = label + "：";
+        text.textContent = value;
+        row.append(name, text); detail.appendChild(row);
+      }
+      detail.hidden = false;
+    };
+    layer.appendChild(box);
+  }
+}
+$("btnDiagnostics").onclick = () => {
+  S.diagnostics = !S.diagnostics;
+  $("btnDiagnostics").classList.toggle("active", S.diagnostics);
+  $("btnDiagnostics").setAttribute("aria-pressed", String(S.diagnostics));
+  renderDiagnostics();
+};
+$("diagnosticLegend").onchange = e => {
+  const input = e.target.closest("input[data-diagnostic-filter]");
+  if (!input) return;
+  if (input.checked) S.diagnosticFilters.add(input.dataset.diagnosticFilter);
+  else S.diagnosticFilters.delete(input.dataset.diagnosticFilter);
+  renderDiagnostics();
+};
 $("bboxLayer").onclick = e => {
   const line = e.target.closest("[data-line]")?.dataset.line;
   if (line) pickTextLine(line, e.shiftKey, { scan: false });
@@ -518,7 +890,7 @@ $("btnZoomIn").onclick = () => { S.zoom = Math.min(220, S.zoom + 20); applyZoom(
 $("btnZoomOut").onclick = () => { S.zoom = Math.max(60, S.zoom - 20); applyZoom(); };
 $("btnZoomFit").onclick = () => { S.zoom = 100; applyZoom(); };
 
-$("btnCollatePage").onclick = () => {
+$("btnCollatePage").onclick = $("btnCollatePageAction").onclick = () => {
   const pid = S.pageId;
   if (!pid) { toast("先从古籍库选一页，再进入校勘"); return; }
   location.href = "/collate?" + new URLSearchParams({ page_id: pid });
@@ -581,6 +953,7 @@ $("btnExcerptRange").onclick = () => {
 };
 
 function switchStructTab(tab) {
+  if (S.bookId && (tab === "table" || tab === "audit")) tab = "text";
   S.structTab = tab;
   document.querySelectorAll(".stab").forEach(b => {
     const active = b.dataset.tab === tab;
@@ -596,13 +969,14 @@ document.querySelectorAll(".stab").forEach(b => { b.onclick = () => switchStruct
 
 function renderTextTab() {
   const q = $("lineSearch").value.trim().toLowerCase();
+  const applied = new Map((curPage().vlm_review_audit || []).filter(a => a.applied === true).map(a => [String(a.line_id), a]));
   const blocks = curPage().blocks.filter(b => [b.text, b.text_norm, b.line_id]
     .some(value => value.toLowerCase().includes(q)));
   $("lineList").innerHTML = blocks.map(b => '<button type="button" class="line-row ' +
-    (S.selectedLines.includes(b.line_id) ? "sel" : "") + '" aria-pressed="' +
+    (S.selectedLines.includes(b.line_id) ? "sel " : "") + (applied.has(b.line_id) ? "vlm-applied" : "") + '" aria-pressed="' +
     S.selectedLines.includes(b.line_id) + '" data-line="' + esc(b.line_id) + '">' +
     '<span class="line-ord">' + esc(b.reading_order) + " · " + esc(b.line_id) +
-    '</span><span class="line-txt">' + esc(b.text) + '</span><span class="line-conf">' +
+    '</span><span class="line-txt">' + esc(b.text) + '</span>' + (applied.has(b.line_id) ? '<span class="vlm-tag" title="原本地识别：' + esc(applied.get(b.line_id).before_ocr || '') + '">Tier-2复核</span>' : '') + '<span class="line-conf">' +
     (Number.isFinite(b.conf) ? Math.round(b.conf * 100) + "%" : "—") + "</span></button>").join("") ||
     '<p class="local-note">' + esc(S.pageStatus || (q ? "没有匹配的文字" : "本页暂无识别文字")) + "</p>";
 }
@@ -633,7 +1007,7 @@ function renderRecognitionQueue() {
     return '<li id="queue-item-' + esc(item.requestKey) + '" data-queue-item="' + esc(item.requestKey) + '" data-status="' + item.status + '" data-book-id="' + esc(item.bookId) + '" data-page-no="' + esc(item.pageNo) + '">' +
       '<span>' + esc(item.name + ' → ' + item.target + '，预期第 ' + item.pageNo + ' 页：' + labels[item.status] + counts + total) + '</span>' +
       (item.error ? '<div role="status">' + esc(item.error) + '</div>' : '') +
-      (item.status === "failed" ? '<div>' + conflict + '<button type="button" class="btn xs" data-retry="' + esc(item.requestKey) + '">重试</button></div>' : '') + '</li>';
+      (item.status === "failed" ? '<div>' + (item.savedPageId ? '<button type="button" class="btn xs" data-open-saved-page="' + esc(item.savedPageId) + '">打开已保存页面</button> <button type="button" class="btn xs primary" data-generate-saved-page="' + esc(item.savedPageId) + '" data-queue-key="' + esc(item.requestKey) + '">手动生成方剂表与图谱</button> ' : '') + conflict + '<button type="button" class="btn xs" data-retry="' + esc(item.requestKey) + '">重试</button></div>' : '') + '</li>';
   }).join("");
   $("uprog").classList.toggle("show", queueRunning);
 }
@@ -650,6 +1024,7 @@ async function notifyBookChanged(bookId, pageId) {
 }
 window.workbenchBooks.notifyBookChanged = notifyBookChanged;
 function enqueueRecognition(files, demo = false) {
+  const autoExtract = !S.bookId && $("chkUploadAutoExtract").checked;
   const bookId = S.bookId, target = S.books.find(b => b.book_id === bookId)?.title || (bookId || "未归属散页");
   const detail = S.bookDetail, selection = S.selection, existingPage = S.pageId;
   enqueueChain = enqueueChain.then(async () => {
@@ -665,7 +1040,7 @@ function enqueueRecognition(files, demo = false) {
     const pending = [];
     for (const file of entries) {
       const requestId = newRequestId();
-      pending.push({ requestKey: requestId, requestId, file, demo, name: file?.name || "项目示例", bookId, target, pageNo: String(next), status: "waiting", selection, existingPage });
+      pending.push({ requestKey: requestId, requestId, file, demo, autoExtract, name: file?.name || "项目示例", bookId, target, pageNo: String(next), status: "waiting", selection, existingPage });
       if (bookId) next++;
     }
     recognitionQueue.push(...pending);
@@ -683,6 +1058,7 @@ async function processRecognitionQueue() {
     try {
       const data = new FormData();
       if (item.demo) data.append("demo", "1"); else data.append("file", item.file);
+      data.append("auto_extract", item.autoExtract ? "1" : "0");
       data.append("page_no", item.pageNo);
       data.append("request_id", item.requestId);
       const path = item.bookId ? "/api/books/" + encodeURIComponent(item.bookId) + "/pages" : "/api/pages";
@@ -697,15 +1073,39 @@ async function processRecognitionQueue() {
       }
     } catch (error) {
       item.status = "failed";
-      item.conflict = error.status === 409;
+      item.conflict = error.status === 409 && !error.data?.page_id;
       item.error = (item.conflict ? "目标冲突（" + item.target + "，第 " + item.pageNo + " 页）：" : "识别失败：") + error.message;
+      if (error.data?.page_id) {
+        item.savedPageId = error.data.page_id;
+        item.savedBookId = error.data.book_id ?? item.bookId;
+        item.failureStage = error.data.failure_stage || "extract";
+        item.error = "OCR 已保存，自动生成失败：" + error.message;
+        await notifyBookChanged(item.savedBookId, item.savedPageId);
+      }
     }
     renderRecognitionQueue();
   }
   queueRunning = false;
   renderRecognitionQueue();
 }
-$("recognitionQueueList").onclick = e => {
+$("recognitionQueueList").onclick = async e => {
+  const saved = e.target.closest("[data-open-saved-page], [data-generate-saved-page]");
+  if (saved) {
+    const pageId = saved.dataset.openSavedPage || saved.dataset.generateSavedPage;
+    try {
+      await selectPage(pageId);
+      if (saved.dataset.generateSavedPage) {
+        const item = recognitionQueue.find(entry => entry.requestKey === saved.dataset.queueKey);
+        await api("/api/pages/" + encodeURIComponent(pageId) + "/extract", { method: "POST" });
+        S.cachedPages.delete(pageId);
+        await selectPage(pageId);
+        await notifyBookChanged(item.savedBookId, pageId);
+        item.status = "success"; item.error = "";
+        renderRecognitionQueue();
+      }
+    } catch (error) { toast(error.message); }
+    return;
+  }
   const button = e.target.closest("[data-retry]");
   if (!button) return;
   const item = recognitionQueue.find(entry => entry.requestKey === button.dataset.retry);
@@ -725,7 +1125,7 @@ $("recognitionQueueList").onclick = e => {
 $("btnLoadSample").onclick = () => { closeLibrary(); enqueueRecognition([], true); };
 $("btnRerunPage").onclick = async () => {
   const id = S.pageId, selection = S.selection;
-  if (!id || rerunningPages.has(id)) return;
+  if (!id || rerunningPages.has(id) || vlmReviewingPages.has(id)) return;
   rerunningPages.add(id);
   renderPage();
   try {
@@ -756,6 +1156,38 @@ $("btnRerunPage").onclick = async () => {
   } finally {
     rerunningPages.delete(id);
     renderPage();
+  }
+};
+$("btnVlmReview").onclick = async () => {
+  const id = S.pageId, selection = S.selection;
+  if (!id || curPage().is_demo || rerunningPages.has(id) || vlmReviewingPages.has(id)) return;
+  vlmReviewingPages.add(id);
+  renderPage();
+  try {
+    const result = await api("/api/pages/" + encodeURIComponent(id) + "/vlm-review", { method: "POST" });
+    const reloadSelection = S.pageId === id && S.selection === selection ? ++S.selection : null;
+    S.cachedPages.delete(id);
+    let bookId = result.ingest?.book_id;
+    if (bookId == null) {
+      const catalog = await api("/api/pages");
+      const metadata = (catalog.pages || []).find(page => page.page_id === id);
+      if (!metadata) throw new Error("复核已完成，但无法获取页面最新归属");
+      bookId = metadata.book_id || "";
+    }
+    bookId = bookId || "";
+    await notifyBookChanged(bookId, id);
+    if (reloadSelection !== null && S.pageId === id && S.selection === reloadSelection && S.bookId === bookId) {
+      const page = await readPage(id);
+      if (S.pageId === id && S.selection === reloadSelection && S.bookId === bookId) {
+        S.page = page; S.pageStatus = ""; renderPage();
+      }
+    }
+    const review = result.vlm_review || {};
+    toast(!review.reviewed ? "定点复核完成：未发现高风险块。" : review.applied ? "定点复核完成：采纳 " + review.applied + " 处" + (review.dose_mutations ? "，其中 " + review.dose_mutations + " 处涉及剂量变动，请核查。" : "。") : "定点复核完成：已核验，均保留原识别。");
+  } catch (error) {
+    toast("大模型定点复核失败：" + error.message);
+  } finally {
+    vlmReviewingPages.delete(id); renderPage();
   }
 };
 $("btnPopUpload").onclick = () => {
@@ -821,8 +1253,21 @@ function blockIndexOfRef(page, ref, expected) {
 
 function tableEvidence(page, table, row, col) {
   if (table.source_type === "正文抽取") return fieldSources(page, table, row, col);
-  const index = blockIndexOfRef(page, table.cell_refs?.[row]?.[col], table.rows[row][col]);
-  return { indices: index >= 0 ? [index] : [], scope: "原文字段" };
+  const ref = table.cell_refs?.[row]?.[col];
+  return evidenceSources(page, ref ? [{block_ref: ref, text: table.rows[row][col]}] : [], "原文字段");
+}
+
+function rowRoleOf(table, row) {
+  return table.row_roles?.[row] ?? table.field_details?.[row]?.[1]?.role ?? "base";
+}
+
+function rowConditionOf(table, row) {
+  return table.row_condition?.[row] ?? table.field_details?.[row]?.[1]?.condition ?? null;
+}
+
+function conditionEvidence(page, table, row) {
+  const sources = rowConditionOf(table, row)?.source?.sources || [];
+  return isStalePage(page) ? evidenceSources(page, sources, "加味条件") : strictEvidenceSources(page, sources, "加味条件");
 }
 
 function renderTableTab() {
@@ -836,27 +1281,43 @@ function renderTableTab() {
   $("formulaWrap").innerHTML = page.tables.map((table, ti) => {
     const rows = table.rows || [];
     const fromText = table.source_type === "正文抽取";
+    const hasConditions = fromText && rows.some((row, ri) => ri > 0 &&
+      (rowRoleOf(table, ri) === "addition" || Boolean(rowConditionOf(table, ri)?.value)));
     const width = rows.reduce((n, row) => Math.max(n, row.length), 0);
     const columns = Array.from({ length: width }, (_, i) => i).slice(fromText ? 1 : 0);
     const head = fromText ? '<thead><tr>' + columns.map(i =>
-      '<th scope="col">' + esc(rows[0]?.[i]) + "</th>").join("") + "</tr></thead>" : "";
+      '<th scope="col">' + esc(rows[0]?.[i]) + "</th>").join("") +
+      (hasConditions ? '<th scope="col">加味条件</th>' : "") + "</tr></thead>" : "";
     const body = rows.map((row, ri) => {
       if (fromText && ri === 0) return "";
+      const cond = rowConditionOf(table, ri);
+      const isAddition = rowRoleOf(table, ri) === "addition" || Boolean(cond?.value);
       const cells = columns.map(ci => {
         const value = row[ci];
-        if (value == null || !String(value).trim()) return "<td>—</td>";
+        if (value == null || !String(value).trim()) return "<td>—" +
+          (hasConditions && isAddition && ci === 1 ? '<span class="badge gold cond-badge">条件加味</span>' : "") + "</td>";
         const evidence = tableEvidence(page, table, ri, ci);
         const lines = evidence.indices.map(i => page.blocks[i].line_id).join("、");
         const context = evidence.scope === "配伍上下文" ? "配伍上下文 · " : "";
-        const note = lines ? context + lines : "暂无可核验出处";
+        const note = lines ? context + lines : (evidence.notes?.[0] || "暂无可核验出处");
         return '<td><button type="button" class="cell-source" data-table="' + ti + '" data-row="' + ri +
           '" data-col="' + ci + '"><span class="ctext">' + esc(value) +
-          "</span><small>" + esc(note) + "</small></button></td>";
+          "</span><small>" + esc(note) + "</small></button>" +
+          (hasConditions && isAddition && ci === 1 ? '<span class="badge gold cond-badge">条件加味</span>' : "") + "</td>";
       });
+      if (hasConditions) {
+        if (isAddition) {
+          const ev = conditionEvidence(page, table, ri);
+          const condNote = ev.ranges.length ? ev.ranges.map(r => r.line_id + " [" + r.start + ", " + r.end + "]").join("、") : "暂无可核验出处";
+          cells.push('<td><button type="button" class="cell-source cond-source" data-table="' + ti +
+            '" data-row="' + ri + '" data-col="condition"><span class="ctext">' + esc(cond?.value || "条件加味") +
+            "</span><small>" + esc(condNote) + "</small></button></td>");
+        } else cells.push('<td class="cond-base">基础组成</td>');
+      }
       return "<tr>" + cells.join("") + "</tr>";
     }).join("");
     const name = fromText ? rows[1]?.[0] : "";
-    const canLocateName = name && tableEvidence(page, table, 1, 0).indices.length;
+    const canLocateName = name && (tableEvidence(page, table, 1, 0).indices.length || tableEvidence(page, table, 1, 0).notes?.length);
     const title = canLocateName
       ? '<button type="button" class="formula-title-btn formula-name" data-table="' + ti +
         '" data-row="1" data-col="0">' + esc(name) + "</button>"
@@ -868,13 +1329,15 @@ function renderTableTab() {
   }).join("") || '<p class="local-note">' + esc(S.pageStatus || "本页暂无方剂表") + "</p>";
 }
 
-function showTableEvidence(label, { indices, scope }) {
+function showTableEvidence(label, { indices, scope, ranges = [], notes = [] }) {
   const blocks = indices.map(i => curPage().blocks[i]);
   highlightLines(blocks.map(b => b.line_id));
   $("cellTraceBox").hidden = false;
   $("cellTraceBox").textContent = label + (blocks.length ? " · " + scope + "\n" +
-    blocks.map(b => b.line_id + " · OCR 原文「" + b.text + "」 · [" + b.bbox.join(", ") + "]").join("\n")
-    : " · 暂无可核验出处");
+    blocks.map(b => b.line_id + " · OCR 原文「" + b.text + "」 · [" + (b.bbox || []).join(", ") + "]").join("\n")
+    : (notes.length ? "" : " · 暂无可核验出处")) + (ranges.length ? "\n" + ranges.map(r =>
+      r.line_id + " · 「" + r.text + "」[" + r.start + ", " + r.end + "]").join("\n") : "") + (notes.length ? "\n" + [...new Set(notes)].join("\n") : "");
+  if (notes.length) toast(notes[0]);
 }
 
 $("tableNotice").onclick = e => {
@@ -895,7 +1358,10 @@ $("formulaWrap").onclick = e => {
   const table = page.tables[+index];
   $("formulaWrap").querySelector(".sel")?.classList.remove("sel");
   button.classList.add("sel");
-  showTableEvidence(table.rows[+row][+col], tableEvidence(page, table, +row, +col));
+  if (col === "condition") {
+    const cond = rowConditionOf(table, +row);
+    showTableEvidence("加味条件 · " + (cond?.value || "条件加味"), conditionEvidence(page, table, +row));
+  } else showTableEvidence(table.rows[+row][+col], tableEvidence(page, table, +row, +col));
 };
 
 function locateButton(line) {
@@ -1116,6 +1582,13 @@ async function jumpToCitation(source) {
     highlightLines(sourceLines(curPage(), source));
   }
   if (navigation !== citationNavigation) return;
+  if (source.block_ref || source.line_id) {
+    const loc = resolveEvidenceLocation(curPage(), source.block_ref || source.line_id, source.text || source.quote, source.block_raw_range || source.char_range);
+    if (!loc.found) { highlightLines([]); toast(loc.reason); $("cellTraceBox").hidden = false; $("cellTraceBox").textContent = loc.reason; return; }
+    highlightLines([loc.block.line_id]);
+    if (loc.note) toast(loc.note);
+    source = {...source, bbox: loc.block.bbox};
+  }
   const previousBox = $("citationBbox");
   if (previousBox) previousBox.remove();
   if (validBox(source.bbox) && curPage().width && curPage().height) {
@@ -1173,6 +1646,7 @@ async function boot() {
 
   api("/api/health").then(data => {
     S.healthData = data;
+    renderVlmBar();
     $("engineStatus").textContent = "服务已连接 · OCR " +
       (data.modules?.ocr?.rec_model_name || data.modules?.ocr?.backend || "已配置");
   }).catch(() => { $("engineStatus").textContent = "服务状态读取失败"; });

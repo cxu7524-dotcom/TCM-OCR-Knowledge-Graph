@@ -206,6 +206,11 @@ async function loadGraph() {
   const revision = scope === "book" ? (knowledgeGeneration.get(id) || 0) : graphRevision;
   const key = JSON.stringify([scope, id, revision]);
   const host = $("graphExplorer");
+  $("graphExtractionBanner").textContent = "";
+  if (scope === "cur" && id) {
+    try { const page = await readPage(id); if (ticket === graphRun) $("graphExtractionBanner").textContent = (extractingPages.has(id) ? "正在生成… " : "") + extractionMessage(page) + (extractErrors.has(id) ? " 生成失败：" + extractErrors.get(id) : ""); } catch (_) {}
+    if (ticket !== graphRun) return;
+  }
   for (const [value, buttonId] of Object.entries(graphScopeButtons)) {
     $(buttonId).classList.toggle("active", value === scope);
     $(buttonId).setAttribute("aria-pressed", value === scope);
@@ -1319,7 +1324,101 @@ $('knowledgeRankingClear').onclick = () => {
   const data = knowledgeCache.get(S.bookId);
   if (data) renderKnowledge(data);
 };
+const bookExtractStates = new Map();
+function updateBookExtractControls(data) {
+  const state = bookExtractStates.get(S.bookId) || {};
+  const count = data?.stats?.page_count ?? S.pages.length;
+  const busy = !!state.running;
+  $('btnBookExtractAll').disabled = busy || count < 2;
+  $('btnBookReview').disabled = busy || count < 2;
+  $('btnBookText').disabled = busy || !count;
+  $('btnBookExtractAll').textContent = state.running === 'generate' ? '正在生成整书总表…' :
+    data?.book_generation?.generated_at ? '重新生成整书总表' : '生成整书方剂表与实体表';
+  $('btnBookReview').textContent = state.running === 'review' ? '正在逐页核对原图…' : '整书 OCR 二审（可选）';
+  $('btnBookRetryFailed').hidden = !(state.failedIds || []).length;
+  $('btnBookRetryFailed').disabled = busy;
+  $('bookWorkflowNote').textContent = count < 2 ? '整书至少需要两页。单页可在散页模式单独生成。' :
+    '共 ' + count + ' 页。可先用视觉模型逐页核对疑字，或在当前页人工校勘。生成时只读取已保存的最新正文。' +
+    (data?.book_generation?.state === 'content_stale' ? ' 正文或页序已修改，请重新生成。' :
+     !data?.book_generation && data?.stats?.up_to_date_count ? ' 当前显示历史结果，生成成功后切换为整书总表。' : '');
+  $('bookExtractSummary').hidden = !state.message;
+  $('bookExtractSummary').textContent = state.message || '';
+}
+async function runBookExtract(action, retry = false) {
+  const id = S.bookId;
+  if (!id) return;
+  const state = bookExtractStates.get(id) || {};
+  if (state.running || (retry && !state.failedIds?.length)) return;
+  state.running = action; state.message = ''; bookExtractStates.set(id, state);
+  updateBookExtractControls(knowledgeCache.get(id));
+  try {
+    const url = '/api/books/' + encodeURIComponent(id);
+    if (action === 'review') {
+      const result = await post(url + '/ocr-review', retry ? {page_ids: state.failedIds} : {});
+      state.failedIds = result.failed_page_ids;
+      state.message = '已复核 ' + result.reviewed.length + ' 页，待人工确认 ' + result.pending_manual_review + ' 处。' +
+        result.failed.map(x => '第 ' + x.page_no + ' 页未完成，' + x.reason).join(' ');
+    } else {
+      const result = await post(url + '/extract', {whole_book: true});
+      state.message = '已读取 ' + result.page_count + ' 页最新正文，生成 ' + result.formula_count +
+        ' 条方剂记录，定位 ' + result.entity_occurrences + ' 处实体。';
+    }
+    if (S.bookId === id) for (const page of S.pages) S.cachedPages.delete(page.page_id);
+    window.dispatchEvent(new CustomEvent('workbench:book-changed', {detail: {bookId: id}}));
+    if (S.bookId === id) await refreshCurrentBook();
+    if (S.pageId && curPage().book_id === id) await selectPage(S.pageId);
+  } catch (error) {
+    state.message = (action === 'review' ? '整书二审未完成。' : '整书生成未完成。') + error.message;
+  } finally {
+    state.running = ''; if (S.bookId === id) updateBookExtractControls(knowledgeCache.get(id));
+  }
+}
+$('btnBookExtractAll').onclick = () => runBookExtract('generate');
+$('btnBookReview').onclick = () => runBookExtract('review');
+$('btnBookRetryFailed').onclick = () => runBookExtract('review', true);
+$('btnBookText').onclick = async () => {
+  const id = S.bookId, panel = $('bookTextPreview');
+  if (!panel.hidden) { panel.hidden = true; return; }
+  try {
+    const data = await api('/api/books/' + encodeURIComponent(id) + '/text');
+    if (S.bookId !== id) return;
+    panel.innerHTML = data.pages.map(p => '<details><summary>第 ' + esc(p.page_no) + ' 页 · 正文 v' +
+      esc(p.content_version) + '</summary>' + p.lines.map(line => '<div>' +
+      evidenceHTML([{...line, page_id: p.page_id, page_no: p.page_no, book_id: id}]) + esc(line.text) +
+      '</div>').join('') + '</details>').join('');
+    panel.hidden = false;
+  } catch (error) { toast(error.message); }
+};
+
+function renderBookTables(data, formulas, entities) {
+  const root = $('bookTotalTables');
+  root.hidden = data.book_generation?.state !== 'up_to_date';
+  if (root.hidden) { root.replaceChildren(); return; }
+  const refs = list => (list || []).map(e => '<button class="loc-link" type="button" data-citation="' +
+    esc(JSON.stringify(e)) + '" title="' + esc(e.quote || '') + '">' + esc('第 ' + e.page_no + ' 页 · ' + (e.line_id || '原文')) + '</button>').join(' ');
+  const field = f => {
+    const value = f?.value || '';
+    const pending = f?.status === '待核' && !value.includes('待核');
+    const shown = value || (f?.status === '原文未载' ? f.status : pending ? '' : '—');
+    return '<td>' + esc(shown) + (pending ? ' <strong>待核</strong>' : '') +
+      '<br>' + refs(f?.evidences?.filter(e => e.scope === 'field')) + '</td>';
+  };
+  const rows = formulas.flatMap(({group}) => group.entries.flatMap(entry => entry.composition.map(row =>
+    '<tr>' + field(entry.name) + field(row.herb) + field(row.dose) + field(row.processing) +
+    '<td>' + esc(row.qualifier || (row.role === 'addition' ? '加味' : '基本组成')) + '<br>' + refs(row.qualifier_evidences) + '</td></tr>')));
+  root.innerHTML = '<details open><summary>方剂总表 · ' + rows.length + ' 行</summary>' +
+    '<div style="max-height:45vh;overflow:auto"><table class="data-tbl"><thead><tr><th>方名</th><th>药味</th><th>剂量</th><th>炮制</th><th>条件</th></tr></thead><tbody>' +
+    rows.join('') + '</tbody></table></div></details>' +
+    '<details><summary>实体总表 · ' + entities.length + ' 项</summary><div style="max-height:45vh;overflow:auto"><table class="data-tbl"><thead><tr><th>实体</th><th>类型</th><th>出现次数</th><th>页码与行号</th></tr></thead><tbody>' +
+    entities.map(e => '<tr><td>' + esc(e.name) + '</td><td>' + esc(e.type) + '</td><td>' + esc(e.weight) +
+      '</td><td>' + refs(e.evidences) + '</td></tr>').join('') + '</tbody></table></div></details>';
+}
 function renderKnowledge(data) {
+  if ($('bookTextPreview').dataset.bookId !== S.bookId) {
+    $('bookTextPreview').hidden = true;
+    $('bookTextPreview').dataset.bookId = S.bookId;
+  }
+  updateBookExtractControls(data);
   const container = $('knowledgeContent');
   if (container.dataset.bookId) container.querySelectorAll('[data-open-key]').forEach(el => knowledgeOpen.set(container.dataset.bookId + ':' + el.dataset.openKey, el.open));
   container.dataset.bookId = S.bookId;
@@ -1347,9 +1446,10 @@ function renderKnowledge(data) {
   (data.entities || []).filter(e => ['方剂', '药材'].includes(e.type)).forEach(e => [e.name, ...(e.aliases || [])].filter(Boolean).forEach(name => subjects.push({name, type: e.type})));
   (data.formulas || []).filter(g => g.name).forEach(g => subjects.push({name: g.name, type: '方剂'}));
   const unresolved = data.unresolved || {};
-  $('knowledgeStatus').textContent = (data.book?.title || '当前书籍') + ' · 方剂 ' + (data.formulas || []).length + ' 组 · 实体 ' + (data.entities || []).length + ' 项';
+  renderBookTables(data, formulas, entities);
+  $('knowledgeStatus').textContent = (data.book?.title || '当前书籍') + ' · 方剂 ' + (data.formulas || []).length + ' 组 · 实体 ' + (data.entities || []).length + ' 项 · 待生成 ' + (data.stats?.pending_generate_count || 0) + ' 页 · 待更新 ' + (data.stats?.pending_update_count || 0) + ' 页';
   container.innerHTML = '<h3>方剂</h3>' + (formulas.map(({group, openKey}) => '<details data-formula-group data-open-key="' + esc('group:' + openKey) + '"><summary>' + esc(group.name || '未命名方剂') + ' · 别名：' + esc((group.aliases || []).join('、') || '—') + ' · ' + (group.entries || []).length + ' 条' + (group.has_conflict ? ' · 存在差异' : '') + '</summary>' +
-    (group.entries || []).map(entry => '<details data-formula-entry data-open-key="' + esc('entry:' + entry.entry_id) + '"><summary>' + esc((entry.name?.value || group.name || '未命名') + ' · 第 ' + (entry.page_no ?? '?') + ' 页 · ' + (entry.status || '')) + '</summary>' + fieldHTML('方名', entry.name, entry, 'name', entry.page_id) + evidenceHTML(entry.evidences) + compositionHTML(entry.composition, entry) +
+    (group.entries || []).map(entry => '<details data-formula-entry data-open-key="' + esc('entry:' + entry.entry_id) + '"><summary>' + esc((entry.name?.value || group.name || '未命名') + ' · 第 ' + (entry.page_no ?? '?') + ' 页 · ' + (entry.status || '')) + (entry.is_stale ? ' <span class="knowledge-badge">' + esc(entry.extraction_state === 'content_stale' ? `过期（基于 v${entry.extracted_content_version}，最新 v${entry.content_version}）` : entry.extraction_state === 'dependency_stale' ? '前页依赖已变化' : '过期') + '</span>' : '') + '</summary>' + fieldHTML('方名', entry.name, entry, 'name', entry.page_id) + evidenceHTML(entry.evidences) + compositionHTML(entry.composition, entry) +
       (entry.facts || []).map(f => '<div><b>' + esc(f.relation) + '：</b>' + esc(f.value) + (f.qualifier ? '（' + esc(f.qualifier) + '）' : '') + evidenceHTML(f.evidences) + evidenceHTML(f.subject_evidences) + evidenceHTML(f.condition_evidences) + '</div>').join('') + '</details>').join('') + (group.differences || []).map(differenceHTML).join('') + '</details>').join('') || '<p>没有匹配的方剂。</p>') +
     '<h3>实体</h3>' + (entities.map(item => '<details data-knowledge-entity><summary>' + esc(item.name + ' · ' + item.type + ' · 别名：' + (item.aliases || []).join('、')) + '</summary>' + evidenceHTML(item.evidences) + '</details>').join('') || '<p>没有匹配的实体。</p>') +
     '<h3>待核查</h3>' + (unresolved.audits || []).map(item => {
@@ -1436,6 +1536,11 @@ $('knowledgeEditForm').onsubmit = async e => {
   catch (_) {} finally { submit.disabled = false; }
 };
 async function loadKnowledge(id = S.bookId) {
+  if (id === S.bookId && $('knowledgeContent').dataset.bookId !== id) {
+    $('bookTotalTables').hidden = true;
+    $('bookTextPreview').hidden = true;
+    updateBookExtractControls(null);
+  }
   if (!id) { updateCurationHeader(null); $('knowledgeStatus').textContent = '请选择书籍以查看全书知识。'; $('knowledgeContent').replaceChildren(); return; }
   const container = $('knowledgeContent');
   if (container.dataset.bookId && container.dataset.bookId !== id) {
@@ -1495,9 +1600,14 @@ $('knowledgeGraph').onclick = () => {
   showGraphScope('book', S.bookId);
 };
 $('btnGraphReturnKnowledge').onclick = () => { switchView('recognize'); setKnowledgeMode(true); };
-window.addEventListener('workbench:book-selected', () => { usageSelection = null; $('knowledgeFilter').value = ''; $('knowledgeRankingFilter').hidden = true; $('knowledgeHerbRanking').innerHTML = '<span class="usage-empty">暂无统计</span>'; $('knowledgePairRanking').innerHTML = '<span class="usage-empty">暂无统计</span>'; if ($('knowledgeEditDialog').open) $('knowledgeEditDialog').close(); if ($('curationDialog').open) $('curationDialog').close(); updateCurationHeader(null); if (!$('bookKnowledge').hidden) loadKnowledge(); });
+window.addEventListener('workbench:book-selected', () => { updateBookExtractControls(knowledgeCache.get(S.bookId)); usageSelection = null; $('knowledgeFilter').value = ''; $('knowledgeRankingFilter').hidden = true; $('knowledgeHerbRanking').innerHTML = '<span class="usage-empty">暂无统计</span>'; $('knowledgePairRanking').innerHTML = '<span class="usage-empty">暂无统计</span>'; if ($('knowledgeEditDialog').open) $('knowledgeEditDialog').close(); if ($('curationDialog').open) $('curationDialog').close(); updateCurationHeader(null); if (!$('bookKnowledge').hidden) loadKnowledge(); });
 window.addEventListener('workbench:book-changed', e => {
   const id = e.detail?.bookId || '';
+  if (S.bookId === id) {
+    $('bookTextPreview').hidden = true;
+    $('bookTotalTables').hidden = true;
+    if (id) for (const page of S.pages) S.cachedPages.delete(page.page_id);
+  }
   knowledgeGeneration.set(id, (knowledgeGeneration.get(id) || 0) + 1); knowledgeCache.delete(id);
   if (id && !e.detail?.deleted) loadKnowledge(id);
   else if (S.bookId === id && !$('bookKnowledge').hidden) { updateCurationHeader(null); $('knowledgeStatus').textContent = '该书籍已删除。'; $('knowledgeContent').replaceChildren(); }
@@ -1685,10 +1795,10 @@ function renderImportPanel() {
   $("importItemList").replaceChildren(...importItems.map(item => {
     const li = document.createElement("li"), label = document.createElement("span"), badge = document.createElement("span");
     label.textContent = "#" + item.item_index + " · " + item.source_label + " ";
-    const statuses = { pending: "待处理", processing: "识别中", succeeded: "已入库 第 " + item.target_page_no + " 页", failed: "失败", skipped: "已跳过" };
+    const statuses = { pending: "待处理", processing: "识别中", succeeded: "已入库 第 " + item.target_page_no + " 页", failed: item.failure_stage === "extract" ? "OCR 已保存，抽取失败" : "OCR 失败", skipped: "已跳过" };
     badge.textContent = statuses[item.status] || item.status; badge.className = "import-item-status";
     li.append(label, badge);
-    if (item.status === "succeeded" && item.page_id) {
+    if ((item.status === "succeeded" || item.status === "failed" && item.failure_stage === "extract") && item.page_id) {
       const button = document.createElement("button"); button.type = "button"; button.className = "btn xs"; button.textContent = "查看原图";
       button.onclick = () => jumpToCitation({ page_id: item.page_id, book_id: job.book_id }); li.append(" ", button);
     }
@@ -1822,7 +1932,8 @@ $("importStartSubmit").onclick = async () => {
       stage_id: importStageData.stage_id, book_id: existing ? $("importTargetBookSelect").value : "",
       title: existing ? "" : $("importTitle").value.trim(), author: $("importAuthor").value.trim(),
       dynasty: $("importDynasty").value.trim(), description: $("importDescription").value.trim(),
-      page_range: $("importPageRange").value.trim(), dpi: Number($("importDpi").value)
+      page_range: $("importPageRange").value.trim(), dpi: Number($("importDpi").value),
+      whole_book: true, auto_extract: false
     });
     closeImportWizard();
     try { await refreshBooks(); } catch (error) { toast("刷新书目失败：" + error.message); }

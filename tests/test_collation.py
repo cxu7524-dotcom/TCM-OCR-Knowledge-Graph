@@ -43,7 +43,7 @@ def make_ocr(page_id="COL-TEST-01", texts=None):
                      model_loaded=True, source_hash="col-test-page")
 
 
-async def asgi_request(method, path, body=b"", content_type="application/json", query=b""):
+async def asgi_request(method, path, body=b"", content_type="application/json", query=b"", raw=False):
     messages = []
     received = False
 
@@ -62,7 +62,8 @@ async def asgi_request(method, path, body=b"", content_type="application/json", 
              "query_string": query, "headers": [(b"content-type", content_type.encode())],
              "server": ("test", 80), "client": ("test", 1), "root_path": ""}
     await main.app(scope, receive, send)
-    return messages[0]["status"], json.loads(b"".join(m.get("body", b"") for m in messages))
+    data = b"".join(m.get("body", b"") for m in messages)
+    return messages[0]["status"], data if raw else json.loads(data)
 
 
 class IsolatedStoreCase(unittest.TestCase):
@@ -392,6 +393,45 @@ class ReviewWorkflowTests(IsolatedStoreCase):
 class CollationRouteTests(IsolatedStoreCase):
     """HTTP 层：状态 / 草稿 / 预览 / 确认 / 冲突 / 404 的真实返回。"""
 
+    def test_suggestions_and_stale_after_confirmation(self):
+        block = store.get_blocks("COL-TEST-01")[0]
+        original_get = store.get_page
+        def get_with_suggestions(page_id):
+            snap = original_get(page_id)
+            if snap:
+                snap["page"]["vlm_review_audit"] = [{"block_ref": block.block_ref,
+                    "before_ocr": block.text, "proposed_ocr": "视觉修订", "requires_manual_review": True}]
+                snap["extraction"] = {"ocr_suspects": [
+                    {"block_ref": block.block_ref, "start": 0, "end": 1, "quote": block.text[0],
+                     "kind": "typo", "suggested_text": "甲"},
+                    {"block_ref": block.block_ref, "start": 0, "end": 1, "quote": block.text[0],
+                     "kind": "omission", "suggested_text": "补"}]}
+            return snap
+        with patch.object(store, "get_page", side_effect=get_with_suggestions):
+            status, body = self.request("GET", "/api/pages/COL-TEST-01/collation")
+            self.assertEqual(status, 200)
+            self.assertEqual(body["counts"]["suggestions"], 3)
+            self.assertEqual([x["source"] for x in body["suggestions"]],
+                             ["vlm_review", "llm_suspect", "llm_suspect"])
+            omission = next(x for x in body["suggestions"] if x["kind"] == "omission")
+            self.assertEqual(omission["proposed_block_text"], "")
+            typo = next(x for x in body["suggestions"] if x["kind"] == "typo")
+            self.assertEqual(typo["proposed_block_text"], "甲" + block.text[1:])
+            status, _ = self.request("POST", "/api/pages/COL-TEST-01/collation/confirm",
+                                     {"base_version": 1, "changes": [{"block_ref": block.block_ref,
+                                      "text": "全新文本"}]})
+            self.assertEqual(status, 200)
+            _, body = self.request("GET", "/api/pages/COL-TEST-01/collation")
+            self.assertEqual(body["suggestions"], [])
+            self.assertEqual(body["counts"]["suggestions"], 0)
+
+    def test_collate_html_suggestions(self):
+        status, body = asyncio.run(asgi_request("GET", "/collate", raw=True))
+        self.assertEqual(status, 200)
+        html = body.decode("utf-8")
+        for text in ("疑错建议", "suggestionsByRef", "采纳到编辑框", "定位原图核查"):
+            self.assertIn(text, html)
+
     def test_state_payload(self):
         status, body = self.request("GET", "/api/pages/COL-TEST-01/collation")
         self.assertEqual(status, 200)
@@ -501,13 +541,17 @@ class CollationRouteTests(IsolatedStoreCase):
 
     def test_preview_diff(self):
         ref = store.get_blocks("COL-TEST-01")[1].block_ref
-        status, body = self.request("POST", "/api/pages/COL-TEST-01/collation/preview",
-                                    {"changes": [{"block_ref": ref, "text": "茯苓 味甘平"}]})
+        with patch.object(main, "extract_all_audited") as extract:
+            status, body = self.request("POST", "/api/pages/COL-TEST-01/collation/preview",
+                                        {"changes": [{"block_ref": ref, "text": "茯苓 味甘平"}]})
+        extract.assert_not_called()
         self.assertEqual(status, 200)
         self.assertIn("diff", body)
         self.assertIn("affected", body)
         self.assertEqual(len(body["changes"]), 1)
-        self.assertIn("实体", body["diff"]["summary"])
+        self.assertIsNone(body["diff"])
+        self.assertTrue({"table_cells", "entities", "triples"} <= body["affected"].keys())
+        self.assertIn("重新生成", body["note"])
 
     def test_confirm_flow_and_version_note(self):
         blocks = store.get_blocks("COL-TEST-01")
@@ -550,16 +594,21 @@ class CollationRouteTests(IsolatedStoreCase):
         self.assertIn("没有需要确认的修改", body["detail"])
 
     def test_confirm_extraction_failure_keeps_page(self):
-        before = [b.to_dict() for b in store.get_blocks("COL-TEST-01")]
-        ref = before[0]["block_ref"]
-        with patch.object(main, "_derive_page_structure", side_effect=RuntimeError("boom")):
-            status, body = self.request("POST", "/api/pages/COL-TEST-01/collation/confirm",
-                                        {"base_version": 1,
-                                         "changes": [{"block_ref": ref, "text": "会失败"}]})
-        self.assertEqual(status, 500)
-        self.assertIn("未改动", body["detail"])
-        self.assertEqual([b.to_dict() for b in store.get_blocks("COL-TEST-01")], before)
-        self.assertEqual(store.content_version("COL-TEST-01"), 1)
+        pid = "COL-TEST-01"
+        before = store.get_page(pid)
+        ref = before["page"]["blocks"][0]["block_ref"]
+        with patch.object(main, "extract_all_audited", side_effect=RuntimeError("boom")) as extract:
+            status, body = self.request("POST", f"/api/pages/{pid}/collation/confirm",
+                                        {"base_version": 1, "changes": [{"block_ref": ref, "text": "已校勘"}]})
+        self.assertEqual(status, 200)
+        extract.assert_not_called()
+        saved = store.get_page(pid)
+        for key in ("entities", "triples", "formula_extraction", "extracted_content_version"):
+            self.assertEqual(saved[key], before[key])
+        with patch.object(main, "_derive_page_structure", side_effect=HTTPException(503, "抽取失败")):
+            self.assertEqual(self.request("POST", f"/api/pages/{pid}/extract")[0], 503)
+        for key in ("entities", "triples", "formula_extraction", "extracted_content_version"):
+            self.assertEqual(store.get_page(pid)[key], before[key])
 
     def test_discard_draft(self):
         ref = store.get_blocks("COL-TEST-01")[0].block_ref
@@ -670,39 +719,43 @@ class HybridCollationTests(IsolatedStoreCase):
                 "target_block_refs": review["target_block_refs"], "model": "test-reviewer"}
 
     def test_preview_and_confirm_review_revised_text(self):
+        before = store.get_page(self.page_id)
         with patch.object(main, "review_candidates", side_effect=self.successful_review) as review:
             preview = main.preview_collation(self.page_id, self.payload)
-            self.assertEqual(preview["extraction_mode"], "hybrid")
-            self.assertEqual(store.content_version(self.page_id), 1)
-            self.assertEqual(store.get_blocks(self.page_id)[0].text, self.ocr.blocks[0].text)
             result = main.confirm_collation(self.page_id, self.payload)
+            review.assert_not_called()
+            cfg = replace(main.CONFIG, llm=replace(main.CONFIG.llm, extract_backend="hybrid"))
+            with patch.object(main, "CONFIG", cfg):
+                main.extract_page(self.page_id)
+            review.assert_called_once()
+            self.assertEqual(review.call_args.args[0][0].text, "茯苓 味甘平")
+        self.assertIsNone(preview["diff"])
         self.assertEqual(result["content_version"], 2)
-        self.assertEqual(result["extraction_mode"], "hybrid")
-        self.assertEqual(review.call_count, 2)
-        for call in review.call_args_list:
-            self.assertEqual(call.args[0][0].text, "茯苓 味甘平")
-        saved = store.get_page(self.page_id)
-        self.assertEqual(saved["page"]["blocks"][0]["text_original"], self.ocr.blocks[0].text)
-        self.assertEqual(saved["page"]["blocks"][0]["bbox"], self.ocr.blocks[0].bbox)
-        self.assertEqual(saved["extraction"]["model"], "test-reviewer")
+        self.assertEqual(result["extracted_content_version"], before["extracted_content_version"])
         self.assertIsNone(store.get_collation_draft(self.page_id))
 
     def test_failed_review_preserves_hybrid_page_and_draft(self):
-        with patch.object(main, "review_candidates", return_value={"error": "timeout"}):
-            preview = main.preview_collation(self.page_id, self.payload)
-            self.assertEqual(preview["extraction_mode"], "hybrid_fallback")
-            with self.assertRaises(HTTPException) as exc:
-                main.confirm_collation(self.page_id, self.payload)
-        self.assertEqual(exc.exception.status_code, 503)
-        self.assertEqual(store.content_version(self.page_id), 1)
-        self.assertEqual(store.get_page(self.page_id)["extraction"]["mode"], "hybrid")
-        self.assertEqual(store.get_collation_draft(self.page_id)["draft_version"], 1)
+        before = store.get_page(self.page_id)
+        with patch.object(main, "review_candidates", return_value={"error": "timeout"}) as review:
+            main.preview_collation(self.page_id, self.payload)
+            main.confirm_collation(self.page_id, self.payload)
+            review.assert_not_called()
+            cfg = replace(main.CONFIG, llm=replace(main.CONFIG.llm, extract_backend="hybrid"))
+            with patch.object(main, "CONFIG", cfg):
+                main.extract_page(self.page_id)
+            review.assert_called_once()
+        self.assertEqual(before["page"]["blocks"][0]["text"], self.ocr.blocks[0].text)
+        self.assertIsNone(store.get_collation_draft(self.page_id))
 
     def test_existing_fallback_page_can_confirm_without_review(self):
         self.set_mode("hybrid_fallback")
         with patch.object(main, "review_candidates", return_value={"error": "timeout"}) as review:
             result = main.confirm_collation(self.page_id, self.payload)
-        review.assert_called_once()
+            review.assert_not_called()
+            cfg = replace(main.CONFIG, llm=replace(main.CONFIG.llm, extract_backend="hybrid"))
+            with patch.object(main, "CONFIG", cfg):
+                main.extract_page(self.page_id)
+            review.assert_called_once()
         self.assertEqual(result["extraction_mode"], "hybrid_fallback")
         self.assertEqual(store.content_version(self.page_id), 2)
 

@@ -12,12 +12,21 @@ import statistics
 from typing import Any, Iterable
 
 from app.schemas import Block
-from ocr.normalize import normalize_text
-from .rules import _HERB_IDX, _formula_hits, _pair_herb_dose, _scan
-from .schema import DISEASES, DOSE_RE, PROCESSING_TERMS
+from ocr.normalize import normalize_text, search_mapping
+from .rules import _formula_hits, _index, _pair_herb_dose, _scan
+from .schema import DISEASES, DOSE_RE, FORMULAS, HERBS, PROCESSING_TERMS
 
 # 现有药材的常见原书写法；保持候选检测局部，不更改通用实体词表。
 _EXTRA_HERBS = tuple(normalize_text(x) for x in ('白礬', '牙皂角', '朴硝', '連翹', '山梔子', '揀芍', '揀白芍'))
+_ALIASES = tuple(normalize_text(t) for t in (
+    '芍藥', '正白苓', '吳茱萸', '良薑', '殭蠶', '正嫩烏藥', '真鴉片', '石草霜', '西牛黃', '麝香',
+))
+# 配伍起点、药行和组成边共用相同的长词优先索引。仅折叠等长字形，不改动证据坐标。
+EQUIV = {"殼": "壳", "羗": "羌"}
+_FOLD = str.maketrans({k: v for k, v in {**search_mapping(), **EQUIV}.items()
+                      if len(k) == len(v) == 1})
+_INGREDIENT_IDX = _index({h.translate(_FOLD) for h in HERBS.union(_EXTRA_HERBS, _ALIASES)})
+_HERB_LOOKAHEAD = max(map(len, HERBS.union(_EXTRA_HERBS, _ALIASES))) - 1
 _STOP = re.compile(r'不加引|引加|共[捣搗搞]碎|共[为為]|(?:(?:取|用|以)?(?:長流|长流|甘瀾|甘澜|東流|东流|井|河|雪)?水|(?:取|用|以)?酒)[一二三四五六七八九十\d]+[钟鍾盏盞升合碗杯]|[右上]([一二三四五六七八九十\d]+味)|(?:(?:取|用|以)?(?:長流|长流|甘瀾|甘澜|東流|东流|井|河|雪)?水|(?:取|用|以)?酒)[一二三四五六七八九十\d]*[钟鍾盏盞升合碗杯]*[煎煮]|煎服|煎[温溫热熱]|每服|研[为為]|[为為]末')
 _ANON = re.compile(r'又一方|又方')
 _DISEASE_HEADINGS = tuple(sorted(DISEASES | {normalize_text('心痛'), normalize_text('寒痛')}, key=lambda x: (-len(x), x)))
@@ -50,18 +59,11 @@ def _alignment(raw: str, norm: str) -> list[tuple[int, int, str]]:
 
 
 def _herb_hits(text: str) -> list[tuple[int, str]]:
-    hits = _scan(text, _HERB_IDX)
-    for term in _EXTRA_HERBS:
-        for match in re.finditer(re.escape(term), text):
-            overlapping = [(p, t) for p, t in hits
-                           if match.start() < p + len(t) and p < match.end()]
-            if not overlapping or all(match.start() <= p and p + len(t) <= match.end()
-                                      and len(t) < len(term) for p, t in overlapping):
-                hits = [(p, t) for p, t in hits if (p, t) not in overlapping]
-                hits.append((match.start(), term))
+    hits = _scan(text.translate(_FOLD), _INGREDIENT_IDX)
     # 大、小及常见产地字可修饰药名；仅在段首或明确剂量之后延伸。
     extended = []
-    for pos, term in sorted(hits, key=lambda v: (v[0], -len(v[1]))):
+    for pos, matched in hits:
+        term = text[pos:pos + len(matched)]
         start = pos
         while start and text[start - 1] in '大小川淮杭广生熟制炙炒拣揀正真西':
             start -= 1
@@ -120,7 +122,8 @@ class _Stream:
         self.norm = ''
         self.raw = ''
         for b in sorted(items, key=lambda b: (b.reading_order, b.line_id, b.block_ref)):
-            norm = b.text_norm or normalize_text(b.text)
+            # Block 在没有 text_norm 的情况下会复制原字。纯文本输入仍需繁简对齐。
+            norm = normalize_text(b.text) if not b.text_norm or b.text_norm == b.text else b.text_norm
             start, raw_start = len(self.norm), len(self.raw)
             self.norm += norm
             self.raw += b.text
@@ -147,58 +150,76 @@ class _Stream:
                 'text': ''.join(x['text'] for x in sources), 'sources': sources}
 
 
+# 只在有来源的块首、句末、剂量末尾或制服法收束后尝试起方。方名紧跟
+# 主治或药量串时仍可成段，后面的“水煎”等只截配伍，不抹去前面的题名。
+_TEXT_BREAK = re.compile(r'(?:[。！？!?；;\r\n矣耳也]|[凉涼温溫热熱冷煎]服|服之|' + DOSE_RE + r')\s*')
+_INDICATION = re.compile(r'^(?:[專专主方]治|治|主|方用)')
+_MENTION_START = re.compile(r'^(?:[论論]曰|方[论論]|或用|宜用|[见見]于|有方|一名|又名|古方|本方|此方|故用)')
+_STANDALONE_TITLE = re.compile(r'[\u4e00-\u9fff]{2,7}?(?:饮子|圓|圆|酒|汤|散|膏|丹|丸|饮)')
+
+
 def _starts(stream: _Stream) -> list[dict[str, Any]]:
     starts: list[dict[str, Any]] = []
     body_tops = [part['block'].bbox[1] for part in stream.parts
                  if len(part['block'].bbox) == 4 and len(part['block'].text) >= 8]
     baseline = statistics.median(body_tops) if body_tops else None
-    # 只在块首（或显式 title）识别题名，避免在主治、解释和加减中将提及误当新方。
-    for part_index, part in enumerate(stream.parts):
-        b, t = part['block'], stream.norm[part['start']:part['end']]
-        lead = len(t) - len(t.lstrip(' \t\n，。:：'))
-        stripped = t[lead:]
-        if (not stripped or _CONDITIONAL.match(stripped) or _PREPARATION.match(stripped)
-                or _STOP.search(stripped) or _TITLE_STOP.search(stripped) or _DERIVATIVE.match(stripped)):
+    text = stream.norm
+    positions = {m.end() for m in _TEXT_BREAK.finditer(text)}
+    block_leads = set()
+    for part in stream.parts:
+        s = text[part['start']:part['end']]
+        block_leads.add(part['start'] + len(s) - len(s.lstrip(' \t\n，。:：')))
+    ends = iter(stream.parts)
+    part = next(ends, None)
+    for pos in sorted(positions | block_leads):
+        if pos >= len(text) or starts and pos < starts[-1]['end']:
             continue
-        for pos, name in _formula_hits(stripped):
-            if pos != 0:
+        while part and pos >= part['end']:
+            part = next(ends, None)
+        # _formula_hits 优先词典，短窗口允许题名在相邻 OCR 块间被切开。
+        prefix = text[pos:pos + 10]
+        if (_CONDITIONAL.match(prefix) or _PREPARATION.match(prefix)
+                or _MENTION_START.match(prefix) or _TITLE_STOP.match(prefix)):
+            continue
+        name = next((v for i, v in _formula_hits(prefix) if i == 0), '')
+        # 独立短列有明确的下一列主治时兼容罕见剂型及长方题。
+        line = text[pos:part['end']].strip(' \t\n，。:：')
+        if (pos in block_leads and _STANDALONE_TITLE.fullmatch(line)
+                and line not in HERBS and not re.search(r'每|治|服|入口|加|各|钱|两|[为爲]', line)
+                and re.match(r'^(?:[專专主方]?治|[疗療]|一名|又名)', text[part['end']:])):
+            name = line
+        if not name or _TITLE_STOP.search(name) or _STOP.search(name):
+            continue
+        stop = pos + len(name)
+        b = part['block']
+        title_part = part if stop <= part['end'] else next(p for p in stream.parts if p['end'] >= stop)
+        # 两个相邻短列可能是上句的尾字和完整方题，勿把二者拼成虚构方名。
+        if stop > part['end'] and name not in FORMULAS:
+            next_text = text[part['end']:title_part['end']]
+            if (title_part['start'] != part['end'] or _STANDALONE_TITLE.fullmatch(next_text)
+                    or next_text.startswith(('白饮', '米饮', '白汤'))):
                 continue
-            tail = stripped[len(name):]
-            if _STOP.search(name) or _TITLE_STOP.search(name) or _DERIVATIVE.match(tail):
-                break
-            next_text = (stream.norm[stream.parts[part_index + 1]['start']:stream.parts[part_index + 1]['end']]
-                         if part_index + 1 < len(stream.parts) else '')
-            short_noise = (0 < len(tail) <= 4 and not _CONDITIONAL.search(tail)
-                           and not re.search(r'[者乃所以之论见加去减用服宜治]', tail)
-                           and _disease_heading_evidence(next_text))
-            # 题名独立成块，或标题与主治/配伍同块；正文长句开头的提及不当题名。
-            top_heading = (baseline is not None and len(b.bbox) == 4
-                           and b.bbox[1] <= baseline - 10 and len(tail) <= 120
-                           and _herb_hits(tail) and _herb_hits(tail)[0][0] == 0
-                           and (len(_herb_hits(tail)) >= 2
-                                or _explicit_single_dose(tail, _herb_hits(tail))))
-            if (len(stripped) <= len(name) + 2 or b.kind == 'title' or top_heading or short_noise
-                    or tail.startswith(('治', '主治', '主', '方用'))):
-                starts.append({'start': part['start'] + lead, 'end': part['start'] + lead + len(name),
-                               'name_norm': name, 'name_status': '有名方'})
-            break
-    # 少数字题名可能被 OCR 在相邻块中切开；只接受跨两块的短标题，
-    # 并要求第二块在方名之后仅余极少标点，避免拼接普通长句制造方名。
-    for left, right in zip(stream.parts, stream.parts[1:]):
-        a = left['start']
-        t1 = stream.norm[a:left['end']].strip()
-        t2 = stream.norm[right['start']:right['end']].strip()
-        if (not t1 or len(t1) > 5 or not t2 or len(t2) > 5 or _CONDITIONAL.match(t1)
-                or _PREPARATION.match(t1) or _STOP.search(t1 + t2) or _TITLE_STOP.search(t1 + t2)
-                or _DERIVATIVE.match(t1 + t2)):
+        tail = text[stop:title_part['end']].lstrip(' \t\n，。:：')
+        if _TITLE_STOP.match(tail) or _STOP.match(tail) or _DERIVATIVE.match(tail):
             continue
-        combined = t1 + t2
-        for pos, name in _formula_hits(combined):
-            if pos == 0 and len(t1) < len(name) and len(combined) <= len(name) + 2:
-                if stream.norm[a:left['end']] == t1 and stream.norm[right['start']:right['end']] == t2:
-                    starts.append({'start': a, 'end': a + len(name), 'name_norm': name,
-                                   'name_status': '有名方'})
-                break
+        # 块内标题须有独立语义线索。不能仅凭名称后缀从叙述或加减中建方。
+        at_lead = pos in block_leads
+        below = text[title_part['end']:title_part['end'] + 120]
+        short_noise = (at_lead and 0 < len(tail) <= 4
+                       and (not _CONDITIONAL.match(tail) or name in FORMULAS and tail.startswith('宜'))
+                       and not re.search(r'[者乃所以之论見见加去减用服治]', tail)
+                       and '宜' not in tail[1:]
+                       and _disease_heading_evidence(below))
+        at_top = (at_lead and baseline is not None and len(b.bbox) == 4
+                  and b.bbox[1] <= baseline - 10 and len(tail) <= 120)
+        has_title_layout = at_lead and (b.kind == 'title' or len(tail) <= 2 or short_noise)
+        if not (has_title_layout or _INDICATION.match(tail) or
+                (not tail and (not below or _INDICATION.match(below))) or
+                _disease_heading_evidence(text[stop:stop + 120])):
+            hits = _herb_hits(tail) if at_top else []
+            if not hits or hits[0][0] or len(hits) < 2 and not _explicit_single_dose(tail, hits):
+                continue
+        starts.append({'start': pos, 'end': stop, 'name_norm': name, 'name_status': '有名方'})
     # 病证标题仅在块首且紧跟明确药量串时可作为无名方起点；
     # 标题本身不是方名。允许正文分在后续相邻块中。
     for part in stream.parts:
@@ -222,7 +243,38 @@ def _starts(stream: _Stream) -> list[dict[str, Any]]:
     return [v for i, v in enumerate(starts) if not i or v['start'] != starts[i-1]['start']]
 
 
+_CONDITION_START = re.compile(r'(?:若|如|遇|兼)[^加。；;，,]{1,14}?[，, ]*加(?!至|倍|减|減)')
+_ADD = re.compile(
+    r'(?:(?P<fixed>(?:即|卽)?(?:前|上|本|原)方)|'
+    r'(?P<condition>(?:若|如|遇|兼)[^加。；;，,\n]{1,14}|'
+    r'[^加。；;，,\n钱两分寸枚]{1,12}?(?:痛|癢|痒|咳|嗽|热|寒|肿|喘|攣|挛|渴|泄|汗|气|吐|泻|痰|血|虚|燥|闷|悶))'
+    r')[，, ]*加(?!至|倍|減|减)')
+
+
+def addition_start(stream: _Stream, begin: int, end: int) -> int | None:
+    """只在段首、剂量或句界之后切出条件加味，避免把它算入基础组成。"""
+    if '加' not in stream.norm[begin:end]:
+        return None
+    # 基础配伍结束后仍可能有数列加减。此处不依赖页码或原列数。
+    tail = stream.norm[begin:end]
+    closure = re.search(r'(?:[煎温热冷]服|服之)[。；，, ]*', tail)
+    if closure:
+        pos = begin + closure.end()
+        cue = _ADD.match(stream.norm, pos, end)
+        if cue and cue.group('condition') and not _CONDITION_START.search(stream.norm, begin, pos):
+            return pos
+    for m in _CONDITION_START.finditer(stream.norm, begin, end):
+        pos = m.start()
+        if (pos == begin or any(p['start'] == pos for p in stream.parts) or
+                re.search(r'(?:[。；;，,]|[煎温热冷]服|' + DOSE_RE + r')\s*$', stream.norm[begin:pos])):
+            return pos
+    return None
+
+
 def _composition(stream: _Stream, begin: int, end: int, *, allow_single: bool = False) -> tuple[int, int, bool] | None:
+    addition = addition_start(stream, begin, end)
+    if addition is not None:
+        end = addition
     # 在块边界上寻找药味密集的组方区域，允许药味和剂量分散在相邻竖列。
     for part in stream.parts:
         a, b = max(begin, part['start']), min(end, part['end'])
@@ -232,7 +284,9 @@ def _composition(stream: _Stream, begin: int, end: int, *, allow_single: bool = 
         text = stream.norm[a:b]
         if _CONDITIONAL.match(text.lstrip()):
             continue
-        first = _herb_hits(text)
+        # 保留跨列首味的前半段。例如“正嫩 | 烏藥”不能在下一列才开始查药名。
+        first = [(p, h) for p, h in _herb_hits(stream.norm[a:min(end, b + _HERB_LOOKAHEAD)])
+                 if p < b - a]
         if not first and allow_single:
             trimmed = text.lstrip(' \t\n，、：:')
             pairs = _pair_herb_dose(trimmed)
@@ -257,7 +311,7 @@ def _composition(stream: _Stream, begin: int, end: int, *, allow_single: bool = 
         # 紧随剂量、炮制或其他药名，避免论述段偶然出现的两个药名触发。
         if len(chunk) > 200 or re.search(r'所以|之为|之為|药理|此方乃', chunk):
             continue
-        return start, stop, bool(stop_match)
+        return start, stop, bool(stop_match or addition is not None)
     return None
 
 
@@ -347,7 +401,11 @@ def extract_entry_scopes(blocks: Iterable[Block]) -> dict[str, Any]:
                 and right['block_raw_range'][0] < left['block_raw_range'][1]
                 for left in hint['sources'] for right in entry['sources'])]
             continuation.append(stream.source(head[0], head[1]))
+    # 同一块既有页首续文又有新方时，保留方题及切段候选，正文范围留给二审核定。
+    partial = {s['block_ref'] for prior in continuation for s in prior['sources']}
     entry_passages = [{'title': candidate['name'], 'passage': candidate['passage']}
-                      for candidate in result['candidates'] if candidate.get('name')]
+                      for candidate in result['candidates'] if candidate.get('name')
+                      and candidate['name']['sources'][0]['block_ref'] not in partial]
+    entries.sort(key=lambda e: e['normalized_range'][0])
     return {'continuation': continuation, 'entries': entries,
             'entry_passages': entry_passages, 'segmentation_hints': result}

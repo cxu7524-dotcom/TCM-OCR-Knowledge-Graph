@@ -170,7 +170,7 @@ def prepare_track_crop(crop: np.ndarray, *, is_small: bool, scale: float = 2.0, 
     return np.ascontiguousarray(work)
 
 
-def reassemble_column_block(image: np.ndarray, block: Block, *, scale: float = 2.0, thin_mode: str = 'mild', rec_fn=None, ctc_rec_fn=None, seg_fn=None, strict_single_track: bool = False, cursive_strict: bool = False, deshowthrough: bool = False, deshowthrough_confirmed: bool = False) -> Tuple[Optional[Dict[str, Any]], Optional[GateDecision]]:
+def reassemble_column_block(image: np.ndarray, block: Block, *, scale: float = 2.0, thin_mode: str = 'mild', rec_fn=None, ctc_rec_fn=None, seg_fn=None, strict_single_track: bool = False, cursive_strict: bool = False, deshowthrough: bool = False, deshowthrough_confirmed: bool = False, verified_column: bool = False) -> Tuple[Optional[Dict[str, Any]], Optional[GateDecision]]:
     ih, iw = image.shape[:2]
     bx1, by1, bx2, by2 = (int(v) for v in block.bbox)
     bx1, bx2 = max(0, bx1), min(iw, bx2)
@@ -274,10 +274,12 @@ def reassemble_column_block(image: np.ndarray, block: Block, *, scale: float = 2
                        and (not recovery_pair or b-a <= 2.5*wi)]
             overlap_mean = sum(overlap) / len(overlap) if overlap else 0.0
             overlap_min = min(overlap) if overlap else 0.0
+            confident_pair = (verified_column and len(usable) == 2 and total_dual_cjk >= 3
+                              and all(_is_pure_cjk(t['text']) and t['conf'] >= .85 for t in usable))
             reject = any(t and not _clean_small_text(t['text']) for t in tracks)
-            if not cue and max_side_len < 3:
+            if not cue and max_side_len < 3 and not confident_pair:
                 reject = True
-            if overlap and overlap_mean >= .72 and overlap_min >= .50:
+            if overlap and overlap_mean >= .72 and overlap_min >= .50 and not confident_pair:
                 reject |= not (len(usable) == 2 and min(t['conf'] for t in usable) >= .72
                                and (cue or max_side_len >= 3)
                                or recovery_pair and (len(overlap) <= 1 or len(overlap) < total_dual_cjk // 2))
@@ -313,7 +315,8 @@ def reassemble_column_block(image: np.ndarray, block: Block, *, scale: float = 2
             i += 1
         else:
             start = i
-            while i + 1 < len(segments) and i + 1 not in kept:
+            while (i + 1 < len(segments) and i + 1 not in kept
+                   and (not verified_column or segments[i+1].y1-segments[i].y2 <= .45*wi)):
                 i += 1
             item = read_run(start, i)
             if item:
@@ -569,6 +572,8 @@ def apply_column_seg_jiazhu(image: np.ndarray, blocks: List[Block], *, scale: fl
     candidates = []
     skipped = []
     for block in blocks:
+        if block.segments:
+            continue
         bw = block.bbox[2] - block.bbox[0]
         if med_w is not None:
             if bw > 2.60 * med_w or (bw > 1.85 * med_w and _cjk_count(block.text) >= 24):

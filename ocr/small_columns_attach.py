@@ -37,8 +37,9 @@ def _source(block,text,start=0,end=None):
                      'normalized_range':[start,end],'block_raw_range':[start,end],
                      'raw_range':[start,end],'text':text[start:end],'mapping_precision':'crop'}]}
 
-def attach_small_columns(ocr,formula_extraction,*,server_fallback=False):
+def attach_small_columns(ocr,formula_extraction,*,server_fallback=False,protected_block_refs=None):
  """Return detached evidence, modified copy of rows and diagnostics; never mutate input."""
+ protected_set=set(protected_block_refs or ())
  result=copy.deepcopy(formula_extraction);diagnostics={'enabled':True,'candidates':[],'accepted':0,'fallback':False}
  if ocr.is_demo or not ocr.model_loaded or not ocr.image_path or ocr.tables:
   diagnostics.update(fallback=True,reason='demo_missing_image_or_printed_table');return [],result,diagnostics
@@ -83,6 +84,14 @@ def attach_small_columns(ocr,formula_extraction,*,server_fallback=False):
    for row in formula.get('rows',[]):
     src=row.get('herb',{}).get('source') or {}; refs=[s.get('block_ref') for s in src.get('sources',[])]
     if parent.block_ref in refs and normalize_text(src.get('text',''))==normalize_text(m['double']):candidates.append(row)
+  if len(candidates)==1:
+   row=candidates[0];dose_obj=row.get('dose') or {}
+   dose_refs={s.get('block_ref') for s in (dose_obj.get('source') or {}).get('sources',[]) if s.get('block_ref')}
+   herb_refs={s.get('block_ref') for s in (row.get('herb',{}).get('source') or {}).get('sources',[]) if s.get('block_ref')}
+   if dose_obj.get('status')=='已识别' and dose_obj.get('value') and protected_set.intersection(dose_refs) and herb_refs:
+    for block in items.values():block.evidence_status='辅证'
+    row.setdefault('auxiliary_small_column_evidence',[]).append({'parent_block_ref':parent.block_ref,'main':items['main'].block_ref,'right':items['right'].block_ref,'left':items['left'].block_ref if items.get('left') else None,'proposed_dose':dose,'reason':'human_confirmed_dose_protected'})
+    trace.update(decision='auxiliary_only',reason='human_confirmed_dose_protected',dose=dose);diagnostics['candidates'].append(trace);continue
   if len(candidates)!=1 or candidates[0]['dose'].get('status')!='待核':
    trace.update(decision='fallback',reason='nonunique_or_existing_dose');diagnostics['candidates'].append(trace);continue
   pending.append((candidates[0],items,dose,trace));diagnostics['candidates'].append(trace)

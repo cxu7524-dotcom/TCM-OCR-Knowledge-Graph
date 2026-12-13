@@ -131,14 +131,23 @@ class CloudIngestTests(unittest.TestCase):
     def request(self, method, path, body=b"", content_type="application/json", query=b""):
         return asyncio.run(asgi_request(method, path, body, content_type, query))
 
-    def upload(self):
+    def upload(self, auto_extract=True):
         image = io.BytesIO()
         Image.new("RGB", (2, 2), "white").save(image, format="PNG")
         boundary = b"integration-boundary"
-        body = (b"--" + boundary + b'\r\nContent-Disposition: form-data; name="page_id"\r\n\r\nintegration\r\n'
+        flag = (b"--" + boundary + b'\r\nContent-Disposition: form-data; name="auto_extract"\r\n\r\n1\r\n') if auto_extract else b""
+        body = (flag + b"--" + boundary + b'\r\nContent-Disposition: form-data; name="page_id"\r\n\r\nintegration\r\n'
                 + b"--" + boundary + b'\r\nContent-Disposition: form-data; name="file"; filename="test.png"\r\n'
                 + b"Content-Type: image/png\r\n\r\n" + image.getvalue() + b"\r\n--" + boundary + b"--\r\n")
         return self.request("POST", "/api/pages", body, "multipart/form-data; boundary=integration-boundary")
+
+    def test_default_upload_only_saves_ocr(self):
+        with patch.object(main, 'extract_all_audited') as extract:
+            status, result = self.upload(auto_extract=False)
+        self.assertEqual(status, 200)
+        extract.assert_not_called()
+        self.assertEqual(self.server.requests, [])
+        self.assertIsNone(store.get_page(result['page_id'])['formula_extraction'])
 
     def test_upload_reload_qa_failure_empty_and_retry(self):
         status, result = self.upload()
@@ -299,7 +308,7 @@ class CloudIngestTests(unittest.TestCase):
 
     def test_demo_flag_follows_ocr(self):
         with patch.object(main, "run_demo", side_effect=lambda *_: make_ocr()):
-            status, response = self.request("POST", "/api/pages", b"demo=1&page_id=integration", "application/x-www-form-urlencoded")
+            status, response = self.request("POST", "/api/pages", b"demo=1&page_id=integration&auto_extract=1", "application/x-www-form-urlencoded")
         self.assertEqual(status, 200)
         self.assertTrue(response["is_demo"])
         self.assertTrue(store.get_triples("integration")[0].is_demo)

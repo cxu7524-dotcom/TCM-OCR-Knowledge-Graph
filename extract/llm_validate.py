@@ -18,6 +18,8 @@ class ValidationResult:
     triples: list[Triple] = field(default_factory=list)
     unresolved: list[dict[str, Any]] = field(default_factory=list)
     error: str = ""
+    formula_records: list[Any] = field(default_factory=list)
+    herb_records: list[Any] = field(default_factory=list)
 
 
 _DIRECTIONS = {
@@ -34,6 +36,34 @@ def is_pronoun_formula_name(name: str) -> bool:
         return False
     text = normalize_text(name).strip(" \t\r\n，。、；：,.!?！？:;（）()《》「」『』")
     return bool(re.fullmatch(r"(?:此|前|本|原|上|其|该|該|是|右|一|又)(?:方|药|藥)", text))
+
+
+def is_administration_dose_context(block_text: str, start: int, end: int) -> bool:
+    prefix = block_text[max(0, start - 12):start]
+    prefix = re.split(r'[。；;\n]', prefix)[-1]
+    return bool(re.search(r'(?:每服|每次|每用|日服|溫服|温服|熱服|热服|吹鼻|吹入|調服|调服|吞服|送服|煎服|水煎服)[\s，,、：:用服下入取约約可各以至]{0,6}$', prefix))
+
+
+def is_corrupted_dose_text(dose: str) -> bool:
+    return bool(re.search(r'入[分錢钱兩两厘]|[一二三四五六七八九十百半\d]+[务務雨丙]|[雨丙][一二三四五六七八九十百半\d]+|[錢钱分兩两][−-]', dose))
+
+
+def located_name_spans(name: str, evidence: list[dict]) -> list[tuple[str, int, int]]:
+    """Map a unique name, including one split across blocks, back to raw offsets."""
+    matches = find_normalized_spans("".join(loc["quote"] for loc in evidence), name)
+    if not matches:
+        raise ValueError("entity_name_not_in_evidence")
+    if len(matches) > 1:
+        raise ValueError("ambiguous_entity_name")
+    _, start, end = matches[0]
+    cursor, spans = 0, []
+    for loc in evidence:
+        length = len(loc["quote"])
+        left, right = max(start, cursor), min(end, cursor + length)
+        if left < right:
+            spans.append((loc["block_ref"], loc["start"] + left - cursor, loc["start"] + right - cursor))
+        cursor += length
+    return spans
 
 
 def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], call: dict, *, is_demo: bool = True, _scopes: dict | None = None, context_blocks: Iterable[Block] | None = None, target_page_id: str | None = None, isolate_undeclared_refs: bool = False, allow_fixed_derivation: bool = False, reject_pronoun_anchors: bool = False) -> ValidationResult:
@@ -146,22 +176,7 @@ def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], cal
     candidates = {}
     invalid_ids = set()
     def name_spans(name, evidence):
-        text = "".join(loc["quote"] for loc in evidence)
-        matches = find_normalized_spans(text, name)
-        if not matches:
-            raise ValueError("entity_name_not_in_evidence")
-        if len(matches) > 1:
-            raise ValueError("ambiguous_entity_name")
-        _, start, end = matches[0]
-        cursor = 0
-        spans = []
-        for loc in evidence:
-            length = len(loc["quote"])
-            left, right = max(start, cursor), min(end, cursor + length)
-            if left < right:
-                spans.append(f"{loc['block_ref']}:{loc['start'] + left - cursor}:{loc['start'] + right - cursor}")
-            cursor += length
-        return spans
+        return [f"{ref}:{start}:{end}" for ref, start, end in located_name_spans(name, evidence)]
     for item in data["entities"]:
         if not isinstance(item, dict) or set(item) != {"id", "name", "type", "evidence"}:
             audit("invalid_entity_structure")
@@ -445,6 +460,12 @@ def validate_candidates(blocks: Iterable[Block], target_refs: Iterable[str], cal
             allowed_subject, allowed_object = _DIRECTIONS[typ]
             if subject["type"] not in allowed_subject or obj["type"] not in allowed_object:
                 raise ValueError("invalid_relation_direction")
+            if typ == "剂量":
+                spans = (span.rsplit(':', 2) for span in name_spans(obj['name'], candidates[oid][1]))
+                if any(is_administration_dose_context(by_ref[ref].text, int(start), int(end)) for ref, start, end in spans):
+                    raise ValueError("administration_dose_not_herb")
+                if is_corrupted_dose_text(obj['name']):
+                    raise ValueError("corrupted_dose_ocr_suspect")
             if anchor["type"] not in {"方剂", "药材"}:
                 raise ValueError("invalid_entry_anchor")
             if typ == "组成" and sid != aid:

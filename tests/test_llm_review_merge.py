@@ -35,6 +35,50 @@ def run(blocks, ents, triples, data, skipped=(), **kwargs):
 
 
 class MergeTests(unittest.TestCase):
+    def test_ocr_suspects_location_filter_and_isolation(self):
+        title, body = make_blocks('Formula', 'herb typo repeat repeat end')
+        ent, triple = rule_entity(title, 'Formula'), rule_triple(body)
+        def suspect(ref, quote, kind='typo', suggested='fixed', **extra):
+            return dict(block_ref=ref, quote=quote, kind=kind, suggested_text=suggested,
+                        reason=' reason ', **extra)
+        data = output()
+        data['ocr_suspects'] = [
+            suspect(body.block_ref, 'typo'),
+            suspect(body.block_ref, 'end', 'omission', ''),
+            suspect(body.block_ref, 'absent'),
+            suspect('unknown', 'typo'),
+            suspect(body.block_ref, 'repeat'),
+            suspect(body.block_ref, 'herb', suggested='herb'),
+        ]
+        result = run([title, body], [ent], [triple], data)
+        self.assertEqual(result.status, 'success_with_results')
+        self.assertEqual((len(result.entities), len(result.triples)), (1, 1))
+        self.assertEqual(result.stats['ocr_suspects_count'], 2)
+        typo, omission = result.ocr_suspects
+        self.assertEqual((typo['start'], typo['end']), (5, 9))
+        self.assertEqual(typo['bbox'], list(body.bbox))
+        self.assertEqual(typo['source_hash'], body.source_hash)
+        self.assertEqual(typo['proposed_block_text'], 'herb fixed repeat repeat end')
+        self.assertEqual(typo['reason'], 'reason')
+        self.assertEqual((omission['kind'], omission['suggested_text'], omission['proposed_block_text']),
+                         ('omission', '', ''))
+
+    def test_ocr_suspects_dedup_sort_and_fallback(self):
+        first, second = make_blocks('alpha beta', 'gamma delta')
+        def suspect(block, quote):
+            return dict(block_ref=block.block_ref, quote=quote, kind='typo',
+                        suggested_text='fixed', reason='')
+        data = output()
+        data['ocr_suspects'] = [suspect(second, 'delta'), suspect(first, 'beta'),
+                                suspect(first, 'alpha'), suspect(first, 'beta')]
+        result = run([first, second], [], [], data)
+        self.assertEqual([s['quote'] for s in result.ocr_suspects], ['alpha', 'beta', 'delta'])
+        self.assertEqual(result.stats['ocr_suspects_count'], 3)
+        failed = merge_review_result([first, second], [], [], [], {'error': 'timeout'})
+        self.assertEqual(failed.status, 'fallback')
+        self.assertEqual(failed.ocr_suspects, [])
+        self.assertEqual(failed.stats['ocr_suspects_count'], 0)
+
     def test_rejections_and_orphans(self):
         title, body, other = make_blocks('桂枝汤', '主治风寒', '无关文字')
         ent, triple = rule_entity(title, '桂枝汤'), rule_triple(body)

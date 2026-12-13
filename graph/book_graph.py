@@ -47,7 +47,7 @@ def aggregate_entities(snapshot: dict, resolver: ProvenanceResolver | None = Non
         for obj in item.get('entities', []):
             rec = _record(obj)
             name, typ = rec.get('name', ''), rec.get('type', '')
-            if not name or typ == '剂量':
+            if not name or (typ == '剂量' and not item.get("book_scope")):
                 continue
             key = (typ, align_norm(name))
             ev = resolver.resolve(pid, _source(rec), scope='entity')
@@ -170,6 +170,8 @@ def aggregate_graph(snapshot: dict, formulas=None, resolver: ProvenanceResolver 
                 continue
             blocks = [b for b in item.get('blocks', []) if b.page_id == pid]
             scope = _identifier(pid, 'formula', [item['page'].get('book_id'), eid])
+            if item.get("book_scope"):
+                blocks = resolver.blocks
             name = entry.get('name', {})
             if not _trusted(name, blocks):
                 continue
@@ -179,7 +181,7 @@ def aggregate_graph(snapshot: dict, formulas=None, resolver: ProvenanceResolver 
                 row_item = pages.get(row_pid)
                 if not row_item:
                     continue
-                blocks = [b for b in row_item.get('blocks', []) if b.page_id == row_pid]
+                blocks = resolver.blocks if item.get("book_scope") else [b for b in row_item.get('blocks', []) if b.page_id == row_pid]
                 herb, dose, processing = (row.get(k, {}) for k in ('herb', 'dose', 'processing'))
                 if not _trusted(herb, blocks):
                     continue
@@ -228,6 +230,9 @@ def aggregate_graph(snapshot: dict, formulas=None, resolver: ProvenanceResolver 
             if not head or not tail or not relation:
                 continue
             eid = rec.get('entry_id', '')
+            if item.get("book_scope") and eid and relation in ("组成", "剂量"):
+                # 已在整书方表中按字段证据生成，避免几何位置不同导致重复边。
+                continue
             ev = []
             for field in ('subject_evidence', 'relation_evidence', 'condition_evidence'):
                 ev.extend(resolver.resolve(pid, rec.get(field), scope=field))

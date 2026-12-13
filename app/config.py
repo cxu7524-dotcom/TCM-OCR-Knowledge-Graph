@@ -32,6 +32,11 @@ def _env(key: str, default: str) -> str:
     return os.environ.get("TCM_" + key, default) or default
 
 
+def _mixed_columns_mode() -> str:
+    mode = _env("OCR_MIXED_COLUMNS", "off").strip().lower()
+    return mode if mode in {"off", "shadow", "on"} else "off"
+
+
 def _env_bool(key: str, default: bool) -> bool:
     raw = _env(key, "1" if default else "0").strip().lower()
     return raw in {"1", "true", "yes", "on", "y"}
@@ -75,6 +80,76 @@ def _resolve_rec_model() -> tuple:
 _REC_MODEL_PATH, _REC_MODEL_SOURCE = _resolve_rec_model()
 
 
+DET_MODEL_CANDIDATES = ("模型权重/PP-OCRv5_server_det_official.onnx", "模型权重/PP-OCRv5_server_det.onnx")
+BUNDLED_DET_MODEL = "ch_PP-OCRv4_det_infer.onnx（rapidocr 包内默认）"
+
+
+def _resolve_det_model() -> tuple[str, str]:
+    """检测模型三级回退：环境变量 → 本地 v5 探测 → 包内 v4。"""
+    try:
+        raw = (os.environ.get("TCM_OCR_DET_MODEL", "") or "").strip()
+        if raw.lower() == "bundled":
+            return "", "bundled"
+        if raw and raw.lower() != "auto":
+            return raw, "env"
+        # 2026-12-10 A/B: v5 server det regressed 温疫方論/思濟堂方書 CER and
+        # increased CPU latency ~50%; keep bundled v4 unless explicitly opted in.
+        # Set TCM_OCR_DET_MODEL=auto or TCM_OCR_DET_AUTO=1 to probe local v5.
+        if raw.lower() != "auto" and not _env_bool("OCR_DET_AUTO", False):
+            return "", "bundled"
+        for rel in DET_MODEL_CANDIDATES:
+            if (PROJECT_ROOT / rel).is_file():
+                return rel, "auto"
+        model_dir = PROJECT_ROOT / "模型权重"
+        if model_dir.is_dir():
+            for match in sorted(model_dir.glob("PP-OCRv5_server_det*.onnx")):
+                if match.is_file():
+                    return f"模型权重/{match.name}", "auto"
+    except Exception:
+        pass
+    return "", "bundled"
+
+
+_DET_MODEL_PATH, _DET_MODEL_SOURCE = _resolve_det_model()
+
+
+DEIM_DET_CANDIDATES = ("模型权重/deim-s-1024x1024-261124.onnx",)
+
+
+def _resolve_deim_det_model() -> tuple[str, str]:
+    """Resolve an explicitly configured or locally available DEIM model."""
+    try:
+        raw = (os.environ.get("TCM_OCR_DEIM_DET_MODEL", "") or "").strip()
+        if raw.lower() in {"off", "none", "disabled"}:
+            return "", "disabled"
+        if raw:
+            return raw, "env"
+        for rel in DEIM_DET_CANDIDATES:
+            if (PROJECT_ROOT / rel).is_file():
+                return rel, "auto"
+        model_dir = PROJECT_ROOT / "模型权重"
+        if model_dir.is_dir():
+            for match in sorted(model_dir.glob("deim*.onnx")):
+                if match.is_file():
+                    return f"模型权重/{match.name}", "auto"
+    except Exception:
+        pass
+    return "", "missing"
+
+
+_DEIM_DET_PATH, _DEIM_DET_SOURCE = _resolve_deim_det_model()
+
+
+def _resolve_det_backend() -> str:
+    raw = (os.environ.get("TCM_OCR_DET_BACKEND", "") or "").strip().lower()
+    if raw:
+        return raw
+    # 2026-12-10 68-page A/B: DEIMv2 for framed books; RapidOCR v4 elsewhere.
+    if _DEIM_DET_PATH:
+        return "ndlocr_deimv2"
+    return "rapidocr"
+
+
 @dataclass(frozen=True)
 class PathConfig:
     """目录与文件位置。所有目录在首次运行时由 app/store.py 幂等创建。"""
@@ -113,7 +188,7 @@ class OcrConfig:
     """
 
     vlm_review_enabled: bool = _env_bool("OCR_VLM_REVIEW", False)
-    vlm_review_max_per_page: int = _env_int("OCR_VLM_MAX_PER_PAGE", 4)
+    vlm_review_max_per_page: int = _env_int("OCR_VLM_MAX_PER_PAGE", 8)
     vlm_review_pad_x: int = _env_int("OCR_VLM_PAD_X", 8)
     vlm_review_pad_y: int = _env_int("OCR_VLM_PAD_Y", 16)
     vlm_review_min_conf: float = _env_float("OCR_VLM_MIN_CONF", 0.70)
@@ -121,6 +196,12 @@ class OcrConfig:
     vlm_review_workers: int = _env_int("OCR_VLM_WORKERS", 4)
     vlm_review_cache_dir: str = _env("OCR_VLM_CACHE_DIR", "data/store/vlm_cache")
     backend: str = _env("OCR_BACKEND", "rapidocr")
+    det_backend: str = _resolve_det_backend()
+    deim_det_model: str = _DEIM_DET_PATH
+    deim_det_model_source: str = _DEIM_DET_SOURCE
+    deim_conf_thresh: float = _env_float("OCR_DEIM_CONF", 0.25)
+    deim_iou_thresh: float = _env_float("OCR_DEIM_IOU", 0.50)
+    deim_overlap_thresh: float = _env_float("OCR_DEIM_OVERLAP", 0.85)
     lang: str = _env("OCR_LANG", "ch")
     # 低置信过滤阈值。早期实测：默认 0.50 会把表格页 score≈0.37~0.47 的
     # 真实单元格全部剔除，导致结构还原失真；调整为 0.35 并在报告中登记该差异。
@@ -153,9 +234,25 @@ class OcrConfig:
     #   TCM_OCR_DUAL_TRACK_MODE=live    按阶段 4 现算搜索区域（默认 auto 同 live）
     #   TCM_OCR_DUAL_TRACK_MODE=replay  回放冻结的 stage4 search_regions.json
     #   TCM_OCR_DUAL_TRACK_MODE=off     等同关闭（不尝试运行）
+    character_coverage_enabled: bool = _env_bool("OCR_CHARACTER_COVERAGE", False)
+    character_regions_enabled: bool = _env_bool("OCR_CHARACTER_REGIONS", False)
+    character_count_enabled: bool = _env_bool("OCR_CHARACTER_COUNT", False)
+    character_alignment_enabled: bool = _env_bool("OCR_CHARACTER_ALIGNMENT", False)
+    character_ctc_budget: int = _env_int("OCR_CHARACTER_CTC_BUDGET", 4)
+    character_ctc_seconds: float = _env_float("OCR_CHARACTER_CTC_SECONDS", 3.0)
+    character_reread_enabled: bool = _env_bool("OCR_CHARACTER_REREAD", False)
+    character_alt_model: str = _env("OCR_CHARACTER_ALT_MODEL", "")
+    character_max_areas: int = _env_int("OCR_CHARACTER_MAX_AREAS", 8)
+    character_max_calls: int = _env_int("OCR_CHARACTER_MAX_CALLS", 24)
+    character_max_seconds: float = _env_float("OCR_CHARACTER_MAX_SECONDS", 5.0)
     col_seg_jiazhu: bool = _env_bool("OCR_COL_SEG_JIAZHU", True)
     col_seg_jiazhu_scale: float = _env_float("OCR_COL_SEG_JIAZHU_SCALE", 2.0)
     col_seg_jiazhu_thin: str = _env("OCR_COL_SEG_JIAZHU_THIN", "none")
+    # DEIMv2 same-column large + dual-track narrow-box pairing and reassembly; TCM_OCR_DEIM_JIAZHU_PAIR=0 disables for A/B.
+    deim_jiazhu_pair: bool = _env_bool("OCR_DEIM_JIAZHU_PAIR", True)
+    mixed_columns: str = _mixed_columns_mode()
+    mixed_columns_max_calls: int = _env_int("OCR_MIXED_COLUMNS_MAX_CALLS", 24)
+    mixed_columns_max_seconds: float = _env_float("OCR_MIXED_COLUMNS_MAX_SECONDS", 4.0)
     merge_jiazhu: bool = _env_bool("OCR_MERGE_JIAZHU", False)
     dual_track_enabled: bool = _env_bool("OCR_DUAL_TRACK", True)
     dual_track_mode: str = _env("OCR_DUAL_TRACK_MODE", "auto")
@@ -216,6 +313,9 @@ class OcrConfig:
     #   ③ 都没有则用包内简体 ch_PP-OCRv3_rec（CER 明显更差，会在 notes / health 里标注）。
     rec_model: str = _REC_MODEL_PATH
     rec_model_source: str = _REC_MODEL_SOURCE
+    det_model: str = _DET_MODEL_PATH
+    det_model_source: str = _DET_MODEL_SOURCE
+    rotate_det: bool = _env_bool("OCR_ROTATE_DET", False)
     demo_fallback: bool = _env_bool("OCR_DEMO_FALLBACK", True)
 
     # ---- 抽取层开关（阶段九新增；阈值集中在这里，不散落在规则里）----
@@ -239,8 +339,8 @@ class LlmConfig:
       cloud  —— HTTPS OpenAI 兼容服务，凭据从服务端环境变量读取。
     """
 
-    # TCM_EXTRACT_BACKEND: auto, rules, cloud, or hybrid. Auto preserves cloud
-    # extraction unless TCM_LLM_REVIEW is enabled and the LLM is available.
+    # TCM_EXTRACT_BACKEND 支持 auto、rules、cloud、hybrid 和可选的 formula_card（方剂卡片两阶段统一抽取）。
+    # auto 在启用大模型复核且后端可用时使用混合模式，否则保持原有选择。
     backend: str = _env("LLM_BACKEND", "none")
     base_url: str = _env("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
     model: str = _env("LLM_MODEL", "qwen2.5:7b")
@@ -255,7 +355,7 @@ class LlmConfig:
     # 复核专用参数：默认关闭云端长思考、扩大输出上限、收紧单次超时，避免上传页耗时暴增或截断。
     review_thinking: str = _env("LLM_REVIEW_THINKING", "disabled")
     review_timeout: int = _env_int("LLM_REVIEW_TIMEOUT", 45)
-    review_max_tokens: int = _env_int("LLM_REVIEW_MAX_TOKENS", 2048)
+    review_max_tokens: int = _env_int("LLM_REVIEW_MAX_TOKENS", 3072)
 
     @property
     def enabled(self) -> bool:
@@ -405,16 +505,28 @@ class Config:
         """给 /api/health 与界面用的配置快照（不含任何密钥）。"""
         from pathlib import Path as _Path
         rec = (self.ocr.rec_model or "").strip()
+        det = (self.ocr.det_model or "").strip()
+        deim = (self.ocr.deim_det_model or "").strip()
         rec_name = _Path(rec).name if rec else BUNDLED_REC_MODEL
         return {
             "ocr_backend": self.ocr.backend,
+            "ocr_det_backend": self.ocr.det_backend,
+            "ocr_deim_det_model": _Path(deim).name if deim else "",
+            "ocr_deim_det_model_source": self.ocr.deim_det_model_source,
             "ocr_auto_fallback": self.ocr.auto_fallback,
             "ocr_rec_model": rec_name,
             "ocr_rec_model_source": self.ocr.rec_model_source,
+            "ocr_det_model": _Path(det).name if det else BUNDLED_DET_MODEL,
+            "ocr_det_model_source": self.ocr.det_model_source,
+            "ocr_rotate_det": self.ocr.rotate_det,
             "ocr_col_seg_jiazhu": self.ocr.col_seg_jiazhu,
+            "ocr_mixed_columns": self.ocr.mixed_columns,
+            "ocr_mixed_columns_max_calls": self.ocr.mixed_columns_max_calls,
+            "ocr_mixed_columns_max_seconds": self.ocr.mixed_columns_max_seconds,
             "ocr_deshowthrough": self.ocr.deshowthrough,
             "ocr_col_seg_jiazhu_scale": self.ocr.col_seg_jiazhu_scale,
             "ocr_col_seg_jiazhu_thin": self.ocr.col_seg_jiazhu_thin,
+            "ocr_deim_jiazhu_pair": self.ocr.deim_jiazhu_pair,
             "ocr_small_columns_enabled": self.ocr.small_columns_enabled,
             "ocr_small_columns_server_enabled": self.ocr.small_columns_server_enabled,
             "extract_dose_strict": self.ocr.extract_dose_strict,

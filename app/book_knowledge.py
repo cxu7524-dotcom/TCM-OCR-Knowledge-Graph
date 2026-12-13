@@ -7,12 +7,18 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
+import time
 
 from app import store
 from graph.book_aggregate import build_book_knowledge
 
 _LOG = logging.getLogger(__name__)
-_FORMAT_VERSION = 2
+_FORMAT_VERSION = 3
+_REPLACE_RETRY_DELAYS = (0.015, 0.03, 0.05)
+
+
+def _is_recoverable_replace_error(exc: OSError) -> bool:
+    return isinstance(exc, PermissionError) or getattr(exc, 'winerror', None) in (5, 32)
 
 
 def _cache_path(book_id: str) -> Path:
@@ -39,7 +45,7 @@ def _valid(payload, book_id, revision):
             and isinstance(stats, dict)
             and all(type(stats.get(k)) is int and stats[k] >= 0 for k in
                     ('page_count', 'formula_count', 'formula_group_count', 'node_count', 'edge_count',
-                     'curated_count', 'stale_curation_count', 'pending_review_count'))
+                     'curated_count', 'stale_curation_count', 'pending_review_count', 'pending_generate_count', 'pending_update_count'))
             and isinstance(payload.get('formulas'), list)
             and isinstance(payload.get('entities'), list)
             and isinstance(payload.get('curations'), list)
@@ -90,22 +96,36 @@ def refresh_book_knowledge(book_id: str) -> dict | None:
                                              prefix='.knowledge-', suffix='.tmp', delete=False) as stream:
                 temporary = Path(stream.name)
                 json.dump(payload, stream, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
-            conn = store.connect()
-            try:
-                conn.execute('BEGIN IMMEDIATE')
-                row = conn.execute('SELECT knowledge_revision FROM books WHERE book_id=?', (book_id,)).fetchone()
-                if row is None:
+            for attempt in range(len(_REPLACE_RETRY_DELAYS) + 1):
+                replace_error = None
+                conn = store.connect()
+                try:
+                    conn.execute('BEGIN IMMEDIATE')
+                    row = conn.execute('SELECT knowledge_revision FROM books WHERE book_id=?', (book_id,)).fetchone()
+                    if row is None:
+                        conn.rollback()
+                        return None
+                    if int(row[0]) != payload['knowledge_revision']:
+                        conn.rollback()
+                        break
+                    try:
+                        os.replace(temporary, path)
+                    except OSError as exc:
+                        conn.rollback()
+                        replace_error = exc
+                    else:
+                        temporary = None
+                        conn.commit()
+                        return payload
+                except BaseException:
                     conn.rollback()
-                    return None
-                if int(row[0]) != payload['knowledge_revision']:
-                    conn.rollback()
-                    continue
-                os.replace(temporary, path)
-                temporary = None
-                conn.commit()
-                return payload
-            finally:
-                conn.close()
+                    raise
+                finally:
+                    conn.close()
+                if not _is_recoverable_replace_error(replace_error) or attempt == len(_REPLACE_RETRY_DELAYS):
+                    raise replace_error
+                time.sleep(_REPLACE_RETRY_DELAYS[attempt])
+            continue
         except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
             _LOG.warning('书籍知识缓存发布失败：%s：%s', book_id, exc, exc_info=True)
             # 即使文件系统失败，也不能返回已知过时的计算结果。

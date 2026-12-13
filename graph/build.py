@@ -28,12 +28,12 @@ from app.schemas import (
 
 
 def dedup_triples(triples: Iterable[Triple]) -> List[Triple]:
-    """按 (head, relation, tail) 去重，合并证据引用。"""
+    """同一条目、限定条件和药名出现位置内去重，合并证据引用。"""
     bucket: Dict[tuple, Triple] = {}
     for t in triples:
         if not isinstance(t, Triple):
             continue
-        key = (t.head, t.relation, t.tail, t.entry_id, t.qualifier)
+        key = (t.head, t.relation, t.tail, t.entry_id, t.qualifier, t.ingredient_position())
         if key not in bucket:
             bucket[key] = Triple(**t.to_dict())
         else:

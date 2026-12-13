@@ -284,7 +284,90 @@ def _overlap(a, b):
     return a['start'] < b['end'] and b['start'] < a['end']
 
 
+def _prefer_cleaner_dose(old, new):
+    """根据剂量值和嵌套证据判断炮制混入的等价剂量。"""
+    from extract.formula_card_extraction import split_processing_from_dose, _DOSE_VALUE, EvidenceSpan
+    for dirty, clean in ((old, new), (new, old)):
+        proc, value = split_processing_from_dose(dirty.resolved_dose)
+        clean_proc, clean_value = split_processing_from_dose(clean.resolved_dose)
+        d, c = dirty.dose_evidence, clean.dose_evidence
+        if not (proc and not clean_proc and _DOSE_VALUE.fullmatch(normalize_text(clean_value))
+                and normalize_text(value) == normalize_text(clean_value) and d and c
+                and d.block_ref == c.block_ref and d.start <= c.start < c.end <= d.end):
+            continue
+        quote = d.quote
+        offset = quote.find(proc)
+        if offset < 0 or d.start + offset < c.end and d.start + offset + len(proc) > c.start:
+            continue
+        evidence = EvidenceSpan(d.page_id, d.block_ref, d.line_id, d.start + offset,
+                                d.start + offset + len(proc), quote[offset:offset + len(proc)],
+                                d.bbox, d.source_hash)
+        return clean, proc, evidence
+    return None
+
+
+def merge_herb_records(existing, incoming):
+    """按药味位置合并记录，保留剂量候选及冲突。"""
+    from copy import deepcopy
+    records = deepcopy(existing)
+    def key(record):
+        e = record.herb_evidence
+        return record.entry_id, e.block_ref, e.start, e.end, record.condition
+    def candidates(record):
+        result = deepcopy(record.dose_candidates)
+        if record.resolved_dose and record.dose_evidence:
+            candidate = {'dose': record.resolved_dose, 'evidence': record.dose_evidence.to_dict(), 'reason': ''}
+            if candidate not in result:
+                result.append(candidate)
+        return result
+    def valid(record):
+        values = []
+        for candidate in candidates(record):
+            evidence = candidate.get('evidence')
+            if candidate.get('dose') and evidence and not candidate.get('reason'):
+                values.append((normalize_text(candidate['dose']), evidence.get('block_ref'), evidence.get('start'), evidence.get('end')))
+        return set(values)
+    # 相同方剂、位置和条件对应同一次药味出现。
+    index = {key(r): r for r in records}
+    for source in incoming:
+        new = deepcopy(source)
+        old = index.get(key(new))
+        if old is None:
+            records.append(new)
+            index[key(new)] = new
+            continue
+        old_values, new_values = valid(old), valid(new)
+        all_candidates = candidates(old)
+        for candidate in candidates(new):
+            if candidate not in all_candidates:
+                all_candidates.append(candidate)
+        # 有效剂量不一致时保留全部候选；否则用有效剂量补齐待核记录。
+        if old_values and new_values and old_values != new_values:
+            preferred = _prefer_cleaner_dose(old, new) if len(old_values) == len(new_values) == 1 else None
+            if preferred:
+                clean, processing, evidence = preferred
+                for attr in ('raw_dose', 'resolved_dose', 'dose_mode', 'shared_group_id', 'dose_evidence', 'shared_dose_expr', 'shared_dose_evidence'):
+                    setattr(old, attr, deepcopy(getattr(clean, attr)))
+                old.dose_status, old.dose_conflict_reason = '已识别', ''
+                old.processing, old.processing_evidence = processing, evidence
+            else:
+                old.dose_status = '待核'
+                old.resolved_dose = ''
+                old.dose_conflict_reason = 'dose_conflict'
+        elif not old_values and new.dose_status == '已识别' and old.dose_conflict_reason != 'dose_conflict':
+            for attr in ('raw_dose', 'resolved_dose', 'dose_mode', 'shared_group_id', 'dose_status', 'dose_evidence', 'shared_dose_expr', 'shared_dose_evidence', 'dose_conflict_reason'):
+                setattr(old, attr, deepcopy(getattr(new, attr)))
+        if old_values == new_values and not old.processing and new.processing:
+            old.processing = new.processing
+            old.processing_evidence = deepcopy(new.processing_evidence)
+        elif old_values == new_values and old.processing == new.processing and not old.processing_evidence:
+            old.processing_evidence = deepcopy(new.processing_evidence)
+        old.dose_candidates = all_candidates
+    return records
+
+
 def merge_two_stage_results(stage1: ValidationResult, stage2: ValidationResult | None, *, allowed_stage2_target_refs: Iterable[str]) -> ValidationResult:
+    allowed_stage2_target_refs = set(allowed_stage2_target_refs)
     entities, triples = list(stage1.entities), list(stage1.triples)
     unresolved = list(stage1.unresolved)
     if stage2 is not None:
@@ -316,8 +399,32 @@ def merge_two_stage_results(stage1: ValidationResult, stage2: ValidationResult |
                 same_object_relation = (old.tail == t.tail and any(
                     _overlap(a, b) for a in evidence for b in old.relation_evidence))
                 return same_object_position or same_object_relation
-            if any(conflicts(old) for old in triples):
+            conflicting = [old for old in triples if conflicts(old)]
+            replace = []
+            if t.relation == '剂量':
+                from extract.formula_card_extraction import split_processing_from_dose, _DOSE_VALUE
+                for old in conflicting:
+                    proc, clean = split_processing_from_dose(old.tail)
+                    new_proc, new_clean = split_processing_from_dose(t.tail)
+                    old_heads = [e for e in entities if e.entry_id == old.entry_id and e.name == old.head]
+                    old_tails = [e for e in entities if e.entry_id == old.entry_id and e.name == old.tail]
+                    same_head = any(_overlap(a, b) for x in heads for y in old_heads for a in x.evidence for b in y.evidence)
+                    nested = any(a.get('block_ref') == b.get('block_ref') and
+                                 all(isinstance(v, int) for v in (a.get('start'), a.get('end'), b.get('start'), b.get('end'))) and
+                                 a['start'] <= b['start'] < b['end'] <= a['end']
+                                 for x in old_tails for y in tails for a in x.evidence for b in y.evidence)
+                    if (old.entry_id == t.entry_id and old.head == t.head and old.qualifier == t.qualifier and same_head and nested and proc
+                            and not new_proc and _DOSE_VALUE.fullmatch(normalize_text(new_clean))
+                            and normalize_text(clean) == normalize_text(new_clean)):
+                        replace.append(old)
+            if len(replace) != len(conflicting):
                 continue
+            for old in replace:
+                triples.remove(old)
+                keys.discard(_triple_key(old))
+                if not any(x.entry_id == old.entry_id and x.tail == old.tail for x in triples):
+                    entities[:] = [e for e in entities if not (e.entry_id == old.entry_id and e.name == old.tail and e.type == '剂量')]
+                    entity_keys = {(e.entry_id, e.name, e.type) for e in entities}
             triples.append(t)
             keys.add(key)
             for e in heads + tails:
@@ -332,7 +439,32 @@ def merge_two_stage_results(stage1: ValidationResult, stage2: ValidationResult |
     status = stage1.status
     if stage1.status != 'failure' and triples and not stage1.triples:
         status = 'success_with_results'
-    return ValidationResult(status, entities, triples, unresolved, stage1.error)
+    from copy import deepcopy
+    formula_records = deepcopy(stage1.formula_records)
+    herb_records = deepcopy(stage1.herb_records)
+    if stage2 is not None and stage2.status != 'failure':
+        allowed = set(allowed_stage2_target_refs)
+        stage2_herbs = [r for r in stage2.herb_records if r.herb_evidence.block_ref in allowed]
+        herb_records = merge_herb_records(herb_records, stage2_herbs)
+        herb_entries = {r.entry_id for r in stage2_herbs}
+        by_entry = {r.entry_id: r for r in formula_records}
+        for source in stage2.formula_records:
+            attrs = [deepcopy(a) for a in source.attributes if a.evidence.block_ref in allowed]
+            if not attrs and source.entry_id not in herb_entries:
+                continue
+            record = by_entry.get(source.entry_id)
+            if record is None:
+                record = deepcopy(source)
+                record.attributes = []
+                formula_records.append(record)
+                by_entry[record.entry_id] = record
+            keys = {(a.kind, a.text, a.evidence.block_ref, a.evidence.start, a.evidence.end) for a in record.attributes}
+            for attr in attrs:
+                key = (attr.kind, attr.text, attr.evidence.block_ref, attr.evidence.start, attr.evidence.end)
+                if key not in keys:
+                    record.attributes.append(attr)
+                    keys.add(key)
+    return ValidationResult(status, entities, triples, unresolved, stage1.error, formula_records, herb_records)
 
 
 STAGE2_CONTINUATION_PROMPT_ADDENDUM = """跨半叶续接专用规则：程序已按阅读顺序截取紧邻目标页首之前、中间无新方题或卷界截断的最近前序活跃方剂上下文（包括方名及末尾续接列）；目标块已截断至本页新方题之前。

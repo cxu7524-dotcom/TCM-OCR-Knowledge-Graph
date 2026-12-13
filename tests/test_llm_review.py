@@ -18,6 +18,30 @@ def empty():
 
 
 class ReviewTests(unittest.TestCase):
+    def test_ocr_suspects_compatibility_and_isolation(self):
+        data = empty()
+        data['rule_entity_reviews'] = [{'rule_id': 'RE-001', 'verdict': 'keep', 'reason': '', 'evidence': []}]
+        suspect = {'block_ref': 'p:L1', 'quote': '各', 'kind': 'omission',
+                   'suggested_text': '', 'reason': 'missing dose'}
+        with_start = {**suspect, 'start': 0, 'kind': 'typo', 'suggested_text': 'x'}
+        data['ocr_suspects'] = [suspect, with_start]
+        parse = lambda value: parse_review_output(json.dumps(value), {'RE-001'}, set())
+        self.assertEqual(parse(data), data)
+        legacy = {key: value for key, value in data.items() if key != 'ocr_suspects'}
+        self.assertEqual(parse(legacy), {**legacy, 'ocr_suspects': []})
+        data['ocr_suspects'] = 'invalid'
+        self.assertEqual(parse(data), {**data, 'ocr_suspects': []})
+        malformed = [None, {}, {**suspect, 'start': True}, {**suspect, 'start': -1},
+                     {**suspect, 'kind': 'unknown'}, {**suspect, 'quote': ''},
+                     {**suspect, 'reason': None}, {**suspect, 'extra': 1}]
+        long_item = {**suspect, 'reason': 'r' * 201, 'suggested_text': 's' * 201}
+        data['ocr_suspects'] = malformed + [suspect, long_item]
+        result = parse(data)
+        self.assertEqual(result['rule_entity_reviews'], data['rule_entity_reviews'])
+        self.assertEqual(result['ocr_suspects'], [suspect, {**long_item, 'reason': 'r' * 200, 'suggested_text': 's' * 200}])
+        data['ocr_suspects'] = [{**suspect, 'start': i} for i in range(12)]
+        self.assertEqual(parse(data)['ocr_suspects'], data['ocr_suspects'][:8])
+
     def test_input_full_page_and_original_indices(self):
         blocks = make_blocks("page", ["桂枝汤", "桂枝二钱", "主治风寒"])
         entities = [Entity(type="药材", name="桂枝", line_id=blocks[1].line_id, quote="桂枝")]

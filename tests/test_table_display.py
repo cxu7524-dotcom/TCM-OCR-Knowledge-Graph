@@ -16,6 +16,8 @@ tests/test_table_display.py —— 步骤二「方剂表还原」的护栏
 from __future__ import annotations
 
 import sys
+import json
+import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -234,6 +236,73 @@ class TestTextFormulaSegmentDetails(unittest.TestCase):
         self.assertIsNone(table['row_processing'][0])
         self.assertEqual(table['row_processing'][1], dose['processing'])
         self.assertEqual([s['segment_type'] for s in dose['source']['sources']], ['dual_right', 'large'])
+
+    def test_workbench_renders_conditional_addition_and_locates_condition_source(self):
+        from extract.formula_card_adapter import build_formula_extraction_from_records
+        from extract.formula_card_extraction import compile_formula_cards
+        from extract.formula_tables import text_formula_tables
+        from tests.test_formula_card_extraction import block, card, ingredient, payload
+
+        blocks = [block('p', 'a', '示例汤'), block('p', 'b', '当归一钱'),
+                  block('p', 'c', '若痛甚加细辛一钱')]
+        addition = ingredient('细辛', '一钱', line='c')
+        addition['condition'] = '若痛甚'
+
+        def make_table(items):
+            result = compile_formula_cards(payload(card(ingredients=items)), blocks)
+            extraction = build_formula_extraction_from_records(
+                'p', result.formula_records, result.herb_records, blocks)
+            tables, _ = text_formula_tables(extraction, [], blocks, False)
+            return tables[0]
+
+        base = ingredient('当归', '一钱')
+        data = {'blocks': [b.to_dict() for b in blocks],
+                'conditional': make_table([base, addition]), 'base': make_table([base])}
+        script = r'''
+const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const data = JSON.parse(fs.readFileSync(0, 'utf8'));
+const elements = new Map();
+const element = id => {
+  if (!elements.has(id)) elements.set(id, { innerHTML: '', textContent: '', hidden: false,
+    dataset: {}, classList: { add() {}, remove() {}, toggle() {} },
+    addEventListener() {}, querySelector() { return null; } });
+  return elements.get(id);
+};
+const document = { getElementById: element, querySelectorAll() { return []; },
+  addEventListener() {} };
+const window = { addEventListener() {} };
+const source = fs.readFileSync('app/web/workbench.js', 'utf8');
+vm.runInNewContext(source + `
+  S.page = { id: 'p', blocks: data.blocks, tables: [data.conditional], result: {} };
+  let selected = [];
+  highlightLines = ids => { selected = ids; };
+  renderTableTab();
+  const html = $('formulaWrap').innerHTML;
+  for (const value of ['加味条件', '条件加味', '若痛甚', '基础组成']) assert.ok(html.includes(value), value);
+  const row = data.conditional.row_roles.indexOf('addition');
+  const button = { dataset: { table: '0', row: String(row), col: 'condition' },
+    classList: { add() {} } };
+  $('formulaWrap').onclick({ target: { closest: () => button } });
+  assert.deepStrictEqual(Array.from(selected), ['c']);
+  const trace = $('cellTraceBox').textContent;
+  for (const value of ['若痛甚', '[0, 3]', '若痛甚加细辛一钱']) assert.ok(trace.includes(value), value);
+  const condition = data.conditional.row_condition[row];
+  const source = condition.source.sources[0];
+  const originalRange = source.block_raw_range;
+  source.block_raw_range = [0, 4];
+  assert.strictEqual(conditionEvidence(S.page, data.conditional, row).indices.length, 0);
+  source.block_raw_range = originalRange;
+  S.page.blocks.push({ ...S.page.blocks[2] });
+  assert.strictEqual(conditionEvidence(S.page, data.conditional, row).indices.length, 0);
+  S.page.blocks.pop();
+  S.page.tables = [data.base];
+  renderTableTab();
+  assert.ok(!$('formulaWrap').innerHTML.includes('加味条件'));
+`, { document, window, data, assert, console });
+'''
+        completed = subprocess.run(['node', '-e', script], input=json.dumps(data, ensure_ascii=False),
+                                   text=True, encoding='utf-8', capture_output=True, cwd=_ROOT)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
 
 
 if __name__ == "__main__":

@@ -808,6 +808,25 @@
     gap: 8px;
     flex-wrap: wrap;
   }
+  .vlm-bar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 8px 14px; background: var(--paper); border-bottom: 1px solid var(--line-soft); }
+  .vlm-bar-info { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .vlm-tier-meta { font-size: 12px; color: var(--muted-solid); }
+  .vlm-audit-panel { flex: 0 1 auto; max-height: 340px; overflow-y: auto; padding: 8px 14px; background: var(--paper); border-bottom: 1px solid var(--line-soft); }
+  .vlm-audit-panel[hidden] { display: none; }
+  .vlm-audit-panel summary { cursor: pointer; font-size: 12px; }
+  .vlm-diff-card { margin-top: 7px; padding: 8px; border: 1px solid var(--line-soft); border-radius: 3px; background: #fffdf9; font-size: 12px; overflow-wrap: anywhere; }
+  .vlm-diff-card > div { margin-top: 4px; }
+  .vlm-card-grid { display: flex; align-items: flex-start; gap: 12px; }
+  .vlm-crop-img { max-width: 140px; max-height: 220px; object-fit: contain; border: 1px solid var(--line-soft); background: #f8f2e6; }
+  .vlm-card-main { flex: 1; min-width: 0; line-height: 1.6; }
+  .vlm-gate-line { color: var(--cinnabar-dark); margin-top: 4px; }
+  .vlm-card-actions { display: flex; gap: 6px; margin-top: 8px; }
+  .vlm-superseded-note { color: var(--cinnabar-dark); background: var(--cinnabar-soft); padding: 4px 6px; margin-top: 4px; }
+  .vlm-before { background: var(--cinnabar-soft); color: var(--cinnabar-dark); text-decoration: line-through; }
+  .vlm-after { background: var(--qing-soft); color: var(--qing-dark); text-decoration: underline; }
+  .vlm-tag { display: inline-block; padding: 1px 5px; border-radius: 3px; background: var(--gold-soft); color: #6e5218; font-size: 11px; }
+  .line-row.vlm-applied { border-left: 4px solid var(--gold); }
+  .line-row.vlm-applied.sel { border-left-color: var(--cinnabar); }
   .pane-body {
     flex: 1 1 auto;
     min-height: 0;
@@ -1502,6 +1521,8 @@
   #scanViewport .scan-fallback { padding: 24px; text-align: center; white-space: normal; }
   .cell-source { display: block; border: 0; background: none; color: var(--qing-dark); text-align: left; cursor: pointer; padding: 2px; font: inherit; }
   .cell-source small { color: var(--ink-soft); display: block; }
+  .cond-badge { display: inline-block; margin: 2px; vertical-align: middle; font-size: 0.75em; }
+  .cond-base { color: var(--muted); }
   .fangji-tbl td { overflow-wrap: anywhere; }
   .uprog-bar i { width: 42%; animation: upload-progress 1.4s ease-in-out infinite alternate; }
   @keyframes upload-progress { from { transform: translateX(0); } to { transform: translateX(135%); } }
@@ -1709,12 +1730,13 @@
             <div class="hd-tools">
               <button type="button" class="btn xs active" id="btnToggleBoxes" aria-pressed="true">文字框</button>
               <button type="button" class="btn xs active" id="btnToggleTags" aria-pressed="true">行号</button>
+              <button type="button" class="btn xs" id="btnDiagnostics" aria-pressed="false" aria-controls="diagnosticPanel">识别诊断</button>
               <button type="button" class="btn xs" id="btnZoomOut" title="缩小">－</button>
               <button type="button" class="btn xs" id="btnZoomFit" title="点击重置为适应视口大小"><span id="zoomLabel">适应 100%</span></button>
               <button type="button" class="btn xs" id="btnZoomIn" title="放大">＋</button>
               <a class="btn xs" id="scanDownload" download hidden>原图</a>
             </div>
-            <button type="button" class="btn primary collate-entry" id="btnCollatePage" title="对照原图校勘本页正文；确认后重新抽取"><span aria-hidden="true">✎</span> 人工校勘工作台</button>
+            <button type="button" class="btn primary collate-entry" id="btnCollatePage" title="对照原图校勘本页正文；确认后保存正文"><span aria-hidden="true">✎</span> 人工校勘工作台</button>
           </div>
 
           <!-- 跨页跳转提示条（点击异页引用时自动弹出） -->
@@ -1725,11 +1747,25 @@
 
           <!-- 原图画布滚动视口 -->
           <p class="local-note image-note" id="scanImageNote" role="status"></p>
+          <section class="diagnostic-panel" id="diagnosticPanel" hidden aria-label="识别诊断">
+            <div class="diagnostic-legend" id="diagnosticLegend" aria-label="筛选诊断图层">
+              <label><input type="checkbox" data-diagnostic-filter="normal" checked><span class="diagnostic-swatch normal"></span>正常</label>
+              <label><input type="checkbox" data-diagnostic-filter="raw" checked><span class="diagnostic-swatch raw"></span>原始检测</label>
+              <label><input type="checkbox" data-diagnostic-filter="warning" checked><span class="diagnostic-swatch warning"></span>空读／低分</label>
+              <label><input type="checkbox" data-diagnostic-filter="annotation" checked><span class="diagnostic-swatch annotation"></span>夹注</label>
+              <label><input type="checkbox" data-diagnostic-filter="review" checked><span class="diagnostic-swatch review"></span>复核风险</label>
+              <label><input type="checkbox" data-diagnostic-filter="missing"><span class="diagnostic-swatch missing"></span>疑似漏字</label>
+              <label><input type="checkbox" data-diagnostic-filter="character"><span class="diagnostic-swatch character"></span>估计字框</label>
+            </div>
+            <p class="diagnostic-hint" id="diagnosticHint" role="status">点击图框查看详情；重叠时可用图例筛选。</p>
+            <div class="diagnostic-detail" id="diagnosticDetail" aria-live="polite" hidden></div>
+          </section>
           <div class="scan-viewport" id="scanViewport">
             <div class="scan-stage" id="scanStage">
               <img class="scan-img" id="scanImg" alt="古籍扫描原图">
               <div class="scan-fallback" id="scanFallback" role="status"></div>
               <div id="bboxLayer"></div>
+              <div id="diagnosticLayer" hidden></div>
             </div>
           </div>
 
@@ -1762,9 +1798,10 @@
                 <input type="file" id="fileInput" multiple accept=".png,.jpg,.jpeg,.bmp,.webp,.tif,.tiff">
                 <button type="button" class="btn xs qing" id="dropzoneImportBook">📥 导入 PDF / ZIP 整书</button>
               </div>
+              <label><input type="checkbox" id="chkUploadAutoExtract"> 识别后自动生成方剂表与图谱</label>
             </div>
             <section class="recognition-queue" id="recognitionQueue" aria-label="执行识别" aria-live="polite">
-              <b>执行识别</b> <button type="button" class="btn xs" id="btnRerunPage" disabled>重跑识别</button>
+              <b>执行识别</b> <button type="button" class="btn xs" id="btnRerunPage" title="使用纯本地离线模型重新识别本页（可恢复默认离线结果）" disabled>重跑识别</button>
               <span id="recognitionQueueStatus">队列为空</span>
               <ol id="recognitionQueueList"></ol>
             </section>
@@ -1775,12 +1812,21 @@
       <!-- 中/右栏：四标签结构化结果 -->
       <div class="col-struct">
         <div class="frame-card">
-          <div class="pane-toolbar" id="knowledgeModeTabs"><button type="button" class="btn xs active" id="modePage">当前页结果</button><button type="button" class="btn xs" id="modeBook">全书知识库</button></div>
+          <div class="pane-toolbar" id="knowledgeModeTabs"><button type="button" class="btn xs active" id="modePage">当前页结果</button><button type="button" class="btn xs" id="modeBook">全书知识库 · 整书生成</button></div>
           <div id="currentPageResults" style="display:contents">
+          <div id="pageActionBar" class="pane-toolbar">
+            <div class="vlm-bar" id="vlmBar">
+              <div class="vlm-bar-info"><span class="badge ok" id="vlmTierBadge">纯本地离线识别 (Tier-1)</span><span class="vlm-tier-meta" id="vlmTierMeta">默认纯本地离线模型，按需启用视觉大模型定点复核</span></div>
+              <button type="button" class="btn xs qing" id="btnVlmReview" disabled title="对本页低置信、双行夹注与剂量易混块发起视觉大模型定点复核；不影响默认本地离线识别">大模型定点复核</button>
+            </div>
+            <button type="button" class="btn xs" id="btnCollatePageAction" disabled>人工校勘工作台</button>
+            <button type="button" class="btn xs" id="btnExtractPage" disabled>生成方剂表与图谱</button>
+          </div>
+          <div id="extractErrorBanner" class="local-note" role="status"></div>
           <div class="struct-tabs" role="tablist">
             <button type="button" class="stab active" data-tab="text">文字 <span class="cnt" id="cntText">0</span></button>
             <button type="button" class="stab" data-tab="table">方剂表 <span class="cnt" id="cntTable">0</span></button>
-            <button type="button" class="stab" data-tab="entity">实体关系 <span class="cnt" id="cntEntity">0</span></button>
+            <button type="button" class="stab" data-tab="entity"><span id="entityTabLabel">实体关系</span> <span class="cnt" id="cntEntity">0</span></button>
             <button type="button" class="stab" id="tabBtnAudit" data-tab="audit">待核 <span class="cnt" id="cntAudit">0</span></button>
           </div>
 
@@ -1794,6 +1840,7 @@
               <button type="button" class="btn xs" id="btnStructureExport">导出 JSON</button>
               <button type="button" class="btn xs" id="btnRemovePage" hidden>删除本页</button>
             </div>
+            <section class="vlm-audit-panel" id="vlmAuditPanel" aria-label="Tier-2 视觉定点复核对照" hidden></section>
             <div class="pane-body" id="lineList"></div>
           </div>
 
@@ -1804,6 +1851,7 @@
               <button type="button" class="btn xs" id="btnTableExport">导出 CSV</button>
             </div>
             <div class="pane-body">
+              <div id="tableExtractionBanner" class="local-note" role="status"></div>
               <div id="tableNotice" class="local-note"></div>
               <div id="formulaWrap"></div>
               <div class="cell-trace-box" id="cellTraceBox">
@@ -1847,6 +1895,16 @@
           </div>
           <section id="bookKnowledge" hidden style="flex:1;min-height:0;overflow:auto;padding:12px">
             <div class="pane-toolbar"><input class="search-inp" id="knowledgeFilter" placeholder="筛选方名、别名或药材" aria-label="筛选方名、别名或药材"><button type="button" class="btn xs" id="knowledgeExportJson">导出 JSON</button><button type="button" class="btn xs" id="knowledgeExportCsv">导出 CSV</button><button type="button" class="btn xs qing" id="knowledgeGraph">查看当前书籍图谱 →</button></div>
+            <div class="pane-toolbar" style="flex-wrap:wrap;gap:6px">
+              <button type="button" class="btn xs qing" id="btnBookReview" disabled>整书 OCR 二审（可选）</button>
+              <button type="button" class="btn xs" id="btnBookRetryFailed" hidden>仅重试失败页</button>
+              <button type="button" class="btn xs" id="btnBookText">查看最新整书正文</button>
+              <button type="button" class="btn xs primary" id="btnBookExtractAll" title="一键生成 / 更新方剂表与图谱" disabled>生成整书方剂表与实体表</button>
+            </div>
+            <div id="bookWorkflowNote" class="local-note"></div>
+            <section hidden id="bookTextPreview" style="max-height:45vh;overflow:auto;padding:8px" aria-label="整书最新正文"></section>
+            <section id="bookTotalTables" hidden style="margin-top:10px"></section>
+            <div class="vlm-tier-meta" id="bookExtractSummary" role="status" hidden></div>
             <div class="pane-toolbar"><span id="knowledgeCurationSummary"></span><button type="button" class="btn xs" id="knowledgeCurationOpen" disabled>校对记录</button></div>
             <div class="curation-stale" id="knowledgeCurationStale" role="status" hidden></div>
             <div class="usage-rankings" id="knowledgeRankings">
@@ -1917,6 +1975,7 @@
               <button type="button" class="btn xs" id="btnKgJson" disabled>JSON</button>
             </div>
           </div>
+          <div id="graphExtractionBanner" class="local-note" role="status"></div>
           <div id="graphExplorer"></div>
         </div>
       </div>
@@ -2379,6 +2438,7 @@
   </div>
   <div id="importStep2" hidden>
     <div class="import-stage-summary" id="importStageSummary"></div>
+    <div class="local-note">按页识别并保存正文。至少上传两页后，可在全书知识库选择 OCR 二审或直接生成两张总表。</div>
     <details class="import-preview-wrap" open><summary id="importPreviewSummary">页序预览（自然排序）</summary><ol class="import-preview-list" id="importPreviewList"></ol></details>
     <div class="import-radio-row">
       <label><input type="radio" name="importTargetMode" id="importModeNew" value="new" checked> 新建书籍</label>
@@ -2403,11 +2463,11 @@
 <script src="/static/workbench-image.js" defer></script>
 <script src="/static/collation-review.js?v=3" defer></script>
 <script src="/static/guest-identity.js?v=3" defer></script>
-<script src="/static/workbench.js?v=plain-workbench-3" defer></script>
+<script src="/static/workbench.js?v=book-text-1" defer></script>
 <script src="/static/excerpts-source.js?v=2" defer></script>
 <script src="/static/excerpts.js?v=6" defer></script>
 <script src="/static/plain-reading.js?v=workbench-4" defer></script>
 <script src="/static/chat-tools.js?v=2" defer></script>
-<script src="/static/workbench-views.js?v=room-tools-3" defer></script>
+<script src="/static/workbench-views.js?v=book-text-1" defer></script>
 </body>
 </html>

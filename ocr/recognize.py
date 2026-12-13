@@ -20,6 +20,7 @@ TODO（阶段三）：多模型投票、小字夹注专用识别、GPU 之外的
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import logging
 import math
@@ -27,7 +28,7 @@ import os
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, List, Sequence, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
 from app.config import CONFIG
 from app.demo import load_demo_ocr
@@ -61,6 +62,54 @@ def rec_model_name() -> str:
     return resolve_rec_model()[1]
 
 
+
+def det_backend_name() -> str:
+    raw = (getattr(CONFIG.ocr, "det_backend", "rapidocr") or "rapidocr").strip().lower()
+    if raw in {"ndlocr_deimv2", "deimv2", "ndlocr"}:
+        return "ndlocr_deimv2"
+    if raw in {"ndlocr_deimv2_all", "deimv2_all"}:
+        return "ndlocr_deimv2_all"
+    return "rapidocr"
+
+
+def resolve_deim_det_model() -> tuple[str, str, str]:
+    from pathlib import Path as _P
+    root = _P(__file__).resolve().parents[1]
+    raw = (getattr(CONFIG.ocr, "deim_det_model", "") or "").strip()
+    if raw:
+        path = _P(raw) if _P(raw).is_absolute() else root / raw
+        if path.is_file():
+            return str(path), path.name, f"来源={getattr(CONFIG.ocr, 'deim_det_model_source', 'auto')}"
+        return "", "", "回退：未找到指定的 DEIMv2 权重"
+    return "", "", "未配置或未找到本地 DEIMv2 权重"
+
+
+def _resolve_rapid_det_model() -> tuple[str, str, str]:
+    from pathlib import Path as _P
+    root = _P(__file__).resolve().parents[1]
+    raw = (CONFIG.ocr.det_model or "").strip()
+    if raw and raw.lower() != "bundled":
+        path = _P(raw) if _P(raw).is_absolute() else root / raw
+        if path.is_file():
+            return str(path), path.name, f"来源={CONFIG.ocr.det_model_source}"
+        return "", "ch_PP-OCRv4_det_infer.onnx（包内默认）", "回退：未找到指定的本地检测权重"
+    return "", "ch_PP-OCRv4_det_infer.onnx（包内默认）", f"来源={CONFIG.ocr.det_model_source or 'bundled'}"
+
+
+def resolve_det_model() -> tuple[str, str, str]:
+    if det_backend_name().startswith("ndlocr_deimv2"):
+        deim_path, deim_name, deim_src = resolve_deim_det_model()
+        if deim_path:
+            return deim_path, f"ndlocr-lite:{deim_name}", f"backend=ndlocr_deimv2, {deim_src}"
+        r_path, r_name, r_src = _resolve_rapid_det_model()
+        return r_path, r_name, f"DEIMv2 缺失回退；{r_src}"
+    return _resolve_rapid_det_model()
+
+
+def det_model_name() -> str:
+    return resolve_det_model()[1]
+
+
 def _resolve_rec_keys(model_path: str) -> str:
     """查找识别模型的外部字典，环境变量优先于同名伴随文件。"""
     from pathlib import Path as _P
@@ -77,7 +126,7 @@ def _resolve_rec_keys(model_path: str) -> str:
     return str(companion.resolve()) if companion.is_file() else ""
 
 
-def _engine(rec_model: str | None = None):
+def _engine(rec_model: str | None = None, det_model: str | None = None):
     """懒加载 + 按识别模型缓存，避免重复初始化 ONNX Runtime。
 
     `rec_model` 为空时用包内简体 ch_PP-OCRv3_rec；指定本地 ONNX 路径时加载该模型。
@@ -93,7 +142,16 @@ def _engine(rec_model: str | None = None):
         raw = ""          # 配置指向的权重不存在 → 显式回退包内 v3，不抛异常
     model_path = raw
     keys_path = _resolve_rec_keys(model_path)
-    key = (model_path, keys_path)
+    raw_det = (det_model if det_model is not None else CONFIG.ocr.det_model) or ""
+    raw_det = raw_det.strip()
+    if raw_det.lower() == "bundled":
+        raw_det = ""
+    if raw_det and not _P(raw_det).is_absolute():
+        raw_det = str(_P(__file__).resolve().parents[1] / raw_det)
+    if raw_det and not _P(raw_det).is_file():
+        raw_det = ""
+    det_model_path = raw_det
+    key = (model_path, keys_path, det_model_path)
     if key not in _ENGINES:
         with _ENGINE_LOCK:
             if key not in _ENGINES:
@@ -101,6 +159,11 @@ def _engine(rec_model: str | None = None):
                 kwargs = {"rec_model_path": model_path} if model_path else {}
                 if keys_path:
                     kwargs["rec_keys_path"] = keys_path
+                if det_model_path:
+                    kwargs["det_model_path"] = det_model_path
+                    if _P(det_model_path).name.lower().startswith("pp-ocrv5"):
+                        kwargs["det_mean"] = [0.485, 0.456, 0.406]
+                        kwargs["det_std"] = [0.229, 0.224, 0.225]
                 _ENGINES[key] = RapidOCR(**kwargs)
     return _ENGINES[key]
 
@@ -169,6 +232,16 @@ class RecognizeResult:
     width: int = 0
     height: int = 0
     notes: List[str] = field(default_factory=list)
+    det_halves: Dict[str, str] = field(default_factory=dict)
+    detections: List[dict] = field(default_factory=list)
+
+
+class BoxRecognizeList(list):
+    """Recognition tuples with an independent copy of detector diagnostics."""
+
+    def __init__(self, detections=()):
+        super().__init__()
+        self.detections = copy.deepcopy(list(detections))
 
 
 @dataclass
@@ -269,6 +342,41 @@ def extract_ctc_chars(probs: Any, charset: Sequence[str], *,
         return CropCTCResult()
 
 
+
+def extract_spatial_ctc_chars(probs, charset, *, content_steps):
+    """Extract raw CTC runs. Never relabel a timestep using postprocessed text."""
+    import numpy as np
+
+    try:
+        matrix = np.asarray(probs)
+        if matrix.ndim != 2 or matrix.shape[1] != len(charset) or not matrix.shape[0]:
+            return CropCTCResult()
+        total = len(matrix)
+        content = min(float(total), float(content_steps))
+        if (not math.isfinite(content) or content <= 0
+                or not np.isfinite(matrix).all() or matrix.min()<0 or matrix.max()>1.001
+                or not np.allclose(matrix.sum(axis=1),1,atol=.025)):
+            return CropCTCResult()
+        usable = min(total, max(0,math.ceil(content-.5)))
+        ids = matrix[:usable].argmax(axis=1)
+        cuts = [0, *(np.flatnonzero(np.diff(ids))+1), usable]
+        out=[]
+        for a,b in zip(cuts,cuts[1:]):
+            if b<=a: continue
+            k=int(ids[a])
+            if not k: continue
+            peak=int(a+np.argmax(matrix[a:b,k]))
+            out.append(CharCTC(charset[k],float(matrix[peak,k]),peak,total,content,
+                               float(a/content),min(1.,float(b/content))))
+        scores=[c.prob for c in out]
+        mean=float(np.mean(scores)) if scores else 0.
+        return CropCTCResult("".join(c.char for c in out),mean,out,mean,
+                             float(np.var(scores)) if scores else 0.,
+                             min(scores,default=0.),total,content)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return CropCTCResult()
+
+
 def map_chars_to_y_spans(chars: Sequence[CharCTC], y1: float, y2: float) -> List[Tuple[str, float, float, float]]:
     """Map relative reading positions into the supplied vertical interval."""
     if y2 < y1:
@@ -333,6 +441,22 @@ class RapidOcrAdapter(BaseAdapter):
 
     def infer(self, image_input: Any) -> List[Tuple[Any, str, float]]:
         """调用本地 ONNX 模型，返回 [(box, text, conf)]。异常时不伪造，返回空列表。"""
+        return self._infer_with_backend(image_input)[0]
+
+    def _infer_with_backend(self, image_input: Any) -> Tuple[List[Tuple[Any, str, float]], str]:
+        deim_res = None
+        if det_backend_name() == "ndlocr_deimv2_all":
+            deim_res = self.infer_deim(image_input, skip_if_table=True)
+            if deim_res:
+                return deim_res, "ndlocr_deimv2"
+
+        def rapid_result(items):
+            if hasattr(deim_res, "detections"):
+                result = BoxRecognizeList(deim_res.detections)
+                result.extend(items)
+                return result, "rapidocr"
+            return items, "rapidocr"
+
         try:
             engine = _engine()
             with _rerank_inference(engine):
@@ -342,9 +466,9 @@ class RapidOcrAdapter(BaseAdapter):
                     text_score=CONFIG.ocr.det_text_score,
                 )
         except Exception:
-            return []
+            return rapid_result([])
         if not result:
-            return []
+            return rapid_result([])
         out: List[Tuple[Any, str, float]] = []
         for item in result:
             try:
@@ -353,16 +477,130 @@ class RapidOcrAdapter(BaseAdapter):
                 continue
             if text.strip():
                 out.append((box, text.strip(), round(score, 4)))
-        return out
+        return rapid_result(out)
+
+    def infer_deim(self, image_input: Any, *, skip_if_table: bool = False) -> List[Tuple[Any, str, float]] | None:
+        deim_path, _, _ = resolve_deim_det_model()
+        if not deim_path:
+            return None
+        try:
+            from .deim_det import get_deim_detector
+            detector = get_deim_detector(
+                deim_path,
+                conf_threshold=getattr(CONFIG.ocr, "deim_conf_thresh", 0.25),
+                iou_threshold=getattr(CONFIG.ocr, "deim_iou_thresh", 0.50),
+                overlap_threshold=getattr(CONFIG.ocr, "deim_overlap_thresh", 0.85),
+            )
+            polys = detector.detect_line_boxes(image_input, skip_if_table=skip_if_table)
+            if polys is None:
+                return None
+            return self.recognize_boxes(image_input, polys)
+        except Exception:
+            _LOG.warning("DEIMv2 detection failed; falling back to RapidOCR", exc_info=True)
+            return None
+
+    def detect_boxes(self, image_input: Any) -> List[Any]:
+        try:
+            engine = _engine()
+            with _INFERENCE_LOCK:
+                dt_boxes, _ = engine(
+                    image_input, use_det=True, use_cls=False, use_rec=False,
+                    box_thresh=CONFIG.ocr.det_box_thresh,
+                    text_score=CONFIG.ocr.det_text_score,
+                )
+            return list(dt_boxes) if dt_boxes is not None and len(dt_boxes) else []
+        except Exception:
+            return []
+
+    def recognize_boxes(self, image_input: Any, boxes: Sequence[Any]) -> List[Tuple[Any, str, float]]:
+        out = BoxRecognizeList(getattr(boxes, "detections", ()))
+        kept = [d for d in out.detections if d.get("status") == "kept"]
+        for diagnostic in kept:
+            diagnostic.update(text="", conf=0.0, flipped=False, retried=False, status="empty")
+        if boxes is None or len(boxes) == 0:
+            return out
+        try:
+            import numpy as np
+            engine = _engine()
+            img = engine.load_img(image_input) if not isinstance(image_input, np.ndarray) else np.asarray(image_input)
+            h, w = img.shape[:2]
+            valid_boxes = []
+            for index, box in enumerate(boxes):
+                box = engine.text_det.order_points_clockwise(np.asarray(box, dtype=np.float32))
+                box = engine.text_det.clip_det_res(box, h, w)
+                width = np.linalg.norm(box[0] - box[1])
+                height = np.linalg.norm(box[0] - box[3])
+                if width > 3 and height > 3:
+                    valid_boxes.append((box, index, height / width))
+            if not valid_boxes:
+                return out
+            with _rerank_inference(engine):
+                crops = engine.get_crop_img_list(img, [box for box, _, _ in valid_boxes])
+                originals = [crop.copy() for crop in crops]
+                if engine.use_cls:
+                    crops = engine.text_cls(crops)[0]
+                results, _ = _text_recognizer(engine)(crops)
+                results = results if results is not None else []
+                for i, (box, index, aspect) in enumerate(valid_boxes):
+                    def normalize(result):
+                        try:
+                            text = str(result[0] or "").strip()
+                            score = float(result[1])
+                            return text, score if math.isfinite(score) else 0.0
+                        except (TypeError, ValueError, IndexError):
+                            return "", 0.0
+
+                    text, score = normalize(results[i]) if i < len(results) else ("", 0.0)
+                    flipped = (engine.use_cls and aspect >= 1.5
+                               and np.array_equal(crops[i], np.rot90(originals[i], 2))
+                               and not np.array_equal(crops[i], originals[i]))
+                    short = aspect >= 4 and len(text) <= max(1, int(aspect * 0.25))
+                    retried = bool(flipped and (not text or score < CONFIG.ocr.det_text_score or short))
+                    if retried:
+                        try:
+                            retry_results, _ = _text_recognizer(engine)([originals[i]])
+                            retry_text, retry_score = normalize(retry_results[0]) if retry_results is not None and len(retry_results) else ("", 0.0)
+                        except Exception:
+                            retry_text, retry_score = "", 0.0
+                        good = bool(text and score >= CONFIG.ocr.det_text_score)
+                        retry_good = bool(retry_text and retry_score >= CONFIG.ocr.det_text_score)
+                        if (retry_good and not good or retry_good and good and
+                                (retry_score > score or
+                                 short and len(retry_text) > len(text) and retry_score >= score - 0.15)
+                                or not good and not retry_good and retry_text and
+                                (not text or retry_score > score)):
+                            text, score = retry_text, retry_score
+                    diagnostic = kept[index] if index < len(kept) else None
+                    if diagnostic is not None:
+                        diagnostic.update(text=text, conf=round(score, 4), flipped=bool(flipped), retried=retried,
+                                          status="empty" if not text else "low" if score < CONFIG.ocr.det_text_score else "kept")
+                    if text and score >= CONFIG.ocr.det_text_score:
+                        out.append((box.tolist(), text, round(score, 4)))
+            return out
+        except Exception:
+            return out
 
     def recognize(self, image_path: str, page_id: str) -> RecognizeResult:
         """图像 → Block 列表，补齐溯源五元组，model_loaded=True / is_demo=False。"""
-        raw = self.infer(image_path)
+        raw, actual_backend = self._infer_with_backend(image_path)
         width, height = _image_size(image_path)
         _path, _name, _src = resolve_rec_model()
+        _det_path, _det_name, _det_src = resolve_det_model()
+        if actual_backend == "ndlocr_deimv2":
+            det_note = f"检测模型：{_det_name}（{_det_src}）"
+        else:
+            _, _r_det_name, _r_det_src = _resolve_rapid_det_model()
+            backend = det_backend_name()
+            if backend == "ndlocr_deimv2":
+                det_note = f"检测模型：{_r_det_name}（非版框页走 RapidOCR；{_r_det_src}）"
+            elif backend == "ndlocr_deimv2_all":
+                det_note = f"检测模型：{_r_det_name}（DEIMv2 回退 RapidOCR；{_r_det_src}）"
+            else:
+                det_note = f"检测模型：{_det_name}（{_det_src}）"
         notes = [
             "推理后端：rapidocr-onnxruntime（本机 ONNX Runtime，CPU，模型随包分发，无公网调用）",
             f"识别模型：{_name}（{_src}）",
+            det_note,
             f"检测文本块 {len(raw)} 个",
         ]
         if not _path:
@@ -385,6 +623,8 @@ class RapidOcrAdapter(BaseAdapter):
         return RecognizeResult(
             blocks=blocks, engine="rapidocr", model_loaded=True, is_demo=False,
             width=width, height=height, notes=notes,
+            det_halves={"ALL": actual_backend} if raw else {},
+            detections=copy.deepcopy(getattr(raw, "detections", [])),
         )
 
     def todo(self) -> str:
@@ -427,7 +667,8 @@ def recognize_crop(image_array: Any, min_conf: float = 0.15) -> Tuple[str, float
 
 
 def recognize_crop_with_ctc(image_array: Any, min_conf: float = 0.0, *,
-                            rec_model: str | None = None) -> CropCTCResult:
+                            rec_model: str | None = None,
+                            spatial_strict: bool = False) -> CropCTCResult:
     """Recognize one crop and optionally expose its per-character CTC signals."""
     try:
         engine = _engine(rec_model)
@@ -456,6 +697,8 @@ def recognize_crop_with_ctc(image_array: Any, min_conf: float = 0.0, *,
             return CropCTCResult()
         probs = captured[0]
         content = compute_content_steps(image_array.shape, rec_shape, probs.shape[0])
+        if spatial_strict:
+            return extract_spatial_ctc_chars(probs, charset, content_steps=content)
         return extract_ctc_chars(probs, charset, content_steps=content,
                                  text_override=text, conf_override=score)
     except Exception as exc:

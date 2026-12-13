@@ -20,6 +20,8 @@ data/store/*.sqlite3-*
 data/store/pages/*.json
 data/store/books/
 data/store/imports/
+data/store/backups/
+data/store/vlm_cache/
 data/store/graph.json
 data/uploads/*
 !data/uploads/.gitkeep

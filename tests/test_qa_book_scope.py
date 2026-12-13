@@ -58,7 +58,7 @@ class BookQaTests(unittest.TestCase):
             item["blocks"][0].block_ref = "historical-ref"
         config = replace(main.CONFIG, rag=replace(main.CONFIG.rag, enabled=False),
                          qa=replace(main.CONFIG.qa, max_evidence=3))
-        gen_config = replace(generate.CONFIG, llm=replace(generate.CONFIG.llm, backend="ollama"))
+        gen_config = replace(generate.CONFIG, llm=replace(generate.CONFIG.llm, backend="ollama", base_url="http://127.0.0.1:11434"))
         with patch.object(main, "CONFIG", config), patch.object(generate, "CONFIG", gen_config), \
              patch.object(main, "graph_qa_answer", return_value=None), \
              patch.object(generate.llm_client, "llm_available", return_value=True), \
@@ -92,7 +92,7 @@ class BookQaTests(unittest.TestCase):
     def test_book_rag_without_evidence_uses_literal_fallback(self):
         config = replace(main.CONFIG, rag=replace(main.CONFIG.rag, enabled=True))
         rag_config = replace(rag.CONFIG, rag=replace(rag.CONFIG.rag, answer_without_evidence=True))
-        gen_config = replace(generate.CONFIG, llm=replace(generate.CONFIG.llm, backend="ollama"))
+        gen_config = replace(generate.CONFIG, llm=replace(generate.CONFIG.llm, backend="ollama", base_url="http://127.0.0.1:11434"))
         with patch.object(main, "CONFIG", config), patch.object(rag, "CONFIG", rag_config), \
              patch.object(generate, "CONFIG", gen_config), \
              patch.object(main, "graph_qa_answer", return_value=None), \
@@ -108,7 +108,7 @@ class BookQaTests(unittest.TestCase):
     def test_no_book_evidence_never_calls_model(self):
         config = replace(main.CONFIG, rag=replace(main.CONFIG.rag, enabled=True))
         rag_config = replace(rag.CONFIG, rag=replace(rag.CONFIG.rag, answer_without_evidence=True))
-        gen_config = replace(generate.CONFIG, llm=replace(generate.CONFIG.llm, backend="ollama"))
+        gen_config = replace(generate.CONFIG, llm=replace(generate.CONFIG.llm, backend="ollama", base_url="http://127.0.0.1:11434"))
         with patch.object(main, "CONFIG", config), patch.object(rag, "CONFIG", rag_config), \
              patch.object(generate, "CONFIG", gen_config), \
              patch.object(main, "graph_qa_answer", return_value=None), \

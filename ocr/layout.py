@@ -41,6 +41,35 @@ def _median(values: Sequence[float], default: float) -> float:
     return float(statistics.median(vals)) if vals else default
 
 
+def sync_layout_cols(blocks: Sequence[Block], lay: LayoutResult) -> List[Dict[str, Any]]:
+    """按当前块同步正文列和阅读顺序。"""
+    groups: Dict[int, List[Block]] = {}
+    for b in blocks:
+        cid = int(b.col_id) if b.col_id is not None else 0
+        if cid >= 0:
+            groups.setdefault(cid, []).append(b)
+
+    new_cols: List[Dict[str, Any]] = []
+    for new_id, cid in enumerate(sorted(groups)):
+        members = groups[cid]
+        boxes = [_box(b) for b in members]
+        heights = [max(1.0, box[3] - box[1]) for box in boxes]
+        widths = [max(1.0, box[2] - box[0]) for box in boxes]
+        for b in members:
+            b.col_id = new_id
+        new_cols.append({
+            "col_id": new_id,
+            "x_range": [min(box[0] for box in boxes), max(box[2] for box in boxes)],
+            "block_count": len(boxes),
+            "aspect_median": round(_median(heights, 40.0) / max(1.0, _median(widths, 40.0)), 3),
+        })
+    lay.cols = new_cols
+    for idx, b in enumerate(blocks, 1):
+        b.reading_order = idx
+    lay.block_order = [b.block_ref or b.line_id for b in blocks]
+    return new_cols
+
+
 def project_columns(blocks: Sequence[Block],
                     gap_ratio: float = COL_GAP_RATIO) -> List[Dict[str, Any]]:
     """按 bbox 的 x 投影把文本块聚成列，从右向左编号 col_id=0,1,2...
@@ -301,7 +330,8 @@ def assign_reading_order(blocks: Iterable[Block],
 
 
 def merge_fragments(blocks: Sequence[Block],
-                    gap_ratio: float = MERGE_GAP_RATIO) -> List[Block]:
+                    gap_ratio: float = MERGE_GAP_RATIO,
+                    *, rulings: Sequence[Any] = ()) -> List[Block]:
     """同列内被检测器切碎的相邻框合并（列内断行 / 跨行续字）。
 
     用框高控制纵向间距，以列宽、成员宽度和核心重叠限制横向串栏。
@@ -349,7 +379,14 @@ def merge_fragments(blocks: Sequence[Block],
             y_overlap = min(cur[3], prev[3]) - max(cur[1], prev[1])
             side_by_side = (y_overlap > .45 * min(cur[3] - cur[1], prev[3] - prev[1])
                             and prev_overlap < .50 * min(cur_w, max(1.0, prev_w)))
-            if (gap <= threshold and cand_w <= max_col_w
+            crosses_ruling = rulings and any(
+                any(((boxes[j][0] + boxes[j][2]) / 2 >=
+                     rule.at((boxes[j][1] + boxes[j][3]) / 2)) !=
+                    ((cur[0] + cur[2]) / 2 >= rule.at((cur[1] + cur[3]) / 2))
+                    for j in group) for rule in rulings)
+            if (not items[i].segments and not items[group[0]].segments
+                    and not crosses_ruling
+                    and gap <= threshold and cand_w <= max_col_w
                     and cand_w <= 1.48 * max_member_w
                     and (len(group) < 2 or contains_group
                          or shared_overlap >= .30 * max_member_w)
@@ -361,6 +398,60 @@ def merge_fragments(blocks: Sequence[Block],
                 group = [i]
         out.append(_merge_group(items, boxes, group, cid))
     return out
+
+
+def _ruled_projection_columns(items: Sequence[Block], cols: List[Dict[str, Any]],
+                              image: Any) -> Tuple[List[Dict[str, Any]], List[Any]]:
+    """Split projection groups only at continuous, regularly spaced image rulings."""
+    if image is None or not items:
+        return cols, []
+    boxes = [_box(b) for b in items]
+    widths = [x2 - x1 for x1, _, x2, _ in boxes if x2 > x1]
+    if not widths:
+        return cols, []
+    pitch = _median(widths, 40.0)
+    candidates = [c for c in cols if len(c["members"]) > 1 and
+                  max((boxes[i][0] + boxes[i][2]) / 2 for i in c["members"]) -
+                  min((boxes[i][0] + boxes[i][2]) / 2 for i in c["members"]) > 0]
+    if not candidates:
+        return cols, []
+    try:
+        from .ruled_columns import find_vertical_rulings
+        rules = find_vertical_rulings(image, pitch)
+        regular = [.72 * pitch <= right.x - left.x <= 1.28 * pitch
+                   for left, right in zip(rules, rules[1:])]
+        valid_indices = set()
+        for i in range(len(regular) - 1):
+            if regular[i] and regular[i + 1]:
+                valid_indices.update((i, i + 1, i + 2))
+        rules = [rule for i, rule in enumerate(rules) if i in valid_indices]
+    except Exception:
+        return cols, []
+    if not rules:
+        return cols, []
+
+    split_cols = []
+    changed = False
+    for col in cols:
+        groups: Dict[Tuple[bool, ...], List[int]] = {}
+        for i in col["members"]:
+            x1, y1, x2, y2 = boxes[i]
+            key = tuple((x1 + x2) / 2 >= rule.at((y1 + y2) / 2) for rule in rules)
+            groups.setdefault(key, []).append(i)
+        changed |= len(groups) > 1
+        for members in groups.values():
+            centers = [(boxes[i][0] + boxes[i][2]) / 2 for i in members]
+            heights = [max(1.0, boxes[i][3] - boxes[i][1]) for i in members]
+            split_cols.append({"members": members, "center": sum(centers) / len(centers),
+                               "x1": min(boxes[i][0] for i in members),
+                               "x2": max(boxes[i][2] for i in members),
+                               "aspect_median": round(_median(heights, 40.0) / pitch, 3)})
+    if not changed:
+        return cols, []
+    split_cols.sort(key=lambda c: -c["center"])
+    for i, col in enumerate(split_cols):
+        col["col_id"] = i
+    return split_cols, rules
 
 
 def _merge_group(items: List[Block], boxes: List[Tuple[float, ...]],
@@ -428,10 +519,12 @@ def analyze_layout(blocks: Iterable[Block], page_id: str = "",
 
         # 只有两侧版框均可靠检出时启用物理中缝；检测失败保持原流程。
         seam = None
+        image = None
         if image_path:
             try:
                 from ocr import frame
-                frames = frame.detect_body_frames(frame.imread_unicode(image_path))
+                image = frame.imread_unicode(image_path)
+                frames = frame.detect_body_frames(image)
                 halves = {f.get("half"): f for f in frames}
                 if len(frames) == 2 and set(halves) == {"R", "L"}:
                     seam = (halves["L"]["bbox"][2] + halves["R"]["bbox"][0]) / 2
@@ -449,6 +542,9 @@ def analyze_layout(blocks: Iterable[Block], page_id: str = "",
         result = []
         for region in regions:
             local_cols = project_columns(region)
+            rulings: List[Any] = []
+            if direct == "vertical-rtl" and image is not None:
+                local_cols, rulings = _ruled_projection_columns(region, local_cols, image)
             offset = len(cols)
             for c in local_cols:
                 c["col_id"] += offset
@@ -460,7 +556,8 @@ def analyze_layout(blocks: Iterable[Block], page_id: str = "",
                 if (bx2 - bx1) / max(1.0, by2 - by1) >= HEADER_ASPECT:
                     b.col_id = -1
             # 纵向碎片合并只适用于竖排；横排表格的跨行单元格不能合成一列。
-            result.extend(merge_fragments(region) if merge and direct == "vertical-rtl" else region)
+            result.extend(merge_fragments(region, rulings=rulings)
+                          if merge and direct == "vertical-rtl" else region)
         items = result
         items = assign_reading_order(items, direct)
         lay = LayoutResult(

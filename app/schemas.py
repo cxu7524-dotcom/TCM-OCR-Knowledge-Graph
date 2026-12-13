@@ -133,6 +133,11 @@ IMPORT_ITEM_STATUSES = ("pending", "processing", "succeeded", "failed", "skipped
 
 @dataclass
 class BookImportJob(_Record):
+    auto_extract: bool = True
+
+    def __post_init__(self):
+        self.auto_extract = bool(self.auto_extract)
+
     job_id: str = ""
     book_id: str = ""
     source_kind: str = ""
@@ -154,6 +159,7 @@ class BookImportJob(_Record):
 
 @dataclass
 class BookImportItem(_Record):
+    failure_stage: str = ""
     item_id: str = ""
     job_id: str = ""
     book_id: str = ""
@@ -259,6 +265,40 @@ class LayoutResult(_Record):
     detail: Dict[str, Any] = field(default_factory=dict)
 
 
+def sanitize_ocr_containers(value):
+    """Repair malformed snapshot containers independently, without losing good fields."""
+    data = dict(value) if isinstance(value, dict) else {}
+    def listed(items, types):
+        return [item for item in items if isinstance(item, types)] if isinstance(items, list) else []
+    def nested(item, fields):
+        result = dict(item)
+        for key, types in fields.items():
+            if key in result:
+                result[key] = listed(result[key], types)
+        return result
+    if "blocks" in data:
+        data["blocks"] = [nested(b, {"segments": dict}) if isinstance(b, dict) else b
+                          for b in listed(data["blocks"], (dict, Block))]
+    if "tables" in data:
+        data["tables"] = [nested(t, {"rows": list, "cells": str, "cell_refs": list})
+                          if isinstance(t, dict) else t
+                          for t in listed(data["tables"], (dict, TableStruct))]
+    if "layout" in data:
+        lay = data["layout"]
+        if not isinstance(lay, LayoutResult):
+            lay = nested(lay, {"cols": dict, "block_order": str}) if isinstance(lay, dict) else {}
+            if "detail" in lay and not isinstance(lay["detail"], dict):
+                lay["detail"] = {}
+            data["layout"] = lay
+    for key in ("detections", "notes"):
+        if key in data:
+            data[key] = listed(data[key], str if key == "notes" else dict)
+    for key in ("dual_track_evidence", "dual_track_audit", "vlm_review_audit"):
+        if key in data:
+            data[key] = listed(data[key], dict) if isinstance(data[key], list) else None
+    return data
+
+
 @dataclass
 class OCRResult(_Record):
     """ocr/pipeline.py 的完整产出。
@@ -277,6 +317,7 @@ class OCRResult(_Record):
     width: int = 0
     height: int = 0
     blocks: List[Block] = field(default_factory=list)
+    detections: List[dict] = field(default_factory=list)
     tables: List[TableStruct] = field(default_factory=list)
     layout: LayoutResult = field(default_factory=LayoutResult)
     engine: str = "stub"           # rapidocr | paddleocr | stub
@@ -292,9 +333,20 @@ class OCRResult(_Record):
     vlm_review_status: str = "not_run"
     vlm_review_audit: Optional[List[Dict[str, Any]]] = None
 
+    # Evidence from the initial OCR snapshot, not authoritative corrected text.
+    character_analysis: Optional[Dict[str, Any]] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        row = super().to_dict()
+        if row["character_analysis"] is None:
+            del row["character_analysis"]
+        return row
+
     @classmethod
     def from_dict(cls, d: Dict[str, Any] | None):
-        d = dict(d or {})
+        d = sanitize_ocr_containers(d)
+        if "character_analysis" in d and not isinstance(d["character_analysis"], dict):
+            d.pop("character_analysis")
         d.setdefault("vlm_review_status", "not_run")
         d.setdefault("vlm_review_audit", None)
         d["blocks"] = [b if isinstance(b, Block) else Block.from_dict(b)
@@ -398,6 +450,15 @@ class Triple(Provenance):
     subject_evidence: List[Dict[str, Any]] = field(default_factory=list)
     relation_evidence: List[Dict[str, Any]] = field(default_factory=list)
     condition_evidence: List[Dict[str, Any]] = field(default_factory=list)
+
+    def ingredient_position(self):
+        """同方同药可有多次用量，去重时保留每一次可定位的药名。"""
+        if not self.entry_id or self.relation not in ("组成", "剂量"):
+            return None
+        proof = self.relation_evidence if self.relation == "组成" else self.subject_evidence
+        if proof and isinstance(proof[0], dict) and isinstance(proof[0].get("start"), int):
+            return proof[0].get("block_ref"), proof[0]["start"]
+        return None
 
     def __post_init__(self) -> None:
         if not self.quote and self.evidence_refs:

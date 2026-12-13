@@ -48,10 +48,11 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import closing
 from functools import wraps
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Literal
+from typing import Any, Dict, List, Optional, Literal, Sequence
 from urllib.parse import quote
 
 # 允许 `python app/main.py` 直接启动（此时 sys.path[0] 是 app/）
@@ -80,7 +81,15 @@ from extract.rules import (candidate_triples,                           # noqa: 
                            extract_entities as candidate_entities)
 from extract.formula_segments import extract_formula_candidates
 from extract.formula_rows import extract_formula_rows
+from extract.rule_projection import reconcile_formulas, sync_small_column_doses, add_local_suspects
+from app import book_generation
+from extract.book_text import text_pages
 from extract.formula_tables import text_formula_tables
+from extract.formula_card_extraction import run_formula_card_two_stage_extraction, FORMULA_CARD_PROMPT_VERSION
+from extract.formula_card_adapter import derive_outputs_from_records
+from extract.canonical_candidates import apply_d1_local_candidates
+from extract.two_stage_continuation import HalfLeafContext, _extended_title, _CLOSURE
+
 from extract.llm_extraction import extract_candidates, PROMPT_VERSION, PROTOCOL_VERSION
 from extract.llm_validate import validate_candidates
 from extract.llm_review import review_candidates, REVIEW_PROMPT_VERSION, REVIEW_PROTOCOL_VERSION
@@ -92,9 +101,11 @@ from graph.export import (                                                 # noq
     empty_payload, export_graph_json, load_graph_json, to_vis_payload,
 )
 from graph.query import run_query                                          # noqa: E402
-from ocr.pipeline import new_page_id, run_demo, run_ocr                    # noqa: E402
+from ocr import pipeline as ocr_pipeline
+from ocr.pipeline import new_page_id, run_demo, run_ocr, review_ocr_with_vlm                    # noqa: E402
+from ocr.vlm_review import vlm_connection_status
 from ocr import table as table_mod                                         # noqa: E402
-from ocr.recognize import get_adapter, rec_model_name, resolve_rec_model   # noqa: E402
+from ocr.recognize import get_adapter, rec_model_name, resolve_rec_model, det_model_name, resolve_det_model, det_backend_name   # noqa: E402
 from qa.disclaimer import DISCLAIMER, page_banner                          # noqa: E402
 from qa.disclaimer import out_of_scope_note, wrap                          # noqa: E402
 from qa.generate import generate_answer, answer as qa_answer                                # noqa: E402
@@ -134,6 +145,65 @@ _STATE: Dict[str, Any] = {
     "extraction": None,
 }
 _INGEST_LOCK = threading.RLock()
+_EXTRACT_FLIGHT_LOCK = threading.Lock()
+_EXTRACT_IN_FLIGHT: Dict[tuple, Dict[str, Any]] = {}
+_OCR_REQUEST_CONTEXT = threading.local()
+_ORIGINAL_APPLY_VLM_REVIEW = ocr_pipeline._apply_vlm_review
+
+
+def _apply_vlm_for_request(image_path, blocks, dual, detections=None):
+    if getattr(_OCR_REQUEST_CONTEXT, "skip_vlm", False):
+        return blocks, {"vlm_review_status": "not_run", "vlm_review_audit": None}
+    return _ORIGINAL_APPLY_VLM_REVIEW(image_path, blocks, dual, detections)
+
+
+ocr_pipeline._apply_vlm_review = _apply_vlm_for_request
+
+
+def _run_ocr_without_review(*args, **kwargs):
+    _OCR_REQUEST_CONTEXT.skip_vlm = True
+    try:
+        return run_ocr(*args, **kwargs)
+    finally:
+        _OCR_REQUEST_CONTEXT.skip_vlm = False
+
+
+
+def _parse_bool(value, default=False) -> bool:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return bool(default)
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _extraction_state_fields(content_version: int, extracted_content_version: Optional[int],
+                             needs_recompute: bool = False, recompute_reason: str = "") -> Dict[str, Any]:
+    version = int(content_version or 1)
+    extracted = int(extracted_content_version) if extracted_content_version is not None else None
+    state = ("not_generated" if extracted is None else "content_stale" if extracted != version
+             else "dependency_stale" if needs_recompute else "up_to_date")
+    return dict(content_version=version, extracted_content_version=extracted,
+                needs_recompute=bool(needs_recompute), recompute_reason=recompute_reason or "", extraction_state=state)
+
+
+def _state_fields(snap):
+    return _extraction_state_fields(snap.get("content_version", 1), snap.get("extracted_content_version"),
+                                    snap.get("needs_recompute", False), snap.get("recompute_reason", ""))
+
+
+def _text_state_update(page_id, ocr):
+    if _STATE.get("page_id") == page_id:
+        _STATE.update(ocr=ocr, blocks=ocr.blocks,
+                      vector_index=build_index([b for b in ocr.blocks if b.kind != "small_column_evidence"]))
+
+
+def _changed_blocks(before, after):
+    old = {b.get("block_ref"): b.get("text", "") for b in (before.get("page") or {}).get("blocks", [])}
+    new = {b.block_ref: b.text for b in after.blocks}
+    return [{"block_ref": ref, "before": old.get(ref, ""), "after": new.get(ref, "")}
+            for ref in old.keys() | new.keys() if old.get(ref, "") != new.get(ref, "")]
+
 
 
 def _serialized_ingest(fn):
@@ -168,12 +238,229 @@ def _flags_for(ocr: Optional[OCRResult]) -> Dict[str, Any]:
 # 内部：一次完整入库（OCR → 抽取 → 图谱 → 存储）
 # ------------------------------------------------------------------
 
-def _derive_page_structure(ocr: OCRResult, selected: str) -> Dict[str, Any]:
+def _build_preceding_half_leaves(page_id: str, *, book_id: str | None = None,
+                                  page_no: int | None = None, max_leaves: int = 3) -> list[HalfLeafContext]:
+    """按明确的同书物理页号读取前序正文，并标记断页和卷界。"""
+    if book_id is None or page_no is None:
+        meta = store.get_page_metadata(page_id) or {}
+        if book_id is not None and meta.get('book_id') != book_id:
+            return []
+        if book_id is None:
+            book_id = meta.get('book_id')
+        if page_no is None:
+            page_no = meta.get('page_no')
+    if not book_id or isinstance(page_no, bool) or not isinstance(page_no, int) or max_leaves <= 0:
+        return []
+    try:
+        pages = store.list_pages(book_id)
+    except Exception:
+        return []
+    current_meta = next((p for p in pages if p.get('page_id') == page_id), {})
+    pages = [p for p in pages if p.get('book_id', book_id) == book_id
+             and isinstance(p.get('page_no'), int) and not isinstance(p.get('page_no'), bool)
+             and p['page_no'] < page_no and p.get('page_id') != page_id]
+    pages.sort(key=lambda p: p['page_no'])
+    # 重复页号无法确定物理顺序，全部排除并保留断页信号。
+    counts = {n: sum(p['page_no'] == n for p in pages) for n in {p['page_no'] for p in pages}}
+    pages = [p for p in pages if counts[p['page_no']] == 1]
+    loaded = []
+    for meta in reversed(pages):
+        try:
+            blocks = [b for b in store.get_blocks(meta['page_id']) if b.kind != 'small_column_evidence']
+            if not blocks:
+                continue
+            blocks.sort(key=lambda b: (b.reading_order, b.line_id, b.block_ref))
+            loaded.append((meta, HalfLeafContext(meta['page_id'], blocks)))
+            if len(loaded) >= max_leaves:
+                break
+        except Exception:
+            continue
+    loaded.reverse()
+    boundary = re.compile(r'^\s*卷(?:之)?[一二三四五六七八九十百零〇\d]+')
+    for i, (meta, leaf) in enumerate(loaded):
+        next_meta = loaded[i + 1][0] if i + 1 < len(loaded) else current_meta
+        next_no = next_meta.get('page_no', page_no) if i + 1 < len(loaded) else page_no
+        if not isinstance(next_no, int):
+            next_no = page_no
+        if next_no - meta['page_no'] > 1:
+            leaf.has_gap_after = True
+            leaf.break_reason = 'missing_page'
+        title_positions = [j for j in range(len(leaf.blocks)) if _extended_title(leaf.blocks, j)]
+        last_title = max(title_positions, default=-1)
+        volume = meta.get('juan') or meta.get('volume') or meta.get('volume_no')
+        next_volume = next_meta.get('juan') or next_meta.get('volume') or next_meta.get('volume_no')
+        if (any(boundary.match(b.text) for b in leaf.blocks[last_title + 1:])
+                or (volume and next_volume and volume != next_volume)):
+            leaf.has_juan_boundary_after = True
+            leaf.break_reason = 'juan_boundary'
+    return [leaf for _, leaf in loaded]
+
+
+def _build_half_leaves_from_snapshot(snap):
+    """使用同一读事务取得的正文与页元数据构造续方上下文。"""
+    page_no = snap.get('page_no')
+    current_meta = snap
+    loaded = [(meta, HalfLeafContext(meta['page_id'], list(meta.get('blocks') or [])))
+              for meta in snap.get('preceding_pages', [])]
+    boundary = re.compile(r'^\s*卷(?:之)?[一二三四五六七八九十百零〇\d]+')
+    for i, (meta, leaf) in enumerate(loaded):
+        next_meta = loaded[i + 1][0] if i + 1 < len(loaded) else current_meta
+        next_no = next_meta.get('page_no', page_no) if i + 1 < len(loaded) else page_no
+        if not isinstance(next_no, int):
+            next_no = page_no
+        if next_no - meta['page_no'] > 1:
+            leaf.has_gap_after = True
+            leaf.break_reason = 'missing_page'
+        title_positions = [j for j in range(len(leaf.blocks)) if _extended_title(leaf.blocks, j)]
+        last_title = max(title_positions, default=-1)
+        volume = meta.get('juan') or meta.get('volume') or meta.get('volume_no')
+        next_volume = next_meta.get('juan') or next_meta.get('volume') or next_meta.get('volume_no')
+        if (any(boundary.match(b.text) for b in leaf.blocks[last_title + 1:])
+                or (volume and next_volume and volume != next_volume)):
+            leaf.has_juan_boundary_after = True
+            leaf.break_reason = 'juan_boundary'
+    return [leaf for _, leaf in loaded]
+
+
+def _formula_card_ocr_suspects(blocks, herbs, recovered_candidates) -> list[dict]:
+    """仅将能在本页原文精确定位的待核候选交给校勘。"""
+    by_ref = {b.block_ref: b for b in blocks}
+    rows, seen = [], set()
+
+    def add(evidence, quote, suggested, kind, reason):
+        if not evidence:
+            return False
+        get = evidence.get if isinstance(evidence, dict) else lambda k, default=None: getattr(evidence, k, default)
+        block = by_ref.get(get('block_ref'))
+        start, end = get('start'), get('end')
+        quote = quote or get('quote', '')
+        if (not block or get('page_id') != block.page_id or type(start) is not int
+                or type(end) is not int or not (0 <= start < end <= len(block.text))
+                or block.text[start:end] != quote):
+            return False
+        key = (block.block_ref, start, end, kind, suggested)
+        if key not in seen:
+            seen.add(key)
+            rows.append(dict(block_ref=block.block_ref, start=start, end=end, quote=quote,
+                             suggested_text=suggested, kind=kind, reason=reason))
+        return True
+
+    for h in herbs:
+        if h.canonical_herb_candidate and h.herb_candidate_status == '待核':
+            add(h.herb_evidence, h.raw_herb, h.canonical_herb_candidate, 'herb_typo', '药名疑似错字，请核对原文。')
+        if h.canonical_dose_candidate and h.dose_candidate_status == '待核':
+            # 优先采用候选自身携带的本页证据，避免跨页剂量误定位。
+            evidence = [c.get('evidence') for c in h.dose_candidates if isinstance(c, dict) and c.get('evidence')]
+            evidence.append(h.dose_evidence)
+            for span in evidence:
+                if add(span, '', h.canonical_dose_candidate, 'dose_typo', '剂量疑似错字，请核对原文。'):
+                    break
+        if h.dose_status == '待核' and h.dose_conflict_reason:
+            summary = '、'.join(str(c.get('dose') or c.get('reason') or '') for c in h.dose_candidates if isinstance(c, dict))
+            reason = f'剂量或归属存在冲突，需人工核对：{h.dose_conflict_reason}；候选：{summary or h.raw_dose or "无"}。'
+            add(h.herb_evidence, h.raw_herb, '', 'field_conflict', reason)
+    for c in recovered_candidates:
+        if c.status == '待核' and c.canonical_herb_candidate:
+            add(c.herb_evidence, c.raw_herb, c.canonical_herb_candidate, 'herb_typo', '疑似遗漏药名，请核对原文。')
+    return rows
+
+
+def _derive_card_structure(ocr, preceding_half_leaves, card_client, protected_block_refs=None):
+    """从共用方剂记录派生图谱和表格，并补充未覆盖的本草正文。"""
+    if card_client is None and not CONFIG.llm.enabled:
+        raise HTTPException(status_code=503, detail='方剂卡片模式需要启用可用的大模型后端，请检查服务端配置。')
+    try:
+        prior_herb_records = None
+        if preceding_half_leaves:
+            prior = store.get_page(preceding_half_leaves[-1].half_id) or {}
+            extraction = prior.get('extraction') or {}
+            if extraction.get('mode') == 'formula_card':
+                prior_herb_records = extraction.get('herb_records')
+        result = run_formula_card_two_stage_extraction(ocr.blocks, preceding_half_leaves or [], client=card_client, is_demo=ocr.is_demo, prior_herb_records=prior_herb_records)
+    except Exception:
+        raise HTTPException(status_code=503, detail='方剂卡片抽取失败，请检查服务端配置后重试。')
+    if result['stage1_result'].status == 'failure':
+        raise HTTPException(status_code=503, detail='方剂卡片抽取失败，请检查服务端配置后重试。')
+    merged = result['result']
+    candidates = apply_d1_local_candidates(ocr.blocks, merged.formula_records, merged.herb_records)
+    derived = derive_outputs_from_records(ocr.page_id, merged.formula_records, candidates['herb_records'], ocr.blocks,
+        printed_tables=[t.to_dict() for t in ocr.tables], is_demo=ocr.is_demo, ocr=ocr,
+        enable_small_columns=CONFIG.ocr.small_columns_enabled,
+        small_columns_server_fallback=CONFIG.ocr.small_columns_server_enabled, protected_block_refs=protected_block_refs)
+    formulas, herbs = derived['formula_records'], derived['herb_records']
+    covered = set()
+    for f in formulas:
+        for span in [f.evidence] + [a.evidence for a in f.attributes]:
+            if span and span.page_id == ocr.page_id:
+                covered.add(span.block_ref)
+    for h in herbs:
+        for span in (h.herb_evidence, h.dose_evidence, h.shared_dose_evidence, h.processing_evidence, h.condition_evidence):
+            if span and span.page_id == ocr.page_id:
+                covered.add(span.block_ref)
+    body = [b for b in ocr.blocks if b.kind != 'small_column_evidence' and b.text.strip() and b.block_ref not in covered]
+    entities, triples = list(derived['entities']), list(derived['triples'])
+    rule_entities, rule_candidates, unresolved = extract_all_audited(body, is_demo=ocr.is_demo)
+    rule_triples = build_triples(rule_entities, body, rule_candidates)
+    # 规则侧只补充本草属性，避免把未完整覆盖的方剂正文重新解释为组成。
+    allowed = {'性味', '归经', '功效', '主治', '别名'}
+    herb_names = {e.name for e in rule_entities if e.type == '药材'}
+    rule_triples = [t for t in rule_triples if t.head in herb_names and t.relation in allowed
+                    and not (set(t.evidence_refs) & covered)]
+    names = {v for t in rule_triples for v in (t.head, t.tail)}
+    entity_keys = {(e.name, e.type, e.entry_id) for e in entities}
+    for e in rule_entities:
+        key = (e.name, e.type, e.entry_id)
+        if e.name in names and key not in entity_keys:
+            entities.append(e); entity_keys.add(key)
+    triple_keys = {(t.head, t.relation, t.tail, t.entry_id, t.qualifier) for t in triples}
+    for t in rule_triples:
+        key = (t.head, t.relation, t.tail, t.entry_id, t.qualifier)
+        if key not in triple_keys:
+            triples.append(t); triple_keys.add(key)
+    formula_extraction = derived['formula_extraction']
+    formula_extraction.setdefault('continuation_hints', [])
+    formula_extraction['_printed_tables'] = [t.to_dict() for t in ocr.tables]
+    if CONFIG.ocr.small_columns_enabled:
+        ocr.blocks.extend(derived['small_column_evidence'])
+        formula_extraction['small_columns_audit'] = derived['small_columns_audit']
+    extraction = {'mode': 'formula_card', 'model': CONFIG.llm.model, 'prompt_version': FORMULA_CARD_PROMPT_VERSION,
+                  'status': 'success_with_relations' if triples else 'success_no_relations',
+                  'continuation_sources': [{'prior_page_id': f.evidence.page_id, 'prior_block_ref': f.evidence.block_ref,
+                                            'entry_id': f.entry_id, 'formula_name': f.formula_name}
+                                           for f in formulas if f.is_continuation],
+                  'formula_records': [f.to_dict() for f in formulas], 'herb_records': [h.to_dict() for h in herbs],
+                  'recovered_candidates': [c.to_dict() for c in candidates['recovered_candidates']],
+                  'ocr_suspects': _formula_card_ocr_suspects(ocr.blocks, herbs, candidates['recovered_candidates']),
+                  'cross_page_shared_doses': result.get('cross_page_shared_doses', [])}
+    return {'entities': entities, 'triples': triples, 'unresolved': merged.unresolved + unresolved,
+            'formula_extraction': formula_extraction, 'extraction': extraction}
+
+
+def _uses_previous_leaves(selected: str, blocks: Sequence[Block]) -> bool:
+    if selected == "formula_card":
+        return True
+    if selected == "auto":
+        if CONFIG.llm.backend.lower() == "cloud" and not CONFIG.llm.review_enabled:
+            return False
+    elif selected not in {"rules", "hybrid"}:
+        return False
+    # 独立方题起始的正文没有可续接的前缀，不应因前页修订而标脏。
+    from extract.formula_segments import _Stream, _starts
+    stream = _Stream(blocks)
+    starts = _starts(stream)
+    prefix = stream.norm[:starts[0]["start"]] if starts else stream.norm
+    from extract.rule_continuation import may_continue
+    return may_continue(prefix)
+
+
+def _derive_page_structure(ocr: OCRResult, selected: str, *, preceding_half_leaves: Sequence[HalfLeafContext] | None = None, card_client=None, protected_block_refs=None, book_text=False) -> Dict[str, Any]:
     """Run the selected extraction pipeline without publishing anything."""
     # Crop evidence is regenerated from the image after extracting the main text.
     ocr.blocks = [b for b in ocr.blocks if b.kind != 'small_column_evidence']
-    if selected not in {"auto", "rules", "cloud", "hybrid"}:
+    if selected not in {"auto", "rules", "cloud", "hybrid", "formula_card"}:
         raise HTTPException(status_code=503, detail="抽取配置无效，请检查 TCM_EXTRACT_BACKEND。")
+    if selected == "formula_card":
+        return _derive_card_structure(ocr, preceding_half_leaves, card_client, protected_block_refs=protected_block_refs)
     hybrid = selected == "hybrid" or (selected == "auto" and CONFIG.llm.review_enabled and CONFIG.llm.enabled)
     cloud = selected == "cloud" or (selected == "auto" and not hybrid and CONFIG.llm.backend.lower() == "cloud")
     if cloud:
@@ -203,16 +490,19 @@ def _derive_page_structure(ocr: OCRResult, selected: str) -> Dict[str, Any]:
             seed = copy.deepcopy((entities, triples, unresolved))
             stats = dict(rule_entities_in=len(entities), rule_triples_in=len(triples), entities_rejected=0,
                          relations_rejected=0, entities_added=0, relations_added=0, rejected_additions=0,
-                         invalid_rejections=0, unresolved_count=len(unresolved))
+                         invalid_rejections=0, unresolved_count=len(unresolved), ocr_suspects_count=0)
+            ocr_suspects = []
             call = {"error": "configuration"}
             t_review = time.perf_counter()
             try:
                 if CONFIG.llm.enabled:
                     call = review_candidates(ocr.blocks, entities, triples, unresolved)
                 t_merge = time.perf_counter()
-                merged = merge_review_result(ocr.blocks, *copy.deepcopy(seed), call, is_demo=ocr.is_demo)
+                merged = merge_review_result(ocr.blocks, *copy.deepcopy(seed), call, is_demo=ocr.is_demo,
+                                             drop_uncertain_relations=True)
                 entities, triples, unresolved = merged.entities, merged.triples, merged.unresolved
                 status, error, stats = merged.status, merged.error, merged.stats
+                ocr_suspects = list(merged.ocr_suspects) if status != "fallback" else []
                 logger.info(
                     "hybrid review page=%s status=%s error=%s review_ms=%d merge_ms=%d added=(%d,%d) rejected=(%d,%d) rejected_add=%d",
                     ocr.page_id, status, error or "-", int((t_merge - t_review) * 1000),
@@ -224,6 +514,8 @@ def _derive_page_structure(ocr: OCRResult, selected: str) -> Dict[str, Any]:
             except Exception:
                 entities, triples, unresolved = seed
                 status, error = "fallback", "review_failed"
+                ocr_suspects = []
+                stats["ocr_suspects_count"] = 0
             # Model names and errors are allowlisted; provider payloads never enter metadata.
             model = call.get("model") if isinstance(call, dict) else None
             model = model or CONFIG.llm.model
@@ -236,7 +528,7 @@ def _derive_page_structure(ocr: OCRResult, selected: str) -> Dict[str, Any]:
                            "validation_gate_failed", "invalid_merged_results", "review_failed"}
             extraction = {"mode": "hybrid_fallback" if status == "fallback" else "hybrid", "model": model,
                           "prompt_version": REVIEW_PROMPT_VERSION, "protocol_version": REVIEW_PROTOCOL_VERSION,
-                          "status": status, "review_stats": stats}
+                          "status": status, "review_stats": stats, "ocr_suspects": ocr_suspects}
             if status == "fallback":
                 extraction["llm_error"] = error if isinstance(error, str) and error in safe_errors else "review_failed"
     # 未确认归属随页入库：这些行「找不到可确认主体」，不产出关系，
@@ -244,11 +536,15 @@ def _derive_page_structure(ocr: OCRResult, selected: str) -> Dict[str, Any]:
     segmented = extract_formula_candidates(ocr.blocks)
     formula_extraction = extract_formula_rows(ocr.blocks, segmented['candidates'])
     formula_extraction['continuation_hints'] = segmented['continuation_hints']
-    if CONFIG.ocr.small_columns_enabled:
+    if not cloud:
+        triples = reconcile_formulas(ocr, formula_extraction, extraction, entities, triples, unresolved,
+                                     preceding_half_leaves)
+    if CONFIG.ocr.small_columns_enabled and not book_text:
         try:
             from ocr.small_columns_attach import attach_small_columns
             evidence, formula_extraction, small_audit = attach_small_columns(
-                ocr, formula_extraction, server_fallback=CONFIG.ocr.small_columns_server_enabled)
+                ocr, formula_extraction, server_fallback=CONFIG.ocr.small_columns_server_enabled,
+                protected_block_refs=protected_block_refs)
             ocr.blocks.extend(evidence)
             formula_extraction['small_columns_audit'] = small_audit
         except Exception as exc:
@@ -256,6 +552,13 @@ def _derive_page_structure(ocr: OCRResult, selected: str) -> Dict[str, Any]:
             logger.exception('小字证据回退：%s', type(exc).__name__)
             formula_extraction['small_columns_audit'] = {'enabled': True, 'fallback': True,
                                                           'reason': type(exc).__name__}
+    if not cloud:
+        if CONFIG.ocr.small_columns_enabled and not book_text:
+            sync_small_column_doses(ocr, formula_extraction, entities, triples)
+        add_local_suspects(ocr.blocks, formula_extraction, extraction)
+        if extraction["mode"] == "rules":
+            extraction["status"] = "success_with_relations" if triples else "success_no_relations"
+        extraction["rule_version"] = "formula-scope-2"
     # 保存原书表结构以便 JSON 快照不可读时从 SQLite 恢复。
     formula_extraction['_printed_tables'] = [t.to_dict() for t in ocr.tables]
     return {"entities": entities, "triples": triples, "unresolved": unresolved,
@@ -264,11 +567,37 @@ def _derive_page_structure(ocr: OCRResult, selected: str) -> Dict[str, Any]:
 
 @_serialized_ingest
 def _ingest(ocr: OCRResult, *, book_id=None, page_no=None, upload_request=None,
-            rerun_token=None, legacy_upload=False) -> Dict[str, Any]:
+            rerun_token=None, legacy_upload=False, prior_snap=None) -> Dict[str, Any]:
     """抽取页面结构，生成图谱并提交入库。"""
-    derived = _derive_page_structure(ocr, CONFIG.llm.extract_backend.lower())
+    selected = CONFIG.llm.extract_backend.lower()
+    previous_meta = store.get_page_metadata(ocr.page_id) or {}
+    protected_block_refs = set(store.get_human_confirmed_block_fingerprints(ocr.page_id))
+    use_prior = (selected == "formula_card" or
+                 bool(book_id or previous_meta.get("book_id")) and _uses_previous_leaves(selected, ocr.blocks))
+    if use_prior:
+        preceding = _build_preceding_half_leaves(ocr.page_id, book_id=book_id, page_no=page_no)
+        derived = _derive_page_structure(ocr, selected, preceding_half_leaves=preceding, protected_block_refs=protected_block_refs)
+    else:
+        derived = _derive_page_structure(ocr, selected, protected_block_refs=protected_block_refs)
+    if prior_snap:
+        _reapply_confirmed_cross_page_shared_doses(ocr.page_id, ocr, derived,
+            (prior_snap.get("extraction") or {}).get("applied_cross_page_shared_doses"))
     entities, triples, unresolved = derived["entities"], derived["triples"], derived["unresolved"]
     formula_extraction, extraction = derived["formula_extraction"], derived["extraction"]
+    if use_prior:
+        current_meta = previous_meta
+        fields = ('page_id', 'identity_token', 'content_version', 'book_id', 'page_no')
+        preceding_meta = [store.get_page_metadata(leaf.half_id) for leaf in preceding]
+        following_meta = [store.get_page_metadata(c.get('target_page_id')) for c in
+                          extraction.get('applied_cross_page_shared_doses') or [] if c.get('target_page_id')]
+        target_page_no = page_no if page_no is not None else current_meta.get('page_no')
+        preceding_meta = store._effective_preceding_pages([p for p in preceding_meta if p], target_page_no)
+        extraction['dependency_snapshot'] = {
+            'version': 1, 'check_preceding_context': True, 'max_leaves': 3,
+            'book_id': (book_id if book_id is not None else current_meta.get('book_id')) or '',
+            'page_no': target_page_no,
+            'preceding': [{k: p.get(k) for k in fields} for p in preceding_meta if p],
+            'following': [{k: p.get(k) for k in fields} for p in following_meta if p]}
     graph = build_graph(triples, entities)
     response = {
         "page_id": ocr.page_id,
@@ -282,6 +611,8 @@ def _ingest(ocr: OCRResult, *, book_id=None, page_no=None, upload_request=None,
         **_tables_payload(ocr.to_dict(), [b.to_dict() for b in ocr.blocks], formula_extraction),
         "formula_continuation_hints": formula_extraction['continuation_hints'],
         "formula_extraction_status": "stored",
+        "vlm_review_status": ocr.vlm_review_status,
+        "vlm_review_audit": ocr.vlm_review_audit,
         "engine": ocr.engine,
         "rec_model": rec_model_name(),
         "model_loaded": ocr.model_loaded,
@@ -307,8 +638,7 @@ def _ingest(ocr: OCRResult, *, book_id=None, page_no=None, upload_request=None,
     if "upload_replay" in stat:
         return {**stat["upload_replay"], "_upload_replay": True}
     response["ingest"] = stat
-    if rerun_token is not None:
-        _refresh_books(stat.get("book_id"))
+    _refresh_books(previous_meta.get('book_id'), stat.get("book_id"))
     try:
         export_graph_json(graph)
     except OSError:
@@ -333,6 +663,134 @@ def _ingest(ocr: OCRResult, *, book_id=None, page_no=None, upload_request=None,
         "last_ingest": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     })
     return response
+
+
+def _save_ocr_only(ocr: OCRResult, *, book_id=None, page_no=None, upload_request=None,
+                   rerun_token=None, legacy_upload=False) -> Dict[str, Any]:
+    prior = store.get_page(ocr.page_id) or {}
+    entities, triples = prior.get("entities") or [], prior.get("triples") or []
+    unresolved = prior.get("unresolved") or []
+    response = {"page_id": ocr.page_id, "blocks": len(ocr.blocks), "entities": len(entities),
+                "triples": len(triples), "unresolved": len(unresolved),
+                **_tables_payload(ocr.to_dict(), [b.to_dict() for b in ocr.blocks], prior.get("formula_extraction")),
+                "formula_extraction_status": "stored" if prior.get("extracted_content_version") is not None else "not_generated",
+                "vlm_review_status": ocr.vlm_review_status, "vlm_review_audit": ocr.vlm_review_audit,
+                "engine": ocr.engine, "rec_model": rec_model_name(), "model_loaded": ocr.model_loaded,
+                "notes": ocr.notes, **_flags_for(ocr), "disclaimer": DISCLAIMER}
+    if upload_request is not None:
+        response["page_summary"] = dict(block_count=len(ocr.blocks), entity_count=len(entities),
+                                        triple_count=len(triples), unresolved_count=len(unresolved), formula_count=0)
+        upload_request = {**upload_request, "response": {**response, **_state_fields(prior)}}
+    stat = store.save_ocr_page(ocr, book_id=book_id, page_no=page_no, upload_request=upload_request,
+                               rerun_token=rerun_token, legacy_upload=legacy_upload)
+    if "upload_replay" in stat:
+        return {**stat["upload_replay"], "_upload_replay": True}
+    snap = store.get_page(ocr.page_id) or {}
+    response.update(ingest=stat, **_state_fields(snap))
+    _refresh_books((prior.get('page') or {}).get('book_id'), stat.get("book_id"))
+    try:
+        kick_rebuild()
+    except Exception:
+        logger.warning("语义索引重建未启动", exc_info=True)
+    if not prior or _STATE.get("page_id") == ocr.page_id:
+        ent = [Entity.from_dict(e) for e in entities]
+        tri = [Triple.from_dict(t) for t in triples]
+        _STATE.update(page_id=ocr.page_id, ocr=ocr, blocks=ocr.blocks, entities=ent, triples=tri,
+                      unresolved=unresolved, extraction=prior.get("extraction"), graph=build_graph(tri, ent),
+                      vector_index=build_index([b for b in ocr.blocks if b.kind != "small_column_evidence"]))
+    return response
+
+
+def _extract_page_now(page_id: str, *, card_client=None) -> Dict[str, Any]:
+    snap = store.get_page_extraction_snapshot(page_id)
+    if snap is None:
+        raise HTTPException(status_code=404, detail="页面不存在")
+    if book_generation.has_generation(snap.get("book_id")):
+        raise HTTPException(status_code=409, detail="书内页面只保存正文，请在全书知识库生成整书方剂表。")
+    selected = CONFIG.llm.extract_backend.lower()
+    use_prior = _uses_previous_leaves(selected, snap["ocr"].blocks)
+    preceding_pages = snap.get('preceding_pages', []) if use_prior else []
+    shared = (snap.get('extraction') or {}).get('applied_cross_page_shared_doses')
+    following = snap.get('following_page') if shared and selected == 'formula_card' else None
+    def dependency(page):
+        return {k: page.get(k) for k in ('page_id', 'identity_token', 'content_version', 'book_id', 'page_no')}
+    deps = [dependency(p) for p in store._effective_preceding_pages(preceding_pages, snap.get('page_no'))]
+    following_deps = [dependency(following)] if following else []
+    dep_key = (tuple(store._dependency_signature(p) for p in deps),
+               tuple(store._dependency_signature(p) for p in following_deps))
+    key = (page_id, snap["identity_token"], snap["content_version"],
+           snap.get('book_id') or '', snap.get('page_no'), selected, dep_key)
+    with _EXTRACT_FLIGHT_LOCK:
+        flight = _EXTRACT_IN_FLIGHT.get(key)
+        owner = flight is None
+        if owner:
+            flight = {"event": threading.Event(), "result": None, "error": None}
+            _EXTRACT_IN_FLIGHT[key] = flight
+    if not owner:
+        flight["event"].wait()
+        if flight["error"] is not None:
+            raise flight["error"]
+        return flight["result"]
+    try:
+        preceding = _build_half_leaves_from_snapshot(snap) if use_prior else []
+        ocr = snap["ocr"]
+        derived = _derive_page_structure(ocr, selected, preceding_half_leaves=preceding if use_prior else None, card_client=card_client, protected_block_refs=set(store.get_human_confirmed_block_fingerprints(page_id)))
+        if shared:
+            _reapply_confirmed_cross_page_shared_doses(page_id, ocr, derived, shared, following_page=following)
+        stat = store.save_page_extraction(page_id, identity_token=snap["identity_token"],
+            expected_content_version=snap["content_version"], dependency_versions=deps + following_deps,
+            expected_book_id=snap.get('book_id'), expected_page_no=snap.get('page_no'),
+            check_preceding_context=use_prior, expected_preceding=deps,
+            expected_following=following_deps,
+            entities=derived["entities"], triples=derived["triples"], unresolved=derived["unresolved"],
+            formula_extraction=derived["formula_extraction"], extraction_meta=derived["extraction"],
+            small_column_evidence=[b for b in ocr.blocks if b.kind == "small_column_evidence"])
+        saved = store.get_page(page_id) or {}
+        graph = build_graph(derived["triples"], derived["entities"])
+        try:
+            export_graph_json(graph)
+        except OSError:
+            logger.warning("图谱镜像写入失败", exc_info=True)
+        _refresh_books(stat.get("book_id"))
+        if _STATE.get("page_id") == page_id:
+            _STATE.update(ocr=ocr, blocks=ocr.blocks, entities=derived["entities"], triples=derived["triples"],
+                          unresolved=derived["unresolved"], extraction=derived["extraction"], graph=graph,
+                          vector_index=build_index([b for b in ocr.blocks if b.kind != "small_column_evidence"]))
+        formula = derived["formula_extraction"]
+        result = {"page_id": page_id, "blocks": len(ocr.blocks), "entities": len(derived["entities"]),
+                  "triples": len(derived["triples"]), "unresolved": len(derived["unresolved"]),
+                  "graph_nodes": len(graph.nodes), "graph_edges": len(graph.edges), "extraction": saved.get("extraction", derived["extraction"]),
+                  **_tables_payload(ocr.to_dict(), [b.to_dict() for b in ocr.blocks], formula),
+                  "formula_continuation_hints": formula.get("continuation_hints", []),
+                  "formula_extraction_status": "stored", "ingest": stat, **_state_fields(store.get_page(page_id) or stat)}
+        flight["result"] = result
+        return result
+    except BaseException as exc:
+        flight["error"] = exc
+        raise
+    finally:
+        with _EXTRACT_FLIGHT_LOCK:
+            flight["event"].set()
+            _EXTRACT_IN_FLIGHT.pop(key, None)
+
+
+@app.post("/api/pages/{page_id:path}/extract")
+def extract_page(page_id: str):
+    return _extract_page_now(page_id)
+
+
+async def _save_and_maybe_extract(ocr, auto_extract=False, **kwargs):
+    result = await run_in_threadpool(_save_ocr_only, ocr, **kwargs)
+    if _parse_bool(auto_extract) and not result.get("_upload_replay"):
+        result.update(await run_in_threadpool(_extract_page_now, result["page_id"]))
+        if "page_summary" in result:
+            snap = store.get_page(result["page_id"]) or {}
+            groups = aggregate_formulas({"pages": [{"page": snap.get("page") or {},
+                "blocks": store.get_blocks(result["page_id"]), "formula_extraction": snap.get("formula_extraction")}]})
+            result["page_summary"].update(entity_count=result["entities"], triple_count=result["triples"],
+                                          unresolved_count=result["unresolved"],
+                                          formula_count=sum(len(g["entries"]) for g in groups))
+    return result
 
 
 def _blocks_for(page_id: Optional[str]) -> List[Block]:
@@ -368,6 +826,8 @@ def _objects_for(page_id: Optional[str], blocks: List[Block],
     elif _STATE["triples"]:
         ent, tri = _STATE["entities"], _STATE["triples"]
     snap = store.get_page(page_id) if page_id else None
+    if snap and "extracted_content_version" in snap and snap.get("extracted_content_version") is None and snap.get("extraction") is None:
+        return [], []
     if tri or not blocks or (snap and "extraction" in snap):
         return ent, tri
     try:
@@ -596,6 +1056,7 @@ def health():
     except Exception as exc:
         db = {"error": type(exc).__name__}
     _rec_path, _rec_name, _rec_src = resolve_rec_model()
+    _det_path, _det_name, _det_src = resolve_det_model()
     return {
         "status": "ok",
         "config": CONFIG.summary(),
@@ -603,12 +1064,16 @@ def health():
         "current_page_id": _STATE["page_id"],
         "last_ingest": _STATE["last_ingest"],
         "modules": {
+            "vlm": vlm_connection_status(),
             "book_import": {**book_import.pdf_backend_status(), "zip_ready": True,
                             "max_archive_upload_mb": int(CONFIG.server.max_archive_upload_mb),
                             "max_import_pages": int(CONFIG.server.max_import_pages)},
             "ocr": {"backend": (_STATE["ocr"].engine if _STATE["ocr"] else CONFIG.ocr.backend),
+                    "det_backend": det_backend_name(),
                     "rec_model_name": _rec_name,
                     "rec_model_source": _rec_src,
+                    "det_model_name": _det_name,
+                    "det_model_source": _det_src,
                     "model_loaded": bool(_STATE["ocr"] and _STATE["ocr"].model_loaded),
                     "is_demo": bool(_STATE["ocr"] is None or _STATE["ocr"].is_demo)},
             "extract": {"backend": CONFIG.llm.extract_backend, "llm": CONFIG.llm.backend,
@@ -644,6 +1109,7 @@ def meta():
         "config": CONFIG.summary(),
         "dictionary": dictionary_stats(),
         "rec_model_name": rec_model_name(),
+        "det_model_name": det_model_name(),
     }
 
 
@@ -822,6 +1288,7 @@ async def upload_page(
     page_no: Optional[str] = Form(default=None),
     request_id: Optional[str] = Form(default=None),
     request: Request = None,
+    auto_extract: Optional[str] = Form(default=None),
 ):
     """上传古籍页图像。
 
@@ -835,12 +1302,12 @@ async def upload_page(
     if any(key in form for key in ("book_id", "page_no", "request_id")):
         page_no = form.get("page_no") if "page_no" in form else None
         request_id = form.get("request_id") if "request_id" in form else None
-        return await _upload_to_book(book_id, page_no, request_id, file, demo)
+        return await _upload_to_book(book_id, page_no, request_id, file, demo, auto_extract)
     use_demo = demo.strip().lower() in {"1", "true", "yes", "on"} or file is None
     if use_demo:
         # 示例路径允许 demo_fallback：它就是示例数据本身
         ocr = await run_in_threadpool(run_demo, page_id or "DEMO-001")
-        return JSONResponse(await run_in_threadpool(_ingest, ocr, legacy_upload=True))
+        return JSONResponse(await _save_and_maybe_extract(ocr, auto_extract, legacy_upload=True))
 
     raw, suffix = await _validated_upload(file)
     _check_ocr_adapter()
@@ -856,7 +1323,7 @@ async def upload_page(
                 break
             except FileExistsError:
                 continue
-        ocr = await run_in_threadpool(run_ocr, str(dest), pid)
+        ocr = await run_in_threadpool(_run_ocr_without_review, str(dest), pid)
     except HTTPException:
         if dest is not None:
             dest.unlink(missing_ok=True)
@@ -880,9 +1347,10 @@ async def upload_page(
     ocr.notes.append(f"已接收上传图像：{file.filename}（{len(raw) / 1024:.0f} KB）；"
                      f"识别模型 {rec_model_name()}，耗时见日志")
     try:
-        return JSONResponse(await run_in_threadpool(_ingest, ocr, legacy_upload=True))
+        return JSONResponse(await _save_and_maybe_extract(ocr, auto_extract, legacy_upload=True))
     except (HTTPException, store.BookValidationError):
-        dest.unlink(missing_ok=True)
+        if not store.image_is_referenced(str(dest)):
+            dest.unlink(missing_ok=True)
         raise
 
 
@@ -894,11 +1362,19 @@ async def upload_book_page(
     demo: str = Form(default="0"),
     page_no: Optional[str] = Form(default=None),
     request_id: Optional[str] = Form(default=None),
+    auto_extract: Optional[str] = Form(default=None),
 ):
     form = await request.form()
     page_no = form.get("page_no") if "page_no" in form else None
     request_id = form.get("request_id") if "request_id" in form else None
-    return await _upload_to_book(book_id, page_no, request_id, file, demo)
+    return await _upload_to_book(book_id, page_no, request_id, file, demo, auto_extract)
+
+
+def _upload_request_signatures(book_id, page_no, use_demo, raw, auto) -> tuple[str, str]:
+    parts = [book_id, page_no, "demo" if use_demo else "image", hashlib.sha256(raw).hexdigest()]
+    def digest(values):
+        return hashlib.sha256(json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return digest([*parts, auto]), digest(parts)
 
 
 def _upload_response(response):
@@ -913,7 +1389,8 @@ def _upload_response(response):
         payload = book_knowledge.get_book_knowledge(book_id)
         if payload is not None:
             summary = _book_summary(payload)
-    result = {key: value for key, value in response.items() if key != "_upload_replay"}
+    result = {key: value for key, value in response.items() if key not in ("_upload_replay", "_legacy_receipt")}
+    result.update(_state_fields(store.get_page(page_id) or {}))
     counts = response.get("page_summary")
     if counts is None:
         snap = store.get_page(page_id)
@@ -929,8 +1406,36 @@ def _upload_response(response):
     return JSONResponse(result)
 
 
-async def _upload_to_book(book_id, page_no, request_id, file, demo):
+async def _recover_upload(receipt, request_id, auto):
+    if receipt.get("_legacy_receipt") or not auto or receipt.get("extract_status") in ("not_requested", "succeeded"):
+        return await run_in_threadpool(_upload_response, receipt)
+    page_id = receipt["page_id"]
+    updating_receipt = False
+    try:
+        current = await run_in_threadpool(store.is_page_extraction_current_for_snapshot, page_id, selected_backend=CONFIG.llm.extract_backend.lower())
+        if not current:
+            result = await run_in_threadpool(_extract_page_now, page_id)
+            receipt.update(result)
+        receipt.pop("page_summary", None)
+        receipt["extract_status"] = "succeeded"
+        updating_receipt = True
+        await run_in_threadpool(store.update_upload_receipt, request_id, extract_status="succeeded", response=receipt)
+        return await run_in_threadpool(_upload_response, receipt)
+    except Exception as exc:
+        if not updating_receipt:
+            try:
+                await run_in_threadpool(store.update_upload_receipt, request_id, extract_status="failed")
+            except Exception:
+                logger.exception("更新上传回执失败")
+        status = exc.status_code if isinstance(exc, HTTPException) else (409 if isinstance(exc, store.BookValidationError) else 500)
+        detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+        return JSONResponse(status_code=status, content={"detail": str(detail), "code": getattr(exc, "code", "extract_failed"), "page_id": page_id, "page_no": receipt.get("page_no"), "book_id": receipt.get("book_id", ""), "failure_stage": "extract", "ocr_saved": True, "extract_status": "failed"})
+
+
+async def _upload_to_book(book_id, page_no, request_id, file, demo, auto_extract):
     book_id = book_id or ""
+    if auto_extract and book_generation.has_generation(book_id):
+        auto_extract = False
     number = None
     if page_no is not None:
         if (not isinstance(page_no, str) or not re.fullmatch(r"[0-9]+", page_no)
@@ -944,16 +1449,15 @@ async def _upload_to_book(book_id, page_no, request_id, file, demo):
     if request_id is not None and (not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 512):
         raise store.BookValidationError("invalid_request_id", "请求 ID 不能为空或超过 512 个字符")
     request_id = request_id if request_id is not None else uuid.uuid4().hex
+    auto = _parse_bool(auto_extract)
     use_demo = demo.strip().lower() in {"1", "true", "yes", "on"}
     if not use_demo and file is None:
         raise HTTPException(status_code=400, detail="请上传图片，或显式选择示例")
     raw, suffix = (b"", "") if use_demo else await _validated_upload(file)
-    signature = hashlib.sha256(json.dumps(
-        [book_id, number, "demo" if use_demo else "image", hashlib.sha256(raw).hexdigest()],
-        ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
-    receipt = await run_in_threadpool(store.get_upload_receipt, request_id, signature)
+    signature, legacy_signature = _upload_request_signatures(book_id, number, use_demo, raw, auto)
+    receipt = await run_in_threadpool(store.get_upload_receipt, request_id, signature, legacy_signature=legacy_signature)
     if receipt is not None:
-        return await run_in_threadpool(_upload_response, receipt)
+        return await _recover_upload(receipt, request_id, auto)
     if book_id and store.get_book(book_id) is None:
         _book_not_found()
     if not use_demo:
@@ -973,19 +1477,20 @@ async def _upload_to_book(book_id, page_no, request_id, file, demo):
                     break
                 except FileExistsError:
                     continue
-            ocr = await run_in_threadpool(run_ocr, str(dest), pid)
+            ocr = await run_in_threadpool(_run_ocr_without_review, str(dest), pid)
             if ocr.is_demo or not ocr.model_loaded:
                 logger.error("真实上传未产生真实识别结果：页面 ID=%s", pid)
                 raise HTTPException(status_code=503,
                                     detail="OCR 未能产生真实识别结果，模型加载失败或配置缺失；本次上传不会使用示例数据。"
                                            f"详细信息：{'；'.join(ocr.notes[-2:])}")
             ocr.notes.append(f"已接收上传图片 {file.filename}（{len(raw) / 1024:.0f} KB），识别模型 {rec_model_name()}。")
-        response = await run_in_threadpool(_ingest, ocr, book_id=book_id, page_no=number,
-                                           upload_request={"request_id": request_id, "signature": signature})
+        response = await _save_and_maybe_extract(ocr, False, book_id=book_id, page_no=number,
+                                           upload_request={"request_id": request_id, "signature": signature, "legacy_signature": legacy_signature, "extract_status": "pending" if auto else "not_requested"})
         if response.get("_upload_replay") and dest is not None:
             dest.unlink(missing_ok=True)
             dest = None
-        return await run_in_threadpool(_upload_response, response)
+        receipt = await run_in_threadpool(store.get_upload_receipt, request_id, signature, legacy_signature=legacy_signature)
+        return await _recover_upload(receipt, request_id, auto)
     except (HTTPException, store.BookValidationError):
         raise
     except Exception as exc:
@@ -997,6 +1502,7 @@ async def _upload_to_book(book_id, page_no, request_id, file, demo):
 
 
 class _BookImportStart(BaseModel):
+    whole_book: bool = False
     stage_id: StrictStr
     book_id: Optional[StrictStr] = ""
     title: Optional[StrictStr] = ""
@@ -1005,6 +1511,7 @@ class _BookImportStart(BaseModel):
     description: Optional[StrictStr] = ""
     page_range: Optional[StrictStr] = ""
     dpi: Optional[StrictInt] = None
+    auto_extract: bool = True
 
     class Config:
         extra = "forbid"
@@ -1018,6 +1525,8 @@ class _BookImportAction(BaseModel):
 
 
 class _BookCreate(BaseModel):
+    # 旧客户端未传模式时沿用原接口。工作台创建及整书导入显式启用新模式。
+    whole_book: bool = False
     title: StrictStr
     description: StrictStr = ""
     author: StrictStr = ""
@@ -1057,17 +1566,22 @@ def _provided(model):
     return values
 
 
-@app.exception_handler(store.BookValidationError)
-async def _book_validation_error_handler(request, exc):
-    status = {"book_not_found": 404, "page_no_conflict": 409, "request_id_conflict": 409,
+def _book_validation_error_handler_status(exc):
+    if exc.code == "book_changed":
+        return 409
+    return {"vlm_review_not_found": 404, "vlm_review_stale": 409, "vlm_review_legacy_readonly": 409, "vlm_review_request_conflict": 409, "vlm_review_invalid_action": 409, "vlm_review_not_writable": 400, "book_not_found": 404, "page_no_conflict": 409, "request_id_conflict": 409,
               "upload_deleted": 409, "page_id_conflict": 409, "book_page_requires_rerun": 409,
               "rerun_stale": 409, "page_not_found": 404, "collation_protected": 409,
               "knowledge_revision_conflict": 409, "curation_not_found": 404,
               "import_job_not_found": 404, "import_item_not_found": 404,
               "import_job_paused": 409, "import_job_cancelled": 409,
               "import_item_busy": 409, "import_job_invalid_state": 409,
-              "import_job_exists": 409, "invalid_import_action": 400}.get(exc.code, 400)
-    return JSONResponse(status_code=status, content={"code": exc.code, "detail": str(exc)})
+              "import_job_exists": 409, "extraction_stale": 409, "extraction_dependency_stale": 409, "extraction_page_changed": 409, "invalid_import_action": 400}.get(exc.code, 400)
+
+
+@app.exception_handler(store.BookValidationError)
+async def _book_validation_error_handler(request, exc):
+    return JSONResponse(status_code=_book_validation_error_handler_status(exc), content={"code": exc.code, "detail": str(exc)})
 
 
 def _book_not_found():
@@ -1114,10 +1628,109 @@ def _clear_deleted_state(page_ids):
                        "vector_index": None, "extraction": None, "last_ingest": None})
 
 
+class _BookExtractRequest(BaseModel):
+    page_ids: Optional[List[str]] = None
+    whole_book: bool = False
+
+
+@app.get("/api/books/{book_id}/text")
+def book_text(book_id: str):
+    revision, _, items = book_generation.read_body(book_id)
+    return {"book_id": book_id, "knowledge_revision": revision, "pages": list(text_pages(items))}
+
+
+@app.post("/api/books/{book_id}/generate")
+def generate_book(book_id: str):
+    result = book_generation.generate(book_id, _derive_page_structure)
+    _refresh_books(book_id)
+    return result
+
+
+@app.post("/api/books/{book_id}/ocr-review")
+async def review_book_text(book_id: str, payload: Optional[_BookExtractRequest] = Body(default=None)):
+    """一次发起整书 OCR 复核，按页处理原图，单页失败可单独重试。"""
+    _, manifest, _ = await run_in_threadpool(book_generation.read_body, book_id)
+    book_generation.require_multiple(manifest)
+    if not vlm_connection_status()["configured"]:
+        raise HTTPException(503, "未配置视觉大模型，可跳过二审直接生成整书方剂表。")
+    requested = set(payload.page_ids) if isinstance(payload, _BookExtractRequest) and payload.page_ids is not None else None
+    if requested is not None and not requested.issubset({p[0] for p in manifest}):
+        raise HTTPException(400, "复核范围包含不属于本书的页面")
+    result = {"reviewed": [], "failed": [], "failed_page_ids": [], "pending_manual_review": 0}
+    for pid, page_no, identity, version in manifest:
+        if requested is not None and pid not in requested:
+            continue
+        try:
+            meta = store.get_page_metadata(pid) or {}
+            if (meta.get("book_id"), meta.get("page_no"), meta.get("identity_token"), meta.get("content_version")) != (
+                    book_id, page_no, identity, version):
+                raise HTTPException(409, "页序或正文已修改，请重试")
+            response = await vlm_review_page(pid)
+            review = json.loads(response.body)["vlm_review"]
+            result["pending_manual_review"] += review["pending_manual_review"]
+            if review.get("status") == "partial":
+                raise HTTPException(502, "部分文字未复核，已保留成功结果")
+            result["reviewed"].append({"page_id": pid, "page_no": page_no, "applied": review["applied"]})
+        except Exception as exc:
+            reason = exc.detail if isinstance(exc, HTTPException) else "本页复核失败，已保留原文"
+            result["failed"].append({"page_id": pid, "page_no": page_no, "reason": reason})
+            result["failed_page_ids"].append(pid)
+    return result
+
+
+@app.post("/api/books/{book_id}/extract")
+async def extract_book(book_id: str, payload: Optional[_BookExtractRequest] = Body(default=None)):
+    if store.get_book(book_id) is None:
+        raise HTTPException(status_code=404, detail="书籍不存在")
+    if (isinstance(payload, _BookExtractRequest) and payload.whole_book) or book_generation.has_generation(book_id):
+        return await run_in_threadpool(generate_book, book_id)
+    pages = sorted(store.list_pages(book_id=book_id),
+                   key=lambda p: (p.get("page_no") is None, p.get("page_no") or 0, p["page_id"]))
+    requested = payload.page_ids if payload is not None else None
+    requested_set = set(requested) if requested is not None else None
+    result = {"ok": True, "book_id": book_id, "total_pages": len(pages),
+              "scheduled_count": 0, "succeeded": [], "failed": [], "conflicted": [], "skipped": []}
+    if requested is not None:
+        known = {p["page_id"] for p in pages}
+        for pid in dict.fromkeys(requested):
+            if pid not in known:
+                result["skipped"].append({"page_id": pid, "page_no": None, "reason": "not_in_book"})
+    for page in pages:
+        pid, page_no = page["page_id"], page.get("page_no")
+        if requested_set is not None and pid not in requested_set:
+            continue
+        try:
+            snap = store.get_page(pid)
+            page_book = (snap.get("page") or {}).get("book_id") if snap else None
+            if snap is None or page_book != book_id:
+                result["skipped"].append({"page_id": pid, "page_no": page_no, "reason": "not_in_book"})
+                continue
+            if _state_fields(snap)["extraction_state"] == "up_to_date":
+                result["skipped"].append({"page_id": pid, "page_no": page_no, "reason": "up_to_date"})
+                continue
+            result["scheduled_count"] += 1
+            res = await run_in_threadpool(_extract_page_now, pid)
+            result["succeeded"].append({"page_id": pid, "page_no": page_no,
+                "extracted_content_version": res.get("extracted_content_version"),
+                "entities": res.get("entities", 0), "triples": res.get("triples", 0)})
+        except Exception as exc:
+            conflict = isinstance(exc, store.CollationConflict) or (isinstance(exc, HTTPException) and exc.status_code == 409)
+            if isinstance(exc, store.BookValidationError):
+                conflict = _book_validation_error_handler_status(exc) == 409
+            result["conflicted" if conflict else "failed"].append(
+                {"page_id": pid, "page_no": page_no, "detail": str(getattr(exc, "detail", exc))})
+    _refresh_books(book_id)
+    result["failed_page_ids"] = [p["page_id"] for p in result["failed"]]
+    result["summary"] = {key: len(result[key]) for key in ("succeeded", "failed", "conflicted", "skipped")}
+    return result
+
+
 @app.post("/api/books")
 def create_book(payload: _BookCreate):
     book = store.create_book(payload.title, description=payload.description,
                              author=payload.author, dynasty=payload.dynasty)
+    if payload.whole_book:
+        book_generation.enable(book.book_id)
     return {"book": _book_summary(_knowledge(book.book_id))}
 
 
@@ -1127,7 +1740,7 @@ def _image_url(page_id: str, image_path: str) -> Optional[str]:
 
 
 def _pages_with_image_urls(pages):
-    return [{**page, "image_url": _page_image_url(page) or None}
+    return [{**page, **_state_fields(page), "image_url": _page_image_url(page) or None}
             for page in pages]
 
 
@@ -1494,8 +2107,11 @@ def start_book_import(payload: _BookImportStart):
         book = store.create_book(title, author=payload.author or "", dynasty=payload.dynasty or "",
                                  description=payload.description or "")
         target_book_id = book.book_id
+    if payload.whole_book and not payload.book_id:
+        book_generation.enable(target_book_id)
     activated = store.activate_import_job(payload.stage_id, book_id=target_book_id,
-                                          page_range=page_range.strip(), dpi=dpi, selected_items=selected_items)
+                                          page_range=page_range.strip(), dpi=dpi, selected_items=selected_items,
+                                          auto_extract=payload.auto_extract and not payload.whole_book and not book_generation.has_generation(target_book_id))
     return {"ok": True, "book": _book_summary(_knowledge(target_book_id)),
             "job": activated["job"].to_dict(), "items": [item.to_dict() for item in activated["items"]]}
 
@@ -1517,10 +2133,16 @@ def get_book_import(book_id: str, job_id: str):
     return {"job": detail["job"].to_dict(), "items": [item.to_dict() for item in detail["items"]]}
 
 
+def _import_receipt_page(request_id):
+    store.init_db()
+    with closing(store.connect()) as conn:
+        row = conn.execute("SELECT page_id FROM upload_requests WHERE request_id=? AND deleted=0", (request_id,)).fetchone()
+        return row["page_id"] if row else ""
+
+
 async def _process_import_step(book_id: str, job_id: str, item_id: Optional[str] = None):
     if store.get_book(book_id) is None:
         _book_not_found()
-    _check_ocr_adapter()
     claim = await run_in_threadpool(store.claim_next_import_item, job_id, book_id=book_id, item_id=item_id)
     job = claim["job"]
     if claim["done"]:
@@ -1534,23 +2156,36 @@ async def _process_import_step(book_id: str, job_id: str, item_id: Optional[str]
                 "book_summary": _book_summary(_knowledge(book_id))}
     item = claim["item"]
     dest = None
+    page_id = item.page_id or ""
+    final_page_no = None
+    stage = "ocr"
+    adapter_unavailable = False
     try:
-        max_single_bytes = int(CONFIG.server.max_upload_mb) * 1024 * 1024
-        if job.source_kind == "pdf":
-            raw, suffix = await run_in_threadpool(book_import.render_pdf_page, Path(job.storage_path),
-                                                   item.source_page_no, dpi=job.dpi, max_bytes=max_single_bytes)
-        else:
-            raw, suffix = await run_in_threadpool(book_import.extract_zip_image, Path(job.storage_path),
-                                                   item.member_name, max_single_bytes=max_single_bytes)
-        _check_image_bytes(raw)
+        meta = await run_in_threadpool(store.get_page_metadata, page_id) if page_id else None
         request_id = f"import:{job_id}:{item.item_index}"
-        signature = hashlib.sha256(json.dumps(
-            [book_id, job_id, item.item_index, hashlib.sha256(raw).hexdigest()],
-            ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
-        receipt = await run_in_threadpool(store.get_upload_receipt, request_id, signature)
-        if receipt is not None:
-            response = receipt
+        if meta is None:
+            page_id = await run_in_threadpool(_import_receipt_page, request_id)
+            meta = await run_in_threadpool(store.get_page_metadata, page_id) if page_id else None
+        if meta is not None:
+            final_page_no = item.target_page_no or meta["page_no"]
+            await run_in_threadpool(store.record_import_item_ocr_saved, job_id, item.item_id,
+                                    page_id=page_id, target_page_no=final_page_no)
         else:
+            try:
+                _check_ocr_adapter()
+            except HTTPException as exc:
+                adapter_unavailable = exc.status_code == 503
+                raise
+            max_bytes = int(CONFIG.server.max_upload_mb) * 1024 * 1024
+            if job.source_kind == "pdf":
+                raw, suffix = await run_in_threadpool(book_import.render_pdf_page, Path(job.storage_path),
+                                                       item.source_page_no, dpi=job.dpi, max_bytes=max_bytes)
+            else:
+                raw, suffix = await run_in_threadpool(book_import.extract_zip_image, Path(job.storage_path),
+                                                       item.member_name, max_single_bytes=max_bytes)
+            _check_image_bytes(raw)
+            signature = hashlib.sha256(json.dumps([book_id, job_id, item.item_index, hashlib.sha256(raw).hexdigest()],
+                                      ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
             while True:
                 candidate = _book_uploads_dir() / f"{new_page_id()}{suffix}"
                 try:
@@ -1560,54 +2195,52 @@ async def _process_import_step(book_id: str, job_id: str, item_id: Optional[str]
                     break
                 except FileExistsError:
                     continue
-            pid = "upload-" + uuid.uuid4().hex
-            ocr = await run_in_threadpool(run_ocr, str(dest), pid)
+            page_id = "upload-" + uuid.uuid4().hex
+            ocr = await run_in_threadpool(_run_ocr_without_review, str(dest), page_id)
             if ocr.is_demo or not ocr.model_loaded:
                 raise HTTPException(status_code=503, detail="OCR 未能产生真实识别结果，请检查模型与运行环境")
-            ocr.notes.append(f"导入来源：{job.filename}，{item.source_label}，"
-                             f"{len(raw) / 1024:.0f} KB，识别模型 {rec_model_name()}。")
+            ocr.notes.append(f"导入来源：{job.filename}，{item.source_label}，{len(raw) / 1024:.0f} KB，识别模型 {rec_model_name()}。")
             for attempt in range(3):
-                allocated_no = await run_in_threadpool(store.next_page_no, book_id)
+                final_page_no = await run_in_threadpool(store.next_page_no, book_id)
                 try:
-                    response = await run_in_threadpool(
-                        _ingest, ocr, book_id=book_id, page_no=allocated_no,
-                        upload_request={"request_id": request_id, "signature": signature})
+                    response = await run_in_threadpool(_save_ocr_only, ocr, book_id=book_id, page_no=final_page_no,
+                                                       upload_request={"request_id": request_id, "signature": signature})
                     break
                 except store.BookValidationError as exc:
                     if exc.code != "page_no_conflict" or attempt == 2:
                         raise
-            if response.get("_upload_replay"):
-                dest.unlink(missing_ok=True)
-                dest = None
-        page_id = response["page_id"]
-        page_meta = await run_in_threadpool(store.get_page_metadata, page_id)
-        final_page_no = page_meta["page_no"]
-        page_result_response = await run_in_threadpool(_upload_response, response)
-        page_result = json.loads(page_result_response.body)
+            page_id = response["page_id"]
+            meta = await run_in_threadpool(store.get_page_metadata, page_id)
+            final_page_no = meta["page_no"]
+            await run_in_threadpool(store.record_import_item_ocr_saved, job_id, item.item_id,
+                                    page_id=page_id, target_page_no=final_page_no)
+        stage = "extract"
+        page_result = await run_in_threadpool(_extract_page_now, page_id) if job.auto_extract else get_ocr(page_id)
         finished = await run_in_threadpool(store.finish_import_item, job_id, item.item_id,
                                            succeeded=True, page_id=page_id, target_page_no=final_page_no)
-    except book_import.PdfBackendUnavailableError as exc:
-        if dest is not None and not store.image_is_referenced(str(dest)):
-            dest.unlink(missing_ok=True)
-        await run_in_threadpool(store.finish_import_item, job_id, item.item_id, succeeded=False, error=str(exc))
-        raise HTTPException(status_code=503, detail=f"PDF 后端不可用：{exc}") from exc
     except Exception as exc:
         if dest is not None and not store.image_is_referenced(str(dest)):
             dest.unlink(missing_ok=True)
+        if adapter_unavailable:
+            await run_in_threadpool(store.release_import_item, job_id, item.item_id)
+            raise
         if isinstance(exc, HTTPException):
             err_msg = str(exc.detail)
-        elif isinstance(exc, (store.BookValidationError, ValueError)):
+        elif isinstance(exc, (store.BookValidationError, ValueError, book_import.PdfBackendUnavailableError)):
             err_msg = str(exc)
         else:
             logger.exception("导入页面处理失败")
             err_msg = f"导入页面处理失败：{type(exc).__name__}"
+        kwargs = {"page_id": page_id, "target_page_no": final_page_no} if stage == "extract" else {}
         finished = await run_in_threadpool(store.finish_import_item, job_id, item.item_id,
-                                           succeeded=False, error=err_msg)
+                                           succeeded=False, error=err_msg, failure_stage=stage, **kwargs)
         return {"ok": False, "done": finished["job"].pending_count == 0,
                 "item": finished["item"].to_dict(), "job": finished["job"].to_dict(),
-                "page_result": None, "book_summary": _book_summary(_knowledge(book_id)), "error": err_msg}
-
-
+                "page_result": None, "book_summary": _book_summary(_knowledge(book_id)),
+                "error": err_msg, "failure_stage": stage}
+    finally:
+        if dest is not None and not store.image_is_referenced(str(dest)):
+            dest.unlink(missing_ok=True)
     _refresh_books(book_id)
     book_summary = _book_summary(_knowledge(book_id))
     if finished["job"].status == "completed":
@@ -1648,7 +2281,14 @@ def delete_book_import(book_id: str, job_id: str):
 @app.get("/api/books/{book_id}")
 def get_book(book_id: str):
     payload = _knowledge(book_id)
-    return {"book": _book_summary(payload), "pages": _pages_with_image_urls(store.list_pages(book_id)),
+    pages = _pages_with_image_urls(store.list_pages(book_id))
+    generation = payload.get("book_generation")
+    if generation:
+        for page in pages:
+            page.update(extraction_state=generation["state"],
+                        extracted_content_version=page["content_version"] if generation["state"] == "up_to_date" else None,
+                        needs_recompute=generation["state"] == "content_stale")
+    return {"book": _book_summary(payload), "pages": pages,
             "next_page_no": store.next_page_no(book_id)}
 
 
@@ -1736,6 +2376,8 @@ def _unresolved_payload(page_id: str, snap: Dict[str, Any],
     旧记录没有该字段时，用**与入库同一套确定性规则**在本页原文上重算，
     只补审计、不改三元组、不新增关系——算出来也标 derived，不冒充入库结果。
     """
+    if "extracted_content_version" in snap and snap.get("extracted_content_version") is None and snap.get("extraction") is None:
+        return {"unresolved": [], "unresolved_count": 0, "unresolved_source": "not_generated", "unresolved_note": "本页尚未生成方剂表与图谱"}
     raw = snap.get("unresolved") if isinstance(snap, dict) else None
     source = "stored"
     if raw is None:
@@ -1772,36 +2414,146 @@ def get_page_image(page_id: str):
 
 
 @app.post("/api/pages/{page_id:path}/rerun")
-async def rerun_page(page_id: str):
+async def rerun_page(page_id: str, auto_extract: bool = False):
     token = await run_in_threadpool(store.issue_page_rerun, page_id)
     if token is None:
         raise HTTPException(status_code=404, detail="页面不存在")
+    prior_snap = await run_in_threadpool(store.get_page, page_id)
     try:
         if token["is_demo"]:
             ocr = await run_in_threadpool(run_demo, page_id)
         else:
             path = _page_image_path(token["image_path"])
             _check_ocr_adapter()
-            ocr = await run_in_threadpool(run_ocr, str(path), page_id)
+            ocr = await run_in_threadpool(_run_ocr_without_review, str(path), page_id)
             if ocr.is_demo or not ocr.model_loaded:
                 raise HTTPException(status_code=503, detail="OCR 未能产生真实识别结果，原页面保持不变")
         ocr.page_id = page_id
         ocr.image_path = token["image_path"]
-        result = await run_in_threadpool(_ingest, ocr, rerun_token=token)
+        result = await run_in_threadpool(_save_ocr_only, ocr, rerun_token=token)
+        if result.get("ingest", {}).get("text_changed"):
+            _mark_direct_continuation_downstream(page_id, prior_snap, _changed_blocks(prior_snap, ocr))
+        if auto_extract and not book_generation.has_generation((result.get("ingest") or {}).get("book_id")):
+            result.update(await run_in_threadpool(_extract_page_now, page_id))
         return JSONResponse(result)
     except (HTTPException, store.BookValidationError):
         raise
     except Exception as exc:
         logger.exception("单页重跑失败：%s", type(exc).__name__)
-        raise HTTPException(status_code=500, detail="单页重跑失败，原页面保持不变")
+        raise HTTPException(status_code=500, detail="单页重跑或抽取失败，请检查页面当前状态后重试")
+
+
+
+def _vlm_review_items_payload(page_id: str):
+    return store.list_vlm_review_items(page_id)
+
+
+@app.get("/api/pages/{page_id:path}/vlm-review/items")
+def vlm_review_items(page_id: str):
+    snap = store.get_page(page_id)
+    if snap is None: raise HTTPException(status_code=404, detail="页面不存在")
+    return {"page_id": page_id, "items": _vlm_review_items_payload(page_id), "events": store.list_vlm_review_events(page_id), **_state_fields(snap)}
+
+
+@app.get("/api/pages/{page_id:path}/vlm-review/items/{review_id}/crop")
+def vlm_review_crop(page_id: str, review_id: str):
+    from PIL import Image
+    record = store.page_image_record(page_id)
+    item = store.get_vlm_review_item(page_id, review_id)
+    if record is None or item is None: raise HTTPException(status_code=404, detail="复核记录不存在")
+    path = _page_image_path(record.get('image_path') or '')
+    box = item.get('crop_bbox') or item.get('bbox')
+    if not box or len(box) != 4: raise HTTPException(status_code=400, detail="裁片范围无效")
+    output = io.BytesIO()
+    with Image.open(path) as image:
+        try:
+            x1, y1, x2, y2 = map(int, box)
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(status_code=422, detail='裁片范围无效')
+        if not (0 <= x1 < x2 <= image.width and 0 <= y1 < y2 <= image.height):
+            raise HTTPException(status_code=422, detail='裁片范围超出原图')
+        image.crop((x1, y1, x2, y2)).save(output, format='PNG')
+    return Response(content=output.getvalue(), media_type='image/png', headers={'Cache-Control':'no-store'})
+
+
+@app.post("/api/pages/{page_id:path}/vlm-review/items/{review_id}/decision")
+async def vlm_review_decision(page_id: str, review_id: str, request: Request):
+    body = await request.json()
+    snap = store.get_page(page_id)
+    res = store.decide_vlm_review_item(page_id, review_id, body.get('action'), request_id=body.get('request_id'))
+    if res['changed']:
+        _mark_direct_continuation_downstream(page_id, snap, [{'block_ref':res['block_ref'], 'before':res['before_text'], 'after':res['after_text']}])
+        _refresh_books(res.get('book_id'))
+        kick_rebuild(force=True)
+        updated = store.get_page(page_id)
+        _text_state_update(page_id, OCRResult.from_dict(updated['page']))
+    return {**res, 'vlm_review_items':_vlm_review_items_payload(page_id), **_state_fields(store.get_page(page_id) or res)}
+
+
+@app.post("/api/pages/{page_id:path}/vlm-review")
+async def vlm_review_page(page_id: str, include_confirmed: bool = False):
+    token = await run_in_threadpool(store.issue_page_rerun, page_id)
+    if token is None:
+        raise HTTPException(status_code=404, detail="页面不存在")
+    try:
+        if token["is_demo"]:
+            raise HTTPException(status_code=400, detail="示例页不含真实扫描原图，不支持视觉大模型定点复核")
+        snap = await run_in_threadpool(store.get_page, page_id)
+        if snap is None:
+            raise HTTPException(status_code=404, detail="页面不存在")
+        path = _page_image_path(token["image_path"])
+        missing = "未配置视觉大模型服务：请在服务端设置 TCM_VLM_BASE_URL、TCM_VLM_MODEL、TCM_VLM_API_KEY 环境变量后重试"
+        if not vlm_connection_status()["configured"]:
+            raise HTTPException(status_code=503, detail=missing)
+        current_ocr = OCRResult.from_dict(snap["page"])
+        suspects = ((snap.get("extraction") or {}).get("ocr_suspects") or None) if snap.get("extracted_content_version") is not None and snap.get("extracted_content_version") == snap.get("content_version") else None
+        kwargs = {"extra_suspects": suspects} if suspects else {}
+        protected = set(store.get_human_confirmed_block_fingerprints(page_id))
+        if protected:
+            kwargs['protected_block_refs'] = protected
+            kwargs['confirmed_block_refs'] = protected
+            kwargs['skip_human_confirmed'] = not include_confirmed
+        enhanced = await run_in_threadpool(review_ocr_with_vlm, current_ocr, str(path), **kwargs)
+        if enhanced.vlm_review_status == "skipped":
+            raise HTTPException(status_code=503, detail=missing)
+        if enhanced.vlm_review_status == "failed":
+            raise HTTPException(status_code=502, detail="视觉大模型定点复核调用失败，原本地识别结果已保留")
+        enhanced.page_id = page_id
+        enhanced.image_path = token["image_path"]
+        stat = await run_in_threadpool(store.save_vlm_review_text, page_id, enhanced, rerun_token=token, expected_content_version=snap.get("content_version"))
+        if stat.get("text_changed"):
+            _mark_direct_continuation_downstream(page_id, snap, _changed_blocks(snap, enhanced))
+            _refresh_books(stat.get("book_id"))
+            kick_rebuild(force=True)
+        _text_state_update(page_id, enhanced)
+        result = {"page_id": page_id, "page": enhanced.to_dict(), "blocks": [b.to_dict() for b in enhanced.blocks],
+                  "ingest": stat, **_state_fields(store.get_page(page_id) or stat)}
+        result["vlm_review_items"] = _vlm_review_items_payload(page_id)
+        audit = enhanced.vlm_review_audit or []
+        result["vlm_review"] = {
+            "status": enhanced.vlm_review_status, "reviewed": len(audit),
+            "applied": sum(1 for a in audit if a.get("applied")),
+            "dose_mutations": sum(1 for a in audit if a.get("applied") and a.get("dose_mutation")),
+            "pending_manual_review": sum(1 for a in audit if a.get("requires_manual_review")),
+            "audit": audit,
+        }
+        return JSONResponse(result)
+    except (HTTPException, store.BookValidationError):
+        raise
+    except store.CollationConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("视觉大模型定点复核失败：%s", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="视觉大模型定点复核失败，原本地识别结果保持不变")
 
 
 def _ocr_payload_blocks(page_id: str, snap: Dict[str, Any]) -> List[dict]:
-    # blocks 必须按 reading_order 排序（阶段九 P1）：JSON 快照里的顺序是 OCR 原始返回顺序，
-    # SQLite 已 ORDER BY reading_order, id，优先用它；取不到才退回快照并就地排序。
-    blocks = ([] if "extraction" in snap else [b.to_dict() for b in store.get_blocks(page_id)])
-    return blocks or sorted((snap.get("page") or {}).get("blocks", []),
-                            key=lambda b: (b.get("reading_order", 0), b.get("line_id", "")))
+    # get_page() hydrates both current SQLite fields and matching OCR evidence
+    # in one read. An empty list is an authoritative deletion, not a fallback.
+    blocks = (snap.get("page") or {}).get("blocks")
+    if isinstance(blocks, list):
+        return blocks
+    return [b.to_dict() for b in store.get_blocks(page_id)]
 
 
 @app.get("/api/pages/{page_id:path}/ocr")
@@ -1825,7 +2577,7 @@ def get_ocr(page_id: str):
         # 方剂表：rows + 同形 cell_refs，供步骤二「方剂表还原」渲染与定位
         **_tables_payload(page, blocks, snap.get("formula_extraction")),
         "formula_continuation_hints": (snap.get("formula_extraction") or {}).get("continuation_hints", []),
-        "formula_extraction_status": "stored" if "formula_extraction" in snap else "legacy_missing",
+        "formula_extraction_status": ("legacy_missing" if "extracted_content_version" not in snap else "not_generated" if snap.get("extracted_content_version") is None else "stored"),
         # 未确认归属：普通上传即入库，这里原样返回，供步骤二核查
         **_unresolved_payload(page_id, snap, blocks),
         "is_demo": snap.get("is_demo", True),
@@ -1834,14 +2586,18 @@ def get_ocr(page_id: str):
         "model_loaded": page.get("model_loaded", False),
         "notes": page.get("notes", []),
         # OCR 重跑与确认校勘都会推进正文版本。
-        "content_version": store.content_version(page_id),
+        **_state_fields(snap),
         # 双轨小字（阶段七）：状态与证据并列返回，正文 / 表格 / 阅读顺序不受影响。
         # 三态（not_run / failed / skipped）证据必为 None；completed 无检出时为 []。
+        "vlm_review_status": ocr_obj.vlm_review_status,
+        "vlm_review_audit": ocr_obj.vlm_review_audit,
+        "vlm_review_items": _vlm_review_items_payload(page_id),
         "dual_track_status": ocr_obj.dual_track_status,
         "dual_track_evidence": ocr_obj.dual_track_evidence,
         "dual_track_audit": ocr_obj.dual_track_audit,
         "dual_track_run": ocr_obj.dual_track_run,
         "dual_track_problems": ocr_obj.validate_dual_track(),
+        **(book_generation.page_view(page.get("book_id"), page_id, snap.get("content_version", 1)) or {}),
         **_flags_for(ocr_obj),
         "disclaimer": DISCLAIMER,
     }
@@ -2051,6 +2807,7 @@ def _collation_blocks_for(page_id: str, snap: Dict[str, Any]) -> List[Block]:
 
 
 _COLLATION_MODES = {
+    "formula_card": "确认后重新执行方剂卡片抽取并同步更新图谱与方剂表。",
     "rules": "确认后按原规则重新抽取。",
     "hybrid": "确认后重新执行规则抽取与模型复核。",
     "hybrid_fallback": "确认时会重新尝试模型复核；复核不可用时会保留规则抽取结果。",
@@ -2062,10 +2819,21 @@ def _collation_mode(snap: Dict[str, Any]) -> str:
     return str(extraction.get("mode") or "rules")
 
 
-def _derive_collation(ocr: OCRResult, mode: str) -> Dict[str, Any]:
+def _derive_collation(ocr: OCRResult, mode: str, prior_snap=None) -> Dict[str, Any]:
     if mode not in _COLLATION_MODES:
         raise HTTPException(status_code=503, detail="此页的抽取模式暂不支持校勘确认，仍可保存草稿。")
-    derived = _derive_page_structure(ocr, "rules" if mode == "rules" else "hybrid")
+    protected_block_refs = set(store.get_human_confirmed_block_fingerprints(ocr.page_id))
+    selected = "hybrid" if mode == "hybrid_fallback" else mode
+    preceding = None
+    if _uses_previous_leaves(selected, ocr.blocks):
+        meta = store.get_page_metadata(ocr.page_id) or {}
+        preceding = _build_preceding_half_leaves(ocr.page_id, book_id=meta.get("book_id"),
+                                                 page_no=meta.get("page_no"))
+    derived = _derive_page_structure(ocr, selected, preceding_half_leaves=preceding,
+                                     protected_block_refs=protected_block_refs)
+    if mode == "formula_card" and prior_snap:
+        _reapply_confirmed_cross_page_shared_doses(ocr.page_id, ocr, derived,
+            (prior_snap.get("extraction") or {}).get("applied_cross_page_shared_doses"))
     derived["extraction"]["source"] = "collation_confirm"
     return derived
 
@@ -2109,6 +2877,214 @@ def _filtered_ocr_blocks(page_id: str, page: Dict[str, Any]) -> List[Dict[str, A
     return sorted(results.values(), key=lambda row: row["conf"])
 
 
+def _collation_suggestions(snap: Dict[str, Any], blocks: Sequence[Block], content_version: int) -> List[Dict[str, Any]]:
+    by_ref = {block.block_ref: block for block in blocks}
+    order_pos = {block.block_ref: i for i, block in enumerate(sorted(blocks, key=lambda b: b.reading_order))}
+    suggestions = []
+    for row in (snap.get("page") or {}).get("vlm_review_audit") or []:
+        proposed = row.get("proposed_ocr")
+        block = by_ref.get(row.get("block_ref"))
+        if not row.get("requires_manual_review") or not isinstance(proposed, str) or not proposed:
+            continue
+        if not block or block.text != row.get("before_ocr") or proposed == block.text:
+            continue
+        suggestions.append({"id": "vlm:" + source_hash_of(block.block_ref, proposed),
+            "source": "vlm_review", "block_ref": block.block_ref, "line_id": block.line_id,
+            "kind": str(row.get("fallback_reason") or "vlm_high_risk"),
+            "before_text": block.text, "quote": block.text, "start": 0, "end": len(block.text),
+            "suggested_text": proposed, "proposed_block_text": proposed,
+            "reason": str(row.get("fallback_reason") or "视觉复核高风险改写，请对照原图确认"),
+            "confidence": row.get("confidence"), "content_version": content_version})
+    for row in (snap.get("extraction") or {}).get("ocr_suspects") or []:
+        block = by_ref.get(row.get("block_ref"))
+        start, end = row.get("start"), row.get("end")
+        if not block or type(start) is not int or type(end) is not int:
+            continue
+        if not (0 <= start < end <= len(block.text)) or block.text[start:end] != row.get("quote"):
+            continue
+        kind = str(row.get("kind") or "typo")
+        suggested = str(row.get("suggested_text") or "").strip()[:200]
+        proposed = block.text[:start] + suggested + block.text[end:] if suggested and kind != "omission" else ""
+        suggestions.append({"id": "llm:" + source_hash_of(block.block_ref, str(start), str(end), kind, suggested),
+            "source": "llm_suspect", "block_ref": block.block_ref, "line_id": block.line_id,
+            "kind": kind, "before_text": block.text, "quote": row["quote"], "start": start, "end": end,
+            "suggested_text": suggested, "proposed_block_text": proposed,
+            "reason": str(row.get("reason") or ""), "confidence": None, "content_version": content_version})
+    return sorted(suggestions, key=lambda item: (order_pos.get(item["block_ref"], 10**9),
+        0 if item["source"] == "vlm_review" else 1, item["start"], item["id"]))
+
+
+def _rebuild_card_outputs(page_id, ocr, formulas, herbs, printed, continuation_hints=None, protected_block_refs=None):
+    derived = derive_outputs_from_records(page_id, formulas, herbs, ocr.blocks, printed_tables=printed, is_demo=ocr.is_demo, ocr=ocr,
+        enable_small_columns=CONFIG.ocr.small_columns_enabled, small_columns_server_fallback=CONFIG.ocr.small_columns_server_enabled, protected_block_refs=protected_block_refs)
+    covered = set()
+    for f in formulas:
+        for span in [f.evidence] + [a.evidence for a in f.attributes]:
+            if span and span.page_id == page_id: covered.add(span.block_ref)
+    for h in herbs:
+        for span in (h.herb_evidence, h.dose_evidence, h.shared_dose_evidence, h.processing_evidence, h.condition_evidence):
+            if span and span.page_id == page_id: covered.add(span.block_ref)
+    body = [b for b in ocr.blocks if b.kind != 'small_column_evidence' and b.text.strip() and b.block_ref not in covered]
+    rule_entities, rule_candidates, _ = extract_all_audited(body, is_demo=ocr.is_demo)
+    rule_triples = build_triples(rule_entities, body, rule_candidates)
+    names_herb = {e.name for e in rule_entities if e.type == '药材'}
+    rule_triples = [t for t in rule_triples if t.head in names_herb and t.relation in {'性味', '归经', '功效', '主治', '别名'} and not (set(t.evidence_refs) & covered)]
+    entities, triples = list(derived['entities']), list(derived['triples'])
+    names = {v for t in rule_triples for v in (t.head, t.tail)}
+    ekeys = {(e.name, e.type, e.entry_id) for e in entities}
+    for e in rule_entities:
+        key = (e.name, e.type, e.entry_id)
+        if e.name in names and key not in ekeys:
+            entities.append(e); ekeys.add(key)
+    tkeys = {(t.head, t.relation, t.tail, t.entry_id, t.qualifier) for t in triples}
+    for t in rule_triples:
+        key = (t.head, t.relation, t.tail, t.entry_id, t.qualifier)
+        if key not in tkeys:
+            triples.append(t); tkeys.add(key)
+    table = derived['formula_extraction']
+    table.setdefault('continuation_hints', continuation_hints or [])
+    table['_printed_tables'] = printed
+    return derived, entities, triples, table
+
+
+def _cross_page_shared_dose_matches(candidate, records):
+    ids = candidate.get('prior_occurrence_ids') or []
+    evidence = candidate.get('prior_herb_evidence') or []
+    if not evidence:
+        return []
+    if ids:
+        matches = [h for h in records if h.get('occurrence_id') in ids]
+        if len(matches) != len(ids) or len(set(ids)) != len(ids):
+            return []
+    else:
+        keys = {(candidate.get('entry_id'), e.get('block_ref'), e.get('start'), e.get('end')) for e in evidence}
+        matches = [h for h in records if (h.get('entry_id'), (h.get('herb_evidence') or {}).get('block_ref'),
+                   (h.get('herb_evidence') or {}).get('start'), (h.get('herb_evidence') or {}).get('end')) in keys]
+        if len(matches) != len(evidence):
+            return []
+    spans = {(e.get('block_ref'), e.get('start'), e.get('end'), e.get('quote')) for e in evidence}
+    if len(matches) != len(evidence) or any(h.get('entry_id') != candidate.get('entry_id') or h.get('dose_status') == '已识别'
+        or tuple((h.get('herb_evidence') or {}).get(k) for k in ('block_ref', 'start', 'end', 'quote')) not in spans for h in matches):
+        return []
+    return matches
+
+
+_FOLLOWING_UNSET = object()
+
+
+def _reapply_confirmed_cross_page_shared_doses(page_id, ocr, derived, applied_candidates, *, following_page=_FOLLOWING_UNSET):
+    from types import SimpleNamespace
+    from extract.formula_card_extraction import formula_record_from_dict, herb_record_from_dict
+    import unicodedata
+
+    extraction = derived.get('extraction') or {}
+    if extraction.get('mode') != 'formula_card' or not applied_candidates:
+        return
+    if following_page is _FOLLOWING_UNSET:
+        meta = store.get_page_metadata(page_id) or {}
+        if not meta.get('book_id') or type(meta.get('page_no')) is not int:
+            return
+        pages = [p for p in store.list_pages(meta['book_id']) if p.get('page_no') == meta['page_no'] + 1]
+        if len(pages) != 1:
+            return
+        next_id = pages[0]['page_id']
+        next_snap = store.get_page(next_id) or {}
+        blocks = {b.block_ref: b for b in _collation_blocks_for(next_id, next_snap)}
+    else:
+        if not following_page:
+            return
+        next_id = following_page['page_id']
+        blocks = {b.block_ref: b for b in following_page['blocks']}
+    records = extraction.get('herb_records') or []
+    formulas = extraction.get('formula_records') or []
+    kept = []
+    for cand in applied_candidates:
+        if not isinstance(cand, dict) or cand.get('target_page_id') != next_id:
+            continue
+        def valid(span):
+            if not isinstance(span, dict) or span.get('page_id') != next_id:
+                return False
+            b = blocks.get(span.get('block_ref'))
+            start, end = span.get('start'), span.get('end')
+            return bool(b and type(start) is int and type(end) is int and
+                        0 <= start < end <= len(b.text) and b.text[start:end] == span.get('quote'))
+        if not all(valid(cand.get(k)) for k in ('shared_dose_evidence', 'dose_evidence')):
+            continue
+        matches = _cross_page_shared_dose_matches(cand, records)
+        if not matches:
+            expected = cand.get('prior_herb_evidence') or []
+            normalize = lambda value: ''.join(unicodedata.normalize('NFKC', str(value or '')).split())
+            instances = [f for f in formulas if f.get('entry_id') == cand.get('entry_id')]
+            if len(instances) != 1:
+                instances = [f for f in formulas if normalize(f.get('formula_name')) == normalize(cand.get('formula_name'))]
+            if len(instances) != 1 or not expected:
+                continue
+            entry_id = instances[0].get('entry_id')
+            group = [h for h in records if h.get('entry_id') == entry_id]
+            matches = group[-len(expected):]
+            if len(matches) != len(expected) or any(
+                h.get('dose_status') == '已识别' or
+                any((h.get('herb_evidence') or {}).get(key) != span.get(key) for key in ('block_ref', 'quote'))
+                for h, span in zip(matches, expected)):
+                continue
+        for h in matches:
+            h.update(raw_dose=cand['dose'], resolved_dose=cand['dose'], dose_mode='shared',
+                     shared_group_id=cand['candidate_id'], dose_status='已识别', dose_conflict_reason='',
+                     dose_evidence=cand['dose_evidence'], shared_dose_expr=cand['shared_dose_expr'],
+                     shared_dose_evidence=cand['shared_dose_evidence'])
+        kept.append({**cand, 'entry_id': matches[0]['entry_id'],
+                     'prior_occurrence_ids': [h.get('occurrence_id') for h in matches],
+                     'prior_herb_evidence': [h.get('herb_evidence') for h in matches]})
+    if not kept:
+        extraction.pop('applied_cross_page_shared_doses', None)
+        return
+    herb_objects = [herb_record_from_dict(h) for h in records]
+    formula_objects = [formula_record_from_dict(f) for f in formulas]
+    old_table = derived.get('formula_extraction') or {}
+    printed = old_table.get('_printed_tables', [t.to_dict() for t in ocr.tables])
+    _, entities, triples, table = _rebuild_card_outputs(page_id, ocr, formula_objects, herb_objects, printed,
+                                                        old_table.get('continuation_hints'), protected_block_refs=set(store.get_human_confirmed_block_fingerprints(page_id)))
+    derived.update(entities=entities, triples=triples, formula_extraction=table)
+    extraction['herb_records'] = [h.to_dict() for h in herb_objects]
+    recovered = [SimpleNamespace(**c) for c in extraction.get('recovered_candidates') or []]
+    extraction['ocr_suspects'] = _formula_card_ocr_suspects(ocr.blocks, herb_objects, recovered)
+    extraction['applied_cross_page_shared_doses'] = kept
+
+
+def _cross_page_shared_dose_candidates_for(page_id: str, snap: Dict[str, Any]) -> List[Dict[str, Any]]:
+    extraction = snap.get('extraction') or {}
+    if extraction.get('mode') != 'formula_card':
+        return []
+    meta = store.get_page_metadata(page_id) or {}
+    book_id, page_no = meta.get('book_id'), meta.get('page_no')
+    if not book_id or type(page_no) is not int:
+        return []
+    pages = [p for p in store.list_pages(book_id) if p.get('page_no') == page_no + 1]
+    if len(pages) != 1:
+        return []
+    next_id = pages[0]['page_id']
+    next_snap = store.get_page(next_id) or {}
+    prior_blocks = {b.block_ref: b for b in _collation_blocks_for(page_id, snap)}
+    next_blocks = {b.block_ref: b for b in _collation_blocks_for(next_id, next_snap)}
+    def valid(span, blocks, expected_page):
+        if not isinstance(span, dict) or span.get('page_id') != expected_page:
+            return False
+        b = blocks.get(span.get('block_ref'))
+        start, end = span.get('start'), span.get('end')
+        return bool(b and type(start) is int and type(end) is int and 0 <= start < end <= len(b.text)
+                    and b.text[start:end] == span.get('quote'))
+    result = []
+    for cand in (next_snap.get('extraction') or {}).get('cross_page_shared_doses') or []:
+        if not isinstance(cand, dict) or cand.get('prior_page_id') != page_id or cand.get('target_page_id') != next_id:
+            continue
+        if not _cross_page_shared_dose_matches(cand, extraction.get('herb_records') or []):
+            continue
+        if all(valid(e, prior_blocks, page_id) for e in cand.get('prior_herb_evidence') or []) and all(
+            valid(cand.get(k), next_blocks, next_id) for k in ('shared_dose_evidence', 'dose_evidence')):
+            result.append(cand)
+    return result
+
+
 def _collation_state_payload(page_id: str) -> Dict[str, Any]:
     snap = store.get_page(page_id)
     if snap is None:
@@ -2128,23 +3104,28 @@ def _collation_state_payload(page_id: str) -> Dict[str, Any]:
     except Exception:
         graph_counts = {"nodes": 0, "edges": 0}
     block_list = _collation_blocks(blocks)
+    suggestions = _collation_suggestions(snap, blocks, state["content_version"])
     conf_values = [b["conf"] for b in block_list if b["conf"] > 0]
     mode = _collation_mode(snap)
     return {
         "page_id": page_id,
+        "cross_page_shared_dose_candidates": _cross_page_shared_dose_candidates_for(page_id, snap),
         "labels": _collation_labels(page_id),
         "image": _page_image_payload(page),
         "page": {"engine": page.get("engine", ""), "is_demo": bool(snap.get("is_demo", True)),
                  "created_at": page.get("created_at", ""),
                  "model_loaded": bool(page.get("model_loaded", False))},
-        "content_version": state["content_version"],
+        **_state_fields(snap),
         "confirmed": state["confirmed"],
         "draft": state["draft"],
         "reviews": store.get_collation_reviews(page_id),
         "filtered_blocks": _filtered_ocr_blocks(page_id, page),
         "revisions": state["revisions"],
+        "vlm_review_events": store.list_vlm_review_events(page_id),
         "blocks": block_list,
+        "suggestions": suggestions,
         "counts": {"blocks": len(block_list),
+                   "suggestions": len(suggestions),
                    "edited": sum(1 for b in block_list if b["edited"]),
                    "locatable": sum(1 for b in block_list if b["locatable"]),
                    "low_conf": sum(1 for b in block_list if 0 < b["conf"] < 0.85)},
@@ -2156,8 +3137,8 @@ def _collation_state_payload(page_id: str) -> Dict[str, Any]:
                       "unresolved": len(unresolved),
                       "tables": len(tables_payload.get("tables") or []),
                       "graph": graph_counts},
-        "extraction": {"mode": mode, "editable": mode in _COLLATION_MODES,
-                       "note": _COLLATION_MODES.get(mode, "此抽取模式暂只支持保存草稿。")},
+        "extraction": {"mode": mode, "editable": True,
+                       "note": "确认仅保存正文，方剂表与图谱按需重新生成。"},
         "unresolved": unresolved,
         "disclaimer": DISCLAIMER,
     }
@@ -2440,21 +3421,12 @@ def preview_collation(page_id: str, payload: Dict[str, Any] = Body(default={})):
                                      snap.get("formula_extraction"))
     ocr = OCRResult.from_dict(page)
     ocr.blocks, applied = collate_mod.apply_changes(blocks, changes)
-    try:
-        derived = _derive_collation(ocr, _collation_mode(snap))
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("校勘影响预览失败：%s", type(exc).__name__)
-        raise HTTPException(status_code=500, detail=f"影响预览失败（{type(exc).__name__}），未写入任何数据")
     entities, triples, unresolved = (snap.get(key) or [] for key in ("entities", "triples", "unresolved"))
-    diff = collate_mod.diff_derived(entities, triples, derived["entities"], derived["triples"],
-                                    unresolved, derived["unresolved"])
-    affected = collate_mod.affected_structure(applied, entities, triples, unresolved,
-                                               tables_payload.get("tables") or [])
-    return {"page_id": page_id, "content_version": store.content_version(page_id),
-            "changes": applied, "summary": collate_mod.summarize_changes(applied),
-            "diff": diff, "affected": affected, "extraction_mode": derived["extraction"]["mode"]}
+    affected = collate_mod.affected_structure(applied, entities, triples, unresolved, tables_payload.get("tables") or [])
+    return {"page_id": page_id, **_state_fields(snap), "changes": applied,
+            "summary": collate_mod.summarize_changes(applied), "diff": None, "affected": affected,
+            "extraction_mode": (snap.get("extraction") or {}).get("mode") or "",
+            "note": "以上列出当前已有方剂表、实体与关系中引用待改文字的项；确认校勘仅保存正文，具体增删将在重新生成方剂表与图谱后体现。"}
 
 
 def _collation_annotation_records(page_id: str, version: int,
@@ -2474,6 +3446,157 @@ def _collation_annotation_records(page_id: str, version: int,
             raise HTTPException(status_code=409, detail="关联批注或正文已更新，请重新查看讨论结论后再确认")
         records[change["block_ref"]] = {key: item[key] for key in ("id", "room", "type_label", "conclusion", "revision")}
     return records
+
+
+def _mark_direct_continuation_downstream(page_id: str, snap: Dict[str, Any], applied_changes: Sequence[Dict[str, Any]]) -> List[str]:
+    """仅标记直接引用受影响方题或页尾锚点的后续半叶。"""
+    meta = store.get_page_metadata(page_id) or {}
+    book_id, page_no = meta.get('book_id'), meta.get('page_no')
+    if not book_id or type(page_no) is not int:
+        return []
+    raw_blocks = (snap.get('page') or {}).get('blocks') or []
+    blocks = sorted((Block.from_dict(b) if isinstance(b, dict) else b for b in raw_blocks
+                     if (b.get('kind') if isinstance(b, dict) else b.kind) != 'small_column_evidence'),
+                    key=lambda b: (b.reading_order, b.line_id, b.block_ref))
+    by_ref = {b.block_ref: i for i, b in enumerate(blocks)}
+    records = (snap.get('extraction') or {}).get('formula_records') or []
+    anchors = {r.get('evidence', {}).get('block_ref') for r in records
+               if isinstance(r, dict) and isinstance(r.get('evidence'), dict)
+               and r['evidence'].get('page_id') == page_id}
+    titles = {i for i in range(len(blocks)) if _extended_title(blocks, i)}
+    titles.update(by_ref[ref] for ref in anchors if ref in by_ref)
+    last = max(titles, default=-1)
+    relevant = set()
+    volume = re.compile(r'^\s*卷(?:之)?[一二三四五六七八九十百零〇\d]+')
+    for change in applied_changes:
+        ref = change.get('block_ref')
+        if ref not in by_ref:
+            continue
+        pos = by_ref[ref]
+        old, new = str(change.get('before') or ''), str(change.get('after') or '')
+        clone = Block.from_dict(blocks[pos].to_dict())
+        clone.text = new
+        altered = list(blocks)
+        altered[pos] = clone
+        title = ref in anchors or bool(_extended_title(blocks, pos)) or bool(_extended_title(altered, pos))
+        boundary = any(_CLOSURE.search(t) or volume.search(t) for t in (old, new))
+        tail = last >= 0 and pos > last
+        if title or boundary or tail:
+            relevant.add(ref)
+            # 边界归属最近的前序方题，不波及后面的独立方剂。
+            owner = max((i for i in titles if i <= pos), default=-1)
+            if owner >= 0 and (boundary or tail or (title and pos == last)):
+                next_title = min((i for i in titles if i > owner), default=len(blocks))
+                relevant.update(b.block_ref for b in blocks[owner:next_title])
+    if not relevant:
+        return []
+    targets = []
+    for page in store.list_pages(book_id):
+        number = page.get('page_no')
+        if page.get('book_id', book_id) != book_id or type(number) is not int or number <= page_no:
+            continue
+        downstream = store.get_page(page.get('page_id')) or {}
+        for src in (downstream.get('extraction') or {}).get('continuation_sources') or []:
+            if (isinstance(src, dict) and src.get('prior_page_id') == page_id
+                    and (not src.get('prior_block_ref') or src['prior_block_ref'] in relevant)):
+                targets.append(page['page_id'])
+                break
+    return store.mark_pages_needs_recompute(targets, reason=f'前序锚点页 {page_id} 已修订') if targets else []
+
+
+@app.post("/api/pages/{page_id:path}/cross-page-shared-dose/confirm")
+@_serialized_ingest
+def confirm_cross_page_shared_dose(page_id: str, payload: Dict[str, Any] = Body(default={})):
+    from types import SimpleNamespace
+    from extract.formula_card_extraction import formula_record_from_dict, herb_record_from_dict, evidence_span_from_dict
+
+    payload = payload or {}
+    snap = store.get_page(page_id)
+    if snap is None:
+        raise HTTPException(status_code=404, detail='未找到该页面')
+    base = payload.get('base_version')
+    current = store.content_version(page_id)
+    try:
+        parsed = int(base) if type(base) is int or (isinstance(base, str) and base.strip().isdigit()) else None
+    except (TypeError, ValueError, OverflowError):
+        parsed = None
+    def conflict(version):
+        return JSONResponse(status_code=409, content={'detail': f'版本冲突：期望第 {base} 版，当前已是第 {version} 版，请刷新后重试',
+            'code': 'version_conflict', 'current_version': version, 'expected_version': base})
+    if parsed != current:
+        return conflict(current)
+    candidate = next ( (c for c in _cross_page_shared_dose_candidates_for(page_id, snap)
+                        if c.get('candidate_id') == payload.get('candidate_id')), None)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail='未找到有效的跨页共享剂量候选')
+    extraction = dict(snap.get('extraction') or {})
+    records = extraction.get('herb_records') or []
+    matched = _cross_page_shared_dose_matches(candidate, records)
+    selected = {id(h) for h in matched}
+    herbs = [herb_record_from_dict(h) for h in records]
+    updated = []
+    for source, herb in zip(records, herbs):
+        if id(source) not in selected:
+            continue
+        herb.raw_dose = herb.resolved_dose = candidate['dose']
+        herb.dose_mode = 'shared'
+        herb.shared_group_id = candidate['candidate_id']
+        herb.dose_status = '已识别'
+        herb.dose_conflict_reason = ''
+        herb.dose_evidence = evidence_span_from_dict(candidate['dose_evidence'])
+        herb.shared_dose_expr = candidate['shared_dose_expr']
+        herb.shared_dose_evidence = evidence_span_from_dict(candidate['shared_dose_evidence'])
+        updated.append(herb.herb_name)
+    formulas = [formula_record_from_dict(f) for f in extraction.get('formula_records') or []]
+    ocr = OCRResult.from_dict(snap['page'])
+    ocr.blocks = _collation_blocks_for(page_id, snap)
+    printed = (snap.get('formula_extraction') or {}).get('_printed_tables', [t.to_dict() for t in ocr.tables])
+    derived, entities, triples, table = _rebuild_card_outputs(
+        page_id, ocr, formulas, herbs, printed,
+        (snap.get('formula_extraction') or {}).get('continuation_hints'), protected_block_refs=set(store.get_human_confirmed_block_fingerprints(page_id)))
+    extraction['herb_records'] = [h.to_dict() for h in herbs]
+    recovered = [SimpleNamespace(**{**c, 'herb_evidence': c.get('herb_evidence')}) for c in extraction.get('recovered_candidates') or []]
+    extraction['ocr_suspects'] = _formula_card_ocr_suspects(ocr.blocks, herbs, recovered)
+    extraction['applied_cross_page_shared_doses'] = list(extraction.get('applied_cross_page_shared_doses') or []) + [candidate]
+    dep_snap = store.get_page_extraction_snapshot(page_id)
+    target = store.get_page_metadata(candidate['target_page_id'])
+    if not dep_snap or not target:
+        raise HTTPException(status_code=409, detail='共享剂量依赖页面已变化，请刷新后重试')
+    fields = ('page_id', 'identity_token', 'content_version', 'book_id', 'page_no')
+    dependency_snapshot = extraction.get('dependency_snapshot')
+    if not isinstance(dependency_snapshot, dict):
+        deps = dep_snap.get('extraction_deps') or []
+        preceding_deps = [d for d in deps if isinstance(d, dict) and
+                          not (type(dep_snap.get('page_no')) is int and d.get('page_no') == dep_snap['page_no'] + 1)]
+        if not preceding_deps:
+            preceding_deps = [{k: p.get(k) for k in fields} for p in dep_snap.get('preceding_pages', [])]
+        dependency_snapshot = {'version': 1, 'check_preceding_context': extraction.get('mode') == 'formula_card',
+                               'max_leaves': 3, 'book_id': dep_snap.get('book_id') or '',
+                               'page_no': dep_snap.get('page_no'), 'preceding': preceding_deps, 'following': []}
+    else:
+        dependency_snapshot = dict(dependency_snapshot)
+    following = [d for d in (dependency_snapshot.get('following') or []) if d.get('page_id') != target['page_id']]
+    following.append({k: target.get(k) for k in fields})
+    dependency_snapshot['following'] = following
+    extraction['dependency_snapshot'] = dependency_snapshot
+    graph = build_graph(triples, entities)
+    try:
+        stat = store.save_page(ocr, entities, triples, unresolved=snap.get('unresolved') or [], formula_extraction=table,
+            extraction_meta=extraction, collation={'base_version': parsed, 'changes': [], 'preserve_draft': True, 'summary': '确认跨页共享剂量', 'note': str(payload.get('note') or '')[:200]})
+    except store.CollationConflict as exc:
+        return conflict(exc.current)
+    try:
+        _refresh_books(stat.get('book_id'))
+        export_graph_json(graph)
+    except OSError:
+        logger.warning('刷新缓存或图谱镜像失败', exc_info=True)
+    if _STATE.get('page_id') == page_id:
+        _STATE.update({'ocr': ocr, 'blocks': ocr.blocks, 'entities': entities, 'triples': triples,
+                       'unresolved': snap.get('unresolved') or [], 'extraction': extraction, 'graph': graph,
+                       'vector_index': build_index([b for b in ocr.blocks if b.kind != 'small_column_evidence'])})
+    return {'ok': True, 'page_id': page_id, 'candidate_id': candidate['candidate_id'],
+            'content_version': stat['collation']['content_version'], 'updated_herbs': updated,
+            'stats': {'entities': len(entities), 'triples': len(triples), 'tables': len(derived.get('tables') or [])}}
 
 
 @app.post("/api/pages/{page_id:path}/collation/confirm")
@@ -2520,29 +3643,15 @@ def confirm_collation(page_id: str, payload: Dict[str, Any] = Body(default={})):
     for change in applied:
         if change["block_ref"] in annotation_records:
             change["annotation"] = annotation_records[change["block_ref"]]
-    try:
-        derived = _derive_collation(ocr, mode)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("校勘重抽取失败：%s", type(exc).__name__)
-        raise HTTPException(status_code=500,
-                            detail=f"重抽取失败（{type(exc).__name__}），本页数据未改动，可重试")
-    if mode == "hybrid" and derived["extraction"]["mode"] == "hybrid_fallback":
-        raise HTTPException(status_code=503, detail="本页需要模型复核，但本次复核未完成。正文和草稿仍保留，请稍后重试。")
-    diff = collate_mod.diff_derived(snap.get("entities") or [], snap.get("triples") or [],
-                                    derived["entities"], derived["triples"],
-                                    snap.get("unresolved") or [], derived["unresolved"])
-    graph = build_graph(derived["triples"], derived["entities"])
+    entities, triples, unresolved = (snap.get(key) or [] for key in ("entities", "triples", "unresolved"))
+    tables = _tables_payload(page, [b.to_dict() for b in blocks], snap.get("formula_extraction"))
+    affected = collate_mod.affected_structure(applied, entities, triples, unresolved, tables.get("tables") or [])
     vector_index = build_index([b for b in ocr.blocks if b.kind != "small_column_evidence"])
     summary = collate_mod.summarize_changes(applied)
     try:
-        stat = store.save_page(
-            ocr, derived["entities"], derived["triples"], unresolved=derived["unresolved"],
-            formula_extraction=derived["formula_extraction"],
-            extraction_meta=derived["extraction"],
-            collation={"base_version": base_version, "expected_draft_version": expected_draft, "changes": applied,
-                       "summary": summary, "note": str(payload.get("note") or "")[:200]})
+        stat = store.save_collation_text(page_id, ocr, collation={
+            "base_version": base_version, "expected_draft_version": expected_draft, "changes": applied,
+            "summary": summary, "note": str(payload.get("note") or "")[:200]})
     except store.CollationConflict as exc:
         return JSONResponse(status_code=409, content={
             "detail": f"{exc}；请刷新页面后把改动重新应用到最新版本",
@@ -2556,13 +3665,14 @@ def confirm_collation(page_id: str, payload: Dict[str, Any] = Body(default={})):
                             detail=f"确认失败（{type(exc).__name__}），本页数据未改动，可重试")
     meta = stat.get("collation") or {}
     try:
+        marked_downstream = _mark_direct_continuation_downstream(page_id, snap, applied)
+    except Exception:
+        marked_downstream = []
+        logger.warning("校勘已保存，下游续接页面标记失败", exc_info=True)
+    try:
         _refresh_books(stat.get("book_id"))
     except Exception:
         logger.warning("校勘已保存，书籍缓存将在下次读取时刷新", exc_info=True)
-    try:
-        export_graph_json(graph)
-    except OSError:
-        logger.warning("图谱镜像写入失败，数据库中的数据不受影响")
     index_state = {"rebuilding": False, "note": ""}
     try:
         kick_rebuild(force=True)
@@ -2573,24 +3683,15 @@ def confirm_collation(page_id: str, payload: Dict[str, Any] = Body(default={})):
         index_state = {"rebuilding": False,
                        "note": "语义索引重建未启动；可调用 POST /api/rag/rebuild 手动重建"}
     if _STATE.get("page_id") == page_id:
-        _STATE.update({"ocr": ocr, "blocks": ocr.blocks,
-                       "entities": derived["entities"], "triples": derived["triples"],
-                       "unresolved": derived["unresolved"],
-                       "extraction": derived["extraction"],
-                       "graph": graph, "vector_index": vector_index})
-    return {"ok": True, "page_id": page_id,
-            "content_version": meta.get("content_version", base_version + 1),
-            "revision_no": meta.get("revision_no"),
-            "confirmed_at": meta.get("confirmed_at"),
-            "summary": summary, "changes": applied, "diff": diff,
-            "stats": {"blocks": stat.get("blocks"), "entities": stat.get("entities"),
-                      "triples": stat.get("triples"), "unresolved": stat.get("unresolved")},
-            "structure": {"entities": len(derived["entities"]),
-                          "triples": len(derived["triples"]),
-                          "unresolved": len(derived["unresolved"])},
-            "extraction_mode": derived["extraction"]["mode"],
-            "index": index_state,
-            "note": "已确认的文本已写入知识库；历史问答记录保持原样，旧引用会标注来源版本"}
+        _STATE.update(ocr=ocr, blocks=ocr.blocks, vector_index=vector_index)
+    return {"ok": True, "page_id": page_id, **_state_fields(store.get_page(page_id) or stat),
+            "revision_no": meta.get("revision_no"), "confirmed_at": meta.get("confirmed_at"),
+            "summary": summary, "changes": applied, "affected": affected, "diff": None,
+            "marked_downstream_pages": marked_downstream,
+            "stats": {"blocks": stat.get("blocks"), "entities": len(entities), "triples": len(triples), "unresolved": len(unresolved)},
+            "structure": {"entities": len(entities), "triples": len(triples), "unresolved": len(unresolved), "tables": len(tables.get("tables") or [])},
+            "extraction_mode": mode, "index": index_state,
+            "note": "确认仅保存正文，方剂表与图谱按需重新生成。"}
 
 
 # Register the catch-all DELETE after the more specific collation draft route.
@@ -2609,7 +3710,8 @@ def get_page_graph(page_id: str):
         raise HTTPException(status_code=404, detail="未找到该页面")
     page = snapshot["pages"][0]["page"]
     return {**aggregate_graph(snapshot), "page_id": page_id, "book_id": page["book_id"],
-            "page_no": page["page_no"], "scope": "page"}
+            "page_no": page["page_no"], "scope": "page", **_state_fields(page),
+            **({"note": "本页尚未生成方剂表与图谱"} if page.get("extracted_content_version") is None else {})}
 
 
 @app.get("/api/graph")
@@ -2628,16 +3730,18 @@ def get_graph(page_id: Optional[str] = None, book_id: Optional[str] = None,
     if scope == "all":
         graph = aggregate_graph(store.read_knowledge_snapshot())
         return {**graph, "scope": "all"}
-    if page_id and page_id != _STATE["page_id"]:
+    if page_id:
+        snap = store.get_page(page_id)
+        if snap is None:
+            return empty_payload(f"页面 {page_id} 暂无图谱数据")
         entities, triples = _snapshot_objects(page_id)
         if not entities and not triples:
-            return empty_payload(f"页面 {page_id} 暂无图谱数据（可能未抽到实体，或页面已被删除）")
+            note = "本页尚未生成方剂表与图谱" if snap.get("extracted_content_version") is None else "本页暂无图谱数据"
+            return {**empty_payload(note), "page_id": page_id, **_state_fields(snap)}
         graph = build_graph(triples, entities)
-        snap = store.get_page(page_id) or {}
         is_demo = bool(snap.get("is_demo", True))
-        badge = CONFIG.demo_badge if is_demo else real_badge()
-        payload = to_vis_payload(graph, badge=badge)
-        payload.update({"page_id": page_id, "is_demo": is_demo})
+        payload = to_vis_payload(graph, badge=CONFIG.demo_badge if is_demo else real_badge())
+        payload.update({"page_id": page_id, "is_demo": is_demo, **_state_fields(snap)})
         return payload
 
     graph = _current_graph()
@@ -2647,6 +3751,8 @@ def get_graph(page_id: Optional[str] = None, book_id: Optional[str] = None,
     payload = to_vis_payload(graph, badge=flags["badge"])
     payload["page_id"] = _STATE["page_id"]
     payload["is_demo"] = bool(flags["is_demo"])
+    if _STATE.get("page_id"):
+        payload.update(_state_fields(store.get_page(_STATE["page_id"]) or {}))
     return payload
 
 

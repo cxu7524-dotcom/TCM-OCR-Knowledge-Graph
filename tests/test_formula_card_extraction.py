@@ -17,12 +17,39 @@ def card(name='示例汤', line='a', continuation=False, **kw):
                 contraindications=kw.get('contraindications', []), ingredients=kw.get('ingredients', []))
 
 def ingredient(herb, dose='', expr='', line='b'):
-    return dict(herb=herb, dose=dose, shared_dose_expr=expr, line_id=line)
+    return dict(herb=herb, dose=dose, shared_dose_expr=expr, line_id=line, dose_line_id='', condition='', canonical_herb_candidate='', canonical_dose_candidate='')
 
 def payload(*cards):
     return dict(formulas=list(cards), non_formula_items=[], unresolved=[])
 
 class FormulaCardTest(unittest.TestCase):
+    def test_grouped_doses_and_cross_line_condition(self):
+        for text, items in [
+            ('甲、乙各二錢，丙一錢', [ingredient('甲'), ingredient('乙', expr='各二錢'), ingredient('丙', '一錢')]),
+            ('甲、乙各二錢，丙、丁各一錢', [ingredient('甲'), ingredient('乙', expr='各二錢'), ingredient('丙'), ingredient('丁', expr='各一錢')]),
+        ]:
+            result = compile_formula_cards(payload(card(ingredients=items)), [block('p','a','示例汤'), block('p','b',text)])
+            doses = {t.head: t for t in result.triples if t.relation == '剂量'}
+            self.assertEqual(doses['甲'].relation_evidence, doses['乙'].relation_evidence)
+            self.assertEqual(doses['甲'].tail, '二钱')
+            self.assertEqual(doses['丙'].tail, '一钱')
+            self.assertNotEqual(doses['甲'].relation_evidence, doses['丙'].relation_evidence)
+            if '丁' in doses: self.assertEqual(doses['丙'].relation_evidence, doses['丁'].relation_evidence)
+        item = ingredient('甘草', '二錢'); item.update(dose_line_id='c', condition='若咳')
+        result = compile_formula_cards(payload(card(ingredients=[item])), [block('p','a','示例汤'), block('p','b','若咳加甘草'), block('p','c','二錢')])
+        for triple in result.triples:
+            self.assertEqual(triple.qualifier, '若咳')
+            self.assertEqual(triple.condition_evidence[0]['quote'], '若咳')
+        self.assertEqual(result.triples[-1].line_id, 'c')
+
+    def test_reject_administration_and_corruption(self):
+        for text, dose, reason in [('甘草每服二錢','二錢','administration_dose_not_ingredient'), ('甘草每服一二錢','一二錢','administration_dose_not_ingredient'), ('甘草吹鼻些須','些須','administration_dose_not_ingredient'), ('甘草入分','入分','corrupted_dose_ocr_suspect'), ('甘草五务','五务','corrupted_dose_ocr_suspect')]:
+            with self.subTest(text=text):
+                result = compile_formula_cards(payload(card(ingredients=[ingredient('甘草',dose)])), [block('p','a','示例汤'), block('p','b',text)])
+                self.assertFalse(any(t.relation == '剂量' for t in result.triples))
+                self.assertIn(reason, [u['reason'] for u in result.unresolved])
+        result = compile_formula_cards(payload(card(ingredients=[ingredient('甘草','二錢')])), [block('p','a','示例汤'), block('p','b','甘草二錢，每服三錢')])
+        self.assertTrue(any(t.relation == '剂量' for t in result.triples))
     def test_ocr_equal_parts_and_source_evidence(self):
         for expr in ['务等分', '名等分', '甲乙丙丁等分', ' 各务等分，']:
             with self.subTest(expr=expr):

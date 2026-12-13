@@ -5,8 +5,8 @@ import json
 from dataclasses import asdict, dataclass, field
 
 from extract.formula_segments import extract_entry_scopes
-from extract.llm_review import parse_review_output
-from extract.llm_validate import validate_candidates
+from extract.llm_review import MAX_OCR_SUSPECTS, OCR_SUSPECT_KINDS, parse_review_output
+from extract.llm_validate import located_name_spans, validate_candidates
 from ocr.normalize import find_normalized_spans, normalize_text
 
 
@@ -18,6 +18,7 @@ class MergeResult:
     status: str = "failure"
     error: str = ""
     stats: dict = field(default_factory=dict)
+    ocr_suspects: list = field(default_factory=list)
 
 
 def _json(value):
@@ -40,12 +41,12 @@ def merge_review_result(blocks, rule_entities, rule_triples, rule_skipped, revie
     skipped = copy.deepcopy(list(rule_skipped))
     stats = dict(rule_entities_in=len(original_entities), rule_triples_in=len(original_triples), entities_rejected=0,
                  relations_rejected=0, entities_added=0, relations_added=0, rejected_additions=0,
-                 invalid_rejections=0, unresolved_count=len(skipped))
+                 invalid_rejections=0, unresolved_count=len(skipped), ocr_suspects_count=0)
     def fallback(error):
         return MergeResult(copy.deepcopy(original_entities), copy.deepcopy(original_triples), copy.deepcopy(skipped),
                            "fallback", error, dict(stats, entities_rejected=0, relations_rejected=0, entities_added=0,
                                                   relations_added=0, rejected_additions=0, invalid_rejections=0,
-                                                  unresolved_count=len(skipped)))
+                                                  unresolved_count=len(skipped), ocr_suspects_count=0), ocr_suspects=[])
     if not isinstance(review_call, dict) or review_call.get("error") or not isinstance(review_call.get("output"), dict):
         safe_errors = {"configuration", "authentication", "model_unavailable", "rate_limit", "server_error",
                        "http_error", "timeout", "connection_error", "invalid_response", "truncated",
@@ -104,6 +105,36 @@ def merge_review_result(blocks, rule_entities, rule_triples, rule_skipped, revie
                                source_hash=b.source_hash, reading_order=b.reading_order, quote=q, start=start, end=start + len(q)))
         return result
 
+    ocr_suspects = []
+    try:
+        seen = set()
+        for item in data.get("ocr_suspects", []):
+            try:
+                loc = locate([{k: item[k] for k in ("block_ref", "quote", "start") if k in item}])[0]
+                kind = item.get("kind")
+                if loc["block_ref"] not in targets or kind not in OCR_SUSPECT_KINDS:
+                    continue
+                suggested_text = str(item.get("suggested_text") or "").strip()[:200]
+                reason = str(item.get("reason") or "").strip()[:200]
+                if kind in ("typo", "garbled") and suggested_text == loc["quote"]:
+                    continue
+                key = (loc["block_ref"], loc["start"], loc["end"], kind, suggested_text)
+                if key in seen:
+                    continue
+                seen.add(key)
+                block = by_ref[loc["block_ref"]]
+                proposed = (block.text[:loc["start"]] + suggested_text + block.text[loc["end"]:]
+                            if suggested_text and kind != "omission" else "")
+                ocr_suspects.append({**loc, "kind": kind, "suggested_text": suggested_text,
+                                     "proposed_block_text": proposed, "reason": reason})
+            except (ValueError, TypeError, KeyError):
+                continue
+        ocr_suspects.sort(key=lambda x: (x["reading_order"], x["start"], x["end"], x["kind"], x["suggested_text"]))
+        ocr_suspects = ocr_suspects[:MAX_OCR_SUSPECTS]
+    except Exception:
+        ocr_suspects = []
+    stats["ocr_suspects_count"] = len(ocr_suspects)
+
     unresolved = skipped
     entities, triples = copy.deepcopy(original_entities), copy.deepcopy(original_triples)
     rejected_e, rejected_r, explicit_keep = set(), set(), set()
@@ -142,7 +173,7 @@ def merge_review_result(blocks, rule_entities, rule_triples, rule_skipped, revie
             item = items[idx]
             if key == "rule_relation_reviews" and verdict == "keep":
                 explicit_keep.add(idx)
-            if verdict == "reject":
+            if verdict in {"reject", "uncertain"}:
                 precise = []
                 for attr in ("evidence", "subject_evidence", "relation_evidence", "condition_evidence"):
                     for ev in getattr(item, attr, []) or []:
@@ -161,6 +192,13 @@ def merge_review_result(blocks, rule_entities, rule_triples, rule_skipped, revie
                                            for span in precise):
                         continue
                     locs.append(loc)
+                if verdict == "uncertain":
+                    drop = key == "rule_relation_reviews" and drop_uncertain_relations
+                    if drop:
+                        rejected.add(idx)
+                    audit("llm_uncertain_rule_item", item, rule_id=row["rule_id"], detail=row["reason"],
+                          evidence=locs, retained=not drop)
+                    continue
                 if not row["reason"].strip() or not locs:
                     stats["invalid_rejections"] += 1
                     continue
@@ -168,10 +206,6 @@ def merge_review_result(blocks, rule_entities, rule_triples, rule_skipped, revie
                 if key == "rule_entity_reviews":
                     rejection_proof[idx] = (row["rule_id"], row["reason"], locs)
                 audit("llm_rejected_rule_item", item, rule_id=row["rule_id"], detail=row["reason"], evidence=locs)
-            elif verdict == "uncertain" and key == "rule_relation_reviews":
-                if drop_uncertain_relations:
-                    rejected.add(idx)
-                audit("llm_uncertain_rule_item", item, rule_id=row["rule_id"], detail=row["reason"], evidence=copy.deepcopy(row["evidence"]), retained=not drop_uncertain_relations)
     # A dependent edge is removed only when its entry identity and endpoint occurrence agree.
     for ei in rejected_e:
         ent = original_entities[ei]
@@ -182,6 +216,17 @@ def merge_review_result(blocks, rule_entities, rule_triples, rule_skipped, revie
             same_occurrence = bool(_refs(ent) & _refs(triple))
             if triple.entry_id and triple.entry_id != ent.entry_id:
                 continue
+            # Equal names and a common entry can still denote distinct occurrences.
+            endpoint = triple.subject_evidence if ent.name == triple.head else triple.relation_evidence
+            if ent.evidence and endpoint:
+                left = [ev for ev in ent.evidence if isinstance(ev, dict) and
+                        type(ev.get("start")) is int and type(ev.get("end")) is int]
+                right = [ev for ev in endpoint if isinstance(ev, dict) and
+                         type(ev.get("start")) is int and type(ev.get("end")) is int]
+                if left and right and not any(a.get("block_ref") == b.get("block_ref") and
+                                               a["start"] < b["end"] and b["start"] < a["end"]
+                                               for a in left for b in right):
+                    continue
             # Legacy carry edges can lack entry IDs and refer only to a later block.
             # Associate them only with the nearest preceding matching entity anchor.
             if not (same_entry or same_occurrence) and not ent.entry_id and not triple.entry_id and triple.subject_rule == "carry":
@@ -222,6 +267,17 @@ def merge_review_result(blocks, rule_entities, rule_triples, rule_skipped, revie
                             options.append((raw_slice, loc["block_ref"], loc["start"] + s_off))
             except (ValueError, KeyError, TypeError):
                 pass
+        if not options and e.evidence:
+            # A rule entity can span adjacent columns. Its explicit evidence must
+            # never fall through to an arbitrary same-name hit in either block.
+            try:
+                proof = [{k: ev[k] for k in ("block_ref", "quote", "start") if k in ev}
+                         for ev in e.evidence]
+                located_name_spans(e.name, locate(proof))
+                anchors[ident] = dict(id=ident, name=e.name, type=e.type, evidence=proof)
+            except (ValueError, KeyError, TypeError):
+                pass
+            continue
         if not options:
             for ref in sorted(_refs(e)):
                 b = by_ref.get(ref)
@@ -290,12 +346,12 @@ def merge_review_result(blocks, rule_entities, rule_triples, rule_skipped, revie
 
     def validate_one(ents, rels, unres=()):
         try:
-            return validate_candidates(blocks, targets, {"output": {"entities": ents, "relations": rels, "unresolved": list(unres)}}, is_demo=is_demo, _scopes=scopes)
+            return validate_candidates(blocks, targets, {"output": {"entities": ents, "relations": rels, "unresolved": list(unres)}},
+                                       is_demo=is_demo, _scopes=scopes, reject_pronoun_anchors=True)
         except Exception:
             from extract.llm_validate import ValidationResult
             return ValidationResult("failure", error="validation_gate_failed")
-    def entry_at(loc):
-        point = offsets[loc["block_ref"]] + loc["start"]
+    def entry_at(point):
         return next(((p, name) for p, name in reversed(titles) if p <= point), None)
     def pick_anchor_candidate(ident, rel_locs):
         cand = candidates[ident]
@@ -314,24 +370,32 @@ def merge_review_result(blocks, rule_entities, rule_triples, rule_skipped, revie
         try:
             if any(i not in candidates or i in blocked_ids for i in ids):
                 raise ValueError("unknown_endpoint_or_anchor")
-            relloc = locate(rel["relation_evidence"])
-            obj_cand = pick_anchor_candidate(ids[1], relloc)
-            objloc = locate(obj_cand["evidence"])
-            objname = obj_cand["name"]
-            spans = []
-            for a in objloc:
-                for _, s_off, e_off in find_normalized_spans(a["quote"], objname):
-                    spans.append((a["block_ref"], a["start"] + s_off, a["start"] + e_off))
-            if not any(ref == b["block_ref"] and start < b["end"] and b["start"] < end for ref, start, end in spans for b in relloc):
-                raise ValueError("relation_object_evidence_mismatch")
-            anchor_cand = pick_anchor_candidate(ids[2], relloc)
-            anchorloc = locate(anchor_cand["evidence"])
-            a_scope = entry_at(anchorloc[0])
-            for loc in relloc:
-                r_scope = entry_at(loc)
-                if r_scope and a_scope != r_scope:
-                    raise ValueError("relation_entry_scope_mismatch")
-            rel_candidates = {i: pick_anchor_candidate(i, relloc) for i in dict.fromkeys(ids)}
+            sid, oid, aid = ids
+            subloc, relloc = locate(rel["subject_evidence"]), locate(rel["relation_evidence"])
+            rel_candidates = {i: pick_anchor_candidate(i, subloc if i == sid else relloc)
+                              for i in dict.fromkeys(ids)}
+            spans = {i: located_name_spans(c["name"], locate(c["evidence"])) for i, c in rel_candidates.items()}
+            for ident, proof, reason in ((sid, subloc, "subject_not_in_evidence"),
+                                         (oid, relloc, "relation_object_evidence_mismatch")):
+                for ref, start, end in spans[ident]:
+                    if not any(loc["block_ref"] == ref and loc["start"] <= start and end <= loc["end"]
+                               for loc in proof):
+                        raise ValueError(reason)
+            # Compare actual occurrences, not the start of a possibly broad quotation.
+            # Even unclassified page prefixes cannot attach to a later formula.
+            anchor_start = min(offsets[ref] + a for ref, a, _ in spans[aid])
+            anchor_end = max(offsets[ref] + z for ref, _, z in spans[aid])
+            scope = entry_at(anchor_start)
+            formula_ingredient = rel["type"] in {"组成", "剂量"} and rel_candidates[aid]["type"] == "方剂"
+            for ident in (sid, oid):
+                if ident == aid:
+                    continue
+                for ref, a, z in spans[ident]:
+                    point = offsets[ref] + a
+                    if formula_ingredient and point < anchor_end:
+                        raise ValueError("relation_entry_scope_mismatch")
+                    if any(entry_at(p) not in (None, scope) for p in (point, offsets[ref] + z - 1)):
+                        raise ValueError("relation_entry_scope_mismatch")
             result = validate_one(list(rel_candidates.values()), [rel])
             if result.status == "failure":
                 return fallback("validation_gate_failed")
@@ -355,9 +419,7 @@ def merge_review_result(blocks, rule_entities, rule_triples, rule_skipped, revie
         except (ValueError, TypeError, KeyError) as exc:
             proposal_audit(rel, str(exc), "relation")
     for ident, item in ((i, x) for i, x in candidates.items() if i not in anchors):
-        if ident in used:
-            if ident not in accepted_ids:
-                proposal_audit(item, "entity_only_in_failed_relation", "entity")
+        if ident in accepted_ids:
             continue
         if ident in blocked_ids:
             proposal_audit(item, "rejected_rule_occurrence", "entity")
@@ -367,6 +429,15 @@ def merge_review_result(blocks, rule_entities, rule_triples, rule_skipped, revie
             return fallback("validation_gate_failed")
         if not result.entities:
             proposal_audit(item, result.unresolved[0]["reason"] if result.unresolved else "outside_target", "entity")
+        elif ident in used:
+            # Verified text does not establish ownership. Keep an auditable,
+            # separately addressable candidate and never publish an orphan edge.
+            e = result.entities[0]
+            stats["rejected_additions"] += 1
+            audit("候选实体原文已定位，归属待核", item, proposal_kind="entity", item_id=ident,
+                  evidence=e.evidence, detail="关联关系未通过校验，保留原文位置供复核")
+            unresolved[-1]["candidate_anchor"]["review"]["verified_entity"] = {
+                "name": e.name, "type": e.type, "value": e.value, "evidence": e.evidence}
         else:
             accepted_entities.extend(result.entities)
     if data["unresolved"]:
@@ -391,12 +462,25 @@ def merge_review_result(blocks, rule_entities, rule_triples, rule_skipped, revie
         stats["entities_added"] += 1
     def triple_key(t):
         return (t.page_id, t.entry_id, t.head, t.relation, t.tail, t.qualifier)
+
+    def same_ingredient(left, right):
+        # 复核证据可能是更长的引文，只允许同一处原药名重叠。
+        if not left.ingredient_position() or not right.ingredient_position():
+            return True
+        field = 'relation_evidence' if left.relation == '组成' else 'subject_evidence'
+        return any(a.get("block_ref") == b.get("block_ref") and a["start"] < b["end"] and b["start"] < a["end"]
+                   for a in getattr(left, field) for b in getattr(right, field))
+
     for t in sorted(accepted_triples, key=lambda t: (triple_key(t), _json(asdict(t)))):
         match = next((x for x in triples if (x.page_id, x.head, x.relation, x.tail, x.qualifier) ==
                       (t.page_id, t.head, t.relation, t.tail, t.qualifier)
+                      and same_ingredient(x, t)
                       and ((x.entry_id and x.entry_id == t.entry_id) or
                            (not x.entry_id and bool(_refs(x) & _refs(t))))), None)
         if match:
+            if match.ingredient_position():
+                # 已有精确证据。再次拼接同一位置的长引文会破坏表格定位。
+                continue
             for attr in ("subject_evidence", "relation_evidence", "condition_evidence", "evidence_refs"):
                 existing = getattr(match, attr)
                 for value in getattr(t, attr):
@@ -412,4 +496,4 @@ def merge_review_result(blocks, rule_entities, rule_triples, rule_skipped, revie
     triples.sort(key=lambda x: (triple_key(x), _json(asdict(x))))
     unresolved.sort(key=_json)
     stats["unresolved_count"] = len(unresolved)
-    return MergeResult(entities, triples, unresolved, "success_with_results" if entities or triples else "success_empty", "", stats)
+    return MergeResult(entities, triples, unresolved, "success_with_results" if entities or triples else "success_empty", "", stats, ocr_suspects=ocr_suspects)

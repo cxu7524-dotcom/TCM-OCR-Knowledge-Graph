@@ -27,12 +27,15 @@ class ProvenanceResolver:
 
     def __init__(self, snapshot: dict):
         self.pages = {}
+        self.book_scopes = {}
         self.blocks = {}
         self.lines = {}
         for item in snapshot.get('pages', []):
             page = item['page']
             pid = page.get('page_id', '')
             self.pages[pid] = page
+            if item.get("book_scope"):
+                self.book_scopes[pid] = page.get("book_id")
             for block in item.get('blocks', []):
                 if block.page_id != pid:
                     continue
@@ -57,7 +60,9 @@ class ProvenanceResolver:
             return []
         # 单页解析不能把其他页的引用改写成本页位置。
         if source.get('page_id') and source['page_id'] != page_id:
-            return []
+            if not self.book_scopes.get(page_id) or self.book_scopes.get(source['page_id']) != self.book_scopes[page_id]:
+                return []
+            page_id = source['page_id']
         if 'sources' in source and isinstance(source['sources'], list):
             return self.resolve(page_id, source['sources'], scope=scope)
         if 'source' in source or 'evidence_context' in source:
@@ -267,7 +272,7 @@ def aggregate_continuations(snapshot: dict, resolver: ProvenanceResolver | None 
     """返回当前相邻页的疑似续方提示；不合并、确认或修改页级事实。"""
     resolver = resolver or ProvenanceResolver(snapshot)
     pages = snapshot.get('pages', [])
-    clues = [_clues(item, resolver) for item in pages]
+    clues = [([], []) if item.get("book_scope") else _clues(item, resolver) for item in pages]
     result = []
     for i, (left, right) in enumerate(zip(pages, pages[1:])):
         a, b = left['page'], right['page']
@@ -444,7 +449,7 @@ def _trusted(field, blocks):
         for e in field.get('evidences', []):
             if not isinstance(e, dict) or e.get('location_status') not in ('block', 'line'):
                 continue
-            matches = index.get(e.get('block_ref'), [])
+            matches = index.get((e.get('page_id'), e.get('block_ref')), index.get(e.get('block_ref'), []))
             if len(matches) != 1:
                 continue
             block = matches[0]
@@ -482,7 +487,7 @@ def _trusted(field, blocks):
     index = blocks if isinstance(blocks, dict) else {b.block_ref: [x for x in blocks if x.block_ref == b.block_ref] for b in blocks}
     segments = []
     for source, e in zip(sources, evidences):
-        matches = index.get(e.get('block_ref'), [])
+        matches = index.get((e.get('page_id'), e.get('block_ref')), index.get(e.get('block_ref'), []))
         if len(matches) != 1 or e.get('location_status') not in ('block', 'line'):
             return False
         block = matches[0]
@@ -501,14 +506,14 @@ def _trusted(field, blocks):
             return False
         segments.append(text)
     text = ''.join(segments).strip()
-    if field.get('shared') and text.startswith('各'):
-        text = text[1:].lstrip()
+    if field.get('shared'):
+        text = re.sub(r'^(?:(?:以上|已上|余|餘)?各|俱)\s*', '', text)
     return curated or align_norm(field['value']) == align_norm(text)
 
 
 def _qualifier(row, pid, resolver):
     """保留明确行条件及其证据，兼容字符串和字段形式。"""
-    value = row.get('qualifier')
+    value = row.get('qualifier') or row.get('condition')
     if isinstance(value, dict):
         field = _field(value, pid, resolver)
         return field['value'], field['evidences'], field
@@ -840,13 +845,16 @@ def aggregate_formulas(snapshot: dict, resolver: ProvenanceResolver | None = Non
     page_indexes = {}
     for item in snapshot.get('pages', []):
         page = item['page']
+        if ('extracted_content_version' in page and page.get('extracted_content_version') is None
+                and item.get('formula_extraction') is None):
+            continue
         pid = page.get('page_id', '')
         blocks = item.get('blocks', [])
         block_index = {}
         for block in blocks:
             if block.page_id == pid:
                 block_index.setdefault(block.block_ref, []).append(block)
-        page_indexes[pid] = block_index
+        page_indexes[pid] = resolver.blocks if item.get("book_scope") else block_index
         tables = printed_tables_payload(page, blocks)['tables']
         entries = _printed_entries(item, tables, resolver)
         extraction = item.get('formula_extraction') or {}
@@ -861,6 +869,10 @@ def aggregate_formulas(snapshot: dict, resolver: ProvenanceResolver | None = Non
                      '_identity': ['text', index, formula.get('start_cue'), formula.get('composition')],
                      'evidences': resolver.resolve(pid, formula.get('context') or formula.get('composition'), scope='context')}
             for row, original in zip(entry['composition'], formula['rows']):
+                if item.get("book_scope"):
+                    row.update(source_page_id=original.get("source_page_id", pid),
+                               source_page_no=original.get("source_page_no"), role=original.get("role", "base"),
+                               occurrence_id=original.get("occurrence_id", ""))
                 qualifier, evidence, field = _qualifier(original, pid, resolver)
                 if qualifier:
                     row['qualifier'] = qualifier
@@ -886,7 +898,7 @@ def aggregate_formulas(snapshot: dict, resolver: ProvenanceResolver | None = Non
             name = entry['name']
             original_name = name['value']
             _apply_formula_edits(entry, entry_id, pid, blocks, curations)
-            trusted = _trusted(name, blocks)
+            trusted = _trusted(name, resolver.blocks if item.get("book_scope") else blocks)
             key = ('name', align_norm(name['value'])) if trusted else ('unnamed', pid, entry_id)
             field_evidences = list(name['evidences']) + [ev for row in entry['composition']
                 for key, field in row.items() if key in ('herb', 'dose', 'processing') for ev in field['evidences']] + [ev for row in entry['composition'] for ev in row.get('qualifier_evidences', [])]
@@ -940,7 +952,7 @@ def aggregate_formulas(snapshot: dict, resolver: ProvenanceResolver | None = Non
         index = page_indexes[entry['page_id']]
         result = []
         for row in entry['composition']:
-            index = page_indexes.get(row.get('source_page_id', entry['page_id']), {})
+            index = page_indexes.get(row.get('source_page_id', entry['page_id']), index)
             values = []
             for key in ('herb', 'dose', 'processing'):
                 field = row[key]
@@ -1029,6 +1041,26 @@ def build_book_knowledge(snapshot: dict) -> dict:
     curations = prepare_curations(snapshot)
     hints = aggregate_continuations(snapshot, resolver)
     formulas = aggregate_formulas(snapshot, resolver, curations, hints)
+    page_statuses = []
+    for item in snapshot['pages']:
+        page = item.get('page') or {}
+        version = int(page.get('content_version') or 1)
+        extracted = page.get('extracted_content_version')
+        if 'extracted_content_version' not in page and (item.get('formula_extraction') or item.get('entities') or item.get('triples')):
+            extracted = version
+        state = ('not_generated' if extracted is None else
+                 'content_stale' if int(extracted) != version else
+                 'dependency_stale' if page.get('needs_recompute') else 'up_to_date')
+        page_statuses.append(dict(page_id=page.get('page_id'), page_no=page.get('page_no'),
+                                  content_version=version, extracted_content_version=extracted,
+                                  needs_recompute=bool(page.get('needs_recompute')),
+                                  recompute_reason=page.get('recompute_reason') or '', extraction_state=state))
+    statuses = {p['page_id']: p for p in page_statuses}
+    for group in formulas:
+        for entry in group['entries']:
+            status = statuses.get(entry.get('page_id'), {})
+            entry.update({k: status.get(k) for k in ('content_version', 'extracted_content_version', 'extraction_state')})
+            entry['is_stale'] = status.get('extraction_state') in ('content_stale', 'dependency_stale')
     graph = aggregate_graph(snapshot, formulas, resolver)
     entities = aggregate_entities(snapshot, resolver)
     audits = aggregate_unresolved(snapshot, resolver, curations)
@@ -1037,8 +1069,13 @@ def build_book_knowledge(snapshot: dict) -> dict:
     conflicts = graph['stats'].get('conflicts', [])
     return {
         'book': snapshot['book'].to_dict(),
+        **({'book_generation': snapshot['book_generation']} if snapshot.get('book_generation') else {}),
         'knowledge_revision': snapshot['knowledge_revision'],
+        'page_statuses': page_statuses,
         'stats': {'page_count': len(snapshot['pages']),
+                  'pending_generate_count': sum(p['extraction_state'] == 'not_generated' for p in page_statuses),
+                  'pending_update_count': sum(p['extraction_state'] in ('content_stale', 'dependency_stale') for p in page_statuses),
+                  'up_to_date_count': sum(p['extraction_state'] == 'up_to_date' for p in page_statuses),
                   'formula_count': sum(len(group['entries']) for group in formulas),
                   'formula_group_count': len(formulas),
                   'node_count': len(graph['nodes']), 'edge_count': len(graph['links']),

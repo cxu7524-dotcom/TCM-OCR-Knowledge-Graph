@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from app import store
 from app.schemas import Block, Entity, OCRResult, Triple
-from extract.llm_validate import validate_candidates
+from extract.llm_validate import validate_candidates, is_administration_dose_context, is_corrupted_dose_text
 from graph.build import build_graph, dedup_triples
 
 
@@ -30,6 +30,38 @@ def relation(subject, obj, anchor, kind, subject_evidence, relation_evidence, qu
 
 
 class ValidatorTests(unittest.TestCase):
+    def test_dose_guards_and_direction(self):
+        for text, dose, reason in [('甘草每服二錢','二錢','administration_dose_not_herb'), ('甘草每服一二錢','一二錢','administration_dose_not_herb'), ('甘草吹鼻些須','些須','administration_dose_not_herb'), ('甘草入分','入分','corrupted_dose_ocr_suspect'), ('甘草五务','五务','corrupted_dose_ocr_suspect'), ('甘草二錢，每服三錢','二錢',None)]:
+            blocks = [block('L1','示例汤'), block('L2',text)]
+            entities = [entity('a','示例汤','方剂',[ev('L1','示例汤')]), entity('b','甘草','药材',[ev('L2','甘草')]), entity('c',dose,'剂量',[ev('L2',dose)])]
+            rel = relation('b','c','a','剂量',[ev('L2','甘草')],[ev('L2',dose)])
+            result = validate_candidates(blocks, [b.block_ref for b in blocks], {'output': {'entities':entities,'relations':[rel], 'unresolved':[]}})
+            if reason:
+                self.assertFalse(result.triples)
+                self.assertIn(reason, [x['reason'] for x in result.unresolved])
+            else: self.assertEqual(len(result.triples), 1)
+            rel['subject_id'] = 'a'; rel['subject_evidence'] = [ev('L1','示例汤')]
+            result = validate_candidates(blocks, [b.block_ref for b in blocks], {'output': {'entities':entities,'relations':[rel], 'unresolved':[]}})
+            self.assertIn('invalid_relation_direction', [x['reason'] for x in result.unresolved])
+        for dose in ['等分','二錢半','一二三兩','自六錢可以加至一二三兩','些須']:
+            self.assertFalse(is_corrupted_dose_text(dose))
+        self.assertFalse(is_administration_dose_context('每服甘草二錢', 4, 6))
+
+    def test_dose_evidence_with_administration_context(self):
+        blocks = [block('L1', '示例方'), block('L2', '甘草二錢，每服三錢')]
+        entities = [entity('a', '示例方', '方剂', [ev('L1', '示例方')]),
+                    entity('b', '甘草', '药材', [ev('L2', '甘草')]),
+                    entity('c', '三錢', '剂量', [ev('L2', '每服三錢')]),
+                    entity('d', '二錢', '剂量', [ev('L2', '甘草二錢，每服三錢')])]
+        relations = [relation('b', 'c', 'a', '剂量', [ev('L2', '甘草')], [ev('L2', '每服三錢')]),
+                     relation('b', 'd', 'a', '剂量', [ev('L2', '甘草')], [ev('L2', '甘草二錢')])]
+        result = validate_candidates(blocks, [b.block_ref for b in blocks],
+                                     {'output': {'entities': entities, 'relations': relations, 'unresolved': []}})
+        self.assertEqual(len(result.triples), 1)
+        self.assertEqual(result.triples[0].tail, '二钱')
+        self.assertIn('administration_dose_not_herb', [item['reason'] for item in result.unresolved])
+
+
     def setUp(self):
         self.blocks = [block("L1", "桂枝"), block("L2", "汤"), block("L3", "甘草三钱，主治风寒。"),
                        block("L4", "桂枝汤"), block("L5", "甘草三钱。"), block("L6", "甘草一钱。")]

@@ -35,9 +35,16 @@ class PageRerunTests(unittest.TestCase):
             self.assertEqual(self.rerun(pid)[0], 500)
         self.assertEqual(store.get_page(pid), before)
         with patch.object(main, "run_ocr", side_effect=self.ocr), \
-             patch.object(main, "extract_all_audited", side_effect=RuntimeError("抽取失败")):
-            self.assertEqual(self.rerun(pid)[0], 500)
-        self.assertEqual(store.get_page(pid), before)
+             patch.object(main, "extract_all_audited", side_effect=RuntimeError("抽取失败")) as extract:
+            self.assertEqual(self.rerun(pid)[0], 200)
+            extract.assert_not_called()
+        saved = store.get_page(pid)
+        for key in ("entities", "triples", "formula_extraction", "extracted_content_version"):
+            self.assertEqual(saved[key], before[key])
+        with patch.object(main, "_derive_page_structure", side_effect=HTTPException(503, "抽取失败")):
+            self.assertEqual(self.post(f"/api/pages/{pid}/extract")[0], 503)
+        for key in ("entities", "triples", "formula_extraction", "extracted_content_version"):
+            self.assertEqual(store.get_page(pid)[key], before[key])
         def empty(path, page_id):
             result = self.ocr(path, page_id)
             result.blocks, result.tables = [], []

@@ -727,7 +727,7 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
         <button class="btn ghost" id="btnReload" type="button" title="丢弃本地未保存改动并重新读取">重新载入</button>
         <button class="btn" id="btnDraft" type="button" title="保存草稿（Ctrl+S）：草稿不进检索，也不会改图谱">保存草稿</button>
         <button class="btn" id="btnExportStaleDraft" type="button" hidden>导出旧草稿</button>
-        <button class="btn primary" id="btnConfirm" type="button" title="用校勘后的文本重新抽取并更新本页图谱与检索">确认并更新知识库</button>
+        <button class="btn primary" id="btnConfirm" type="button" title="用校勘后的文本重新抽取并更新本页图谱与检索">确认保存校勘</button>
       </div>
     </div>
     <div class="page-context">
@@ -792,6 +792,7 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
           <button class="fchip" type="button" data-f="low" title="按原始 OCR 分数从低到高">低置信<span id="cLow">0</span></button>
           <button class="fchip" type="button" data-f="edited">待提交<span id="cEdit">0</span></button>
           <button class="fchip" type="button" data-f="pending">待核<span id="cPend">0</span></button>
+          <button class="fchip" type="button" data-f="suggestions">疑错建议 (<span id="cSuggestions">0</span>)</button>
           <button class="fchip" type="button" data-f="filtered">入库前过滤<span id="cFiltered">0</span></button>
         </div>
         <div class="jump">
@@ -849,6 +850,11 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
           <div class="sel-info" id="selInfo">点选文本块或原图框，查看关联结构。</div>
           <div id="selDiff"></div>
 
+          <section id="crossDoseSection" hidden>
+            <h3>跨页共享剂量待确认 <span class="n" id="nCrossDose">0</span></h3>
+            <div id="crossDoseBox"></div>
+          </section>
+
           <h3>关联实体 <span class="n" id="nEnt">0</span></h3>
           <div id="entBox"><div class="empty-line">—</div></div>
 
@@ -862,7 +868,7 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
           <div id="tabBox"><div class="empty-line">—</div></div>
 
           <h3>修订影响预览</h3>
-          <button class="btn ghost sm" id="btnPreview" type="button">预览重抽取影响</button>
+          <button class="btn ghost sm" id="btnPreview" type="button">预览修订影响</button>
           <div id="diffBox"></div>
 
           <h3>版本记录 <span class="n" id="nRev">0</span></h3>
@@ -942,11 +948,11 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
 <div class="modal" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="cfTitle">
   <div class="modal-card">
     <div class="modal-head">
-      <h3 id="cfTitle">确认并更新知识库</h3>
+      <h3 id="cfTitle">确认保存校勘</h3>
       <button class="btn ghost" type="button" data-close="confirm" aria-label="关闭">✕</button>
     </div>
     <div class="modal-body">
-      <p style="margin:0 0 4px">将以校勘后的文本重新抽取本页实体、关系与方剂表，并重建本页图谱；检索索引随后台重建。</p>
+      <p style="margin:0 0 4px">确认校勘仅保存正文与修订记录，不会自动重新抽取。请返回工作台点击「正文已修改，点击更新方剂表与图谱」更新方剂表和图谱。</p>
       <div class="warnbox">
         原始 OCR 文本与坐标不会被删除；草稿需确认后才会进入知识库。
         确认后本页版本号 +1，历史问答记录保持原样，但会标注来源版本已更新。
@@ -960,7 +966,7 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
     </div>
     <div class="modal-foot">
       <button class="btn ghost" type="button" data-close="confirm">取消</button>
-      <button class="btn primary" id="btnDoConfirm" type="button">确认并更新</button>
+      <button class="btn primary" id="btnDoConfirm" type="button">确认保存正文</button>
     </div>
   </div>
 </div>
@@ -1023,6 +1029,7 @@ const S = {
   reviews: {},
   legacyMarks: {},
   filtered: [],
+  suggestions: [], suggestionsByRef: new Map(),
   structureView: "block",
   auditTarget: "",
   reviewBusy: false,
@@ -1313,6 +1320,12 @@ function applyState(state) {
   const draftMap = {};
   const draftReason = {};
   const draftAnnotations = new Map();
+  S.suggestions = state.suggestions || [];
+  S.suggestionsByRef = new Map();
+  S.suggestions.forEach(item => {
+    if (!S.suggestionsByRef.has(item.block_ref)) S.suggestionsByRef.set(item.block_ref, []);
+    S.suggestionsByRef.get(item.block_ref).push(item);
+  });
   S.filtered = (state.filtered_blocks || []).map(b => ({ ...b, filtered: true }));
   S.reviews = state.reviews || {};
   S.legacyMarks = {};
@@ -1359,7 +1372,7 @@ function renderHeader() {
 
   const extraction = d.extraction || {};
   const extractBadge = $("extractBadge");
-  extractBadge.textContent = { rules: "规则抽取", hybrid: "混合抽取",
+  extractBadge.textContent = { formula_card: "方剂卡片抽取", rules: "规则抽取", hybrid: "混合抽取",
     hybrid_fallback: "混合抽取 · 规则回退", cloud: "云端抽取" }[extraction.mode] || "抽取模式";
   extractBadge.title = extraction.note || "";
   extractBadge.hidden = !extraction.mode;
@@ -1408,6 +1421,7 @@ function updateChangeSummary() {
   $("cEdit").textContent = pending.length;
   $("cPend").textContent = pendingMarks;
   $("cFiltered").textContent = S.filtered.length;
+  $("cSuggestions").textContent = S.suggestions.length;
   $("reviewProgress").max = Math.max(1, S.blocks.length);
   $("reviewProgress").value = checked;
   $("reviewProgressText").textContent = "正文已核对 " + checked + " / " + S.blocks.length;
@@ -1577,6 +1591,7 @@ function setFilter(value) {
 function visibleBlocks() {
   const f = S.filter;
   if (f === "filtered") return S.filtered;
+  if (f === "suggestions") return S.blocks.filter(b => S.suggestionsByRef.has(b.block_ref));
   if (f === "low") return S.blocks.filter(isLow).sort((a, b) => a.conf - b.conf);
   if (f === "edited") return S.blocks.filter(b => b.text !== b.confirmedText);
   if (f === "pending") return S.blocks.filter(b => markOf(b.block_ref).status === "pending");
@@ -1628,6 +1643,16 @@ function renderBlocks() {
       "</div>" +
       '<textarea class="txt ' + (changed ? "chg" : "") + '" rows="2" spellcheck="false" ' +
         'aria-label="' + esc((b.line_id || "") + " 修订文本") + '">' + esc(b.text) + "</textarea>" +
+      (S.suggestionsByRef.get(b.block_ref) || []).map((item, index) => {
+        const label = item.source === "vlm_review" ? "视觉待确认" : "文本标疑";
+        const kind = item.source === "vlm_review" ? "高风险改写" :
+          ({typo: "错字", omission: "疑似漏字", garbled: "乱码"}[item.kind] || item.kind);
+        return '<div class="orig suggestion"><b>' + esc(label) + ' · ' + esc(kind) + '</b>' +
+          '<div>原文：' + esc(item.quote) + '</div><div>建议：' +
+          esc(item.suggested_text || "疑似漏字，请对照原图补录") + '</div><div>' + esc(item.reason) + '</div>' +
+          '<button type="button" class="mini suggestion-action" data-index="' + esc(String(index)) + '">' +
+          (item.proposed_block_text ? '采纳到编辑框' : '定位原图核查') + '</button></div>';
+      }).join("") +
       (everEdited ? '<div class="orig"><b>原文</b>：' + esc(b.text_original) + "</div>" : "") +
       '<div class="reason-row"><input class="reason" maxlength="200" placeholder="修改理由（建议写依据：原图 / 他本 / 上下文）" value="' +
         esc(b.reason || "") + '"></div>' +
@@ -1682,6 +1707,21 @@ function renderBlocks() {
       if (ref === S.sel) renderRight();
       updateStructureBadges();
     };
+    el.querySelectorAll(".suggestion-action").forEach(button => {
+      button.onclick = ev => {
+        ev.stopPropagation();
+        const item = S.suggestionsByRef.get(ref)[Number(button.dataset.index)];
+        selectBlock(ref, false);
+        if (item.proposed_block_text) {
+          ta.value = item.proposed_block_text;
+          const reason = el.querySelector(".reason");
+          reason.value = ("采纳校勘建议：" + (item.reason || item.kind)).slice(0, 200);
+          reason.dispatchEvent(new Event("input", {bubbles: true}));
+          ta.dispatchEvent(new Event("input", {bubbles: true}));
+        }
+        ta.focus();
+      };
+    });
     ta.onblur = () => { b.reason = el.querySelector(".reason").value; };
     const captureRef = () => setTimeout(() => captureRefSelection(ta, b), 0);
     ta.addEventListener("select", captureRef);
@@ -1853,7 +1893,53 @@ function structureEmpty(items, label) {
   return "当前块未匹配到该类记录。本页有 " + items.length + " 条" + note + "。";
 }
 
+function renderCrossPageSharedDoses() {
+  const candidates = S.data?.cross_page_shared_dose_candidates || [];
+  $("crossDoseSection").hidden = !candidates.length;
+  $("nCrossDose").textContent = candidates.length;
+  $("crossDoseBox").innerHTML = candidates.map(c => {
+    const spans = c.prior_herb_evidence || [];
+    const links = spans.map(span => '<button type="button" class="mini source-jump" data-source="' +
+      esc(span.block_ref || "") + '">定位 ' + esc(span.quote || "") + '</button>').join("");
+    const evidence = c.shared_dose_evidence || {};
+    return '<div class="s-item"><div class="t"><b>' + esc(c.formula_name || "") + '</b><em>' +
+      esc(c.shared_dose_expr || "") + ' → ' + esc(c.dose || "") + '</em></div>' +
+      '<div class="meta">本页药味：' + esc(spans.map(span => span.quote || "").join("、")) + '</div>' + links +
+      '<div class="meta">下一页证据：' + esc(c.target_page_id || "") + '｜' + esc(evidence.quote || "") + '</div>' +
+      '<button type="button" class="btn sm primary cross-dose-confirm" data-candidate="' +
+      esc(c.candidate_id || "") + '">确认回填本页方表与图谱</button></div>';
+  }).join("");
+}
+
+async function confirmCrossPageSharedDose(candidateId) {
+  if (S.busy) return;
+  const local = new Map(localChanges().map(b => [b.block_ref, {
+    text: b.text, reason: b.reason, annotation: b.annotation,
+  }]));
+  S.busy = true; updateChangeSummary();
+  try {
+    const res = await api("/api/pages/" + encodeURIComponent(S.pageId) + "/cross-page-shared-dose/confirm", {
+      method: "POST", body: JSON.stringify({base_version: S.data.content_version, candidate_id: candidateId}),
+    });
+    const [state, ocr] = await Promise.all([
+      api("/api/pages/" + encodeURIComponent(S.pageId) + "/collation"),
+      api("/api/pages/" + encodeURIComponent(S.pageId) + "/ocr"),
+    ]);
+    S.data = state; S.ocr = ocr;
+    applyState(state);
+    S.blocks.forEach(b => { if (local.has(b.block_ref)) Object.assign(b, local.get(b.block_ref)); });
+    renderAll(); drawBoxes();
+    toast("跨页共享剂量已确认，页面更新至 v" + res.content_version + "，已更新药味：" + (res.updated_herbs || []).join("、"));
+  } catch (e) {
+    if (e.status === 409) showConflict(e.body, "确认跨页共享剂量");
+    else toast("确认跨页共享剂量失败：" + e.message, true);
+  } finally {
+    S.busy = false; updateChangeSummary();
+  }
+}
+
 function renderRight() {
+  renderCrossPageSharedDoses();
   const all = pageStructure();
   const block = findBlock(S.sel);
   const pageView = S.structureView === "page";
@@ -2282,7 +2368,7 @@ function openConfirm() {
   }).join("");
   $("cfList").innerHTML = '<table class="chg-list"><thead><tr><th>块</th><th>OCR 原文</th><th>修订后</th><th>理由</th></tr></thead><tbody>' +
     rows + "</tbody></table>";
-  $("cfExtractionNote").textContent = S.data.extraction?.note || "";
+  $("cfExtractionNote").textContent = "旧方剂表与图谱将保留，可在工作台按需重新生成。";
   $("confirmModal").classList.add("show");
   $("btnDoConfirm").focus();
 }
@@ -2309,7 +2395,7 @@ async function doConfirm() {
   } finally {
     S.busy = false;
     $("btnDoConfirm").disabled = false;
-    $("btnDoConfirm").textContent = "确认并更新";
+    $("btnDoConfirm").textContent = "确认保存正文";
     updateChangeSummary();
   }
 }
@@ -2322,10 +2408,8 @@ async function reloadAfterConfirm(res) {
     ]);
     S.data = state; S.ocr = ocr; S.draftVersion = 0;
     applyState(state); renderAll(); drawBoxes();
-    const fallback = res.extraction_mode === "hybrid_fallback" ? " · 模型复核不可用，已使用规则抽取" : "";
-    $("diffBox").innerHTML = renderDiff(res.diff);
-    toast("本页已更新到 v" + res.content_version + " · 图谱 " + res.structure.entities + " 实体 / " +
-          res.structure.triples + " 关系已重建" + fallback);
+    $("diffBox").innerHTML = res.diff ? renderDiff(res.diff) : "";
+    toast("正文已保存至 v" + res.content_version + "，旧方剂表与图谱已保留，可返回主工作台按需重新生成。");
   } catch (e) {
     toast("已确认，但重新读取失败：" + e.message + "；请手动刷新", true);
   }
@@ -2383,19 +2467,27 @@ async function previewImpact() {
     const res = await api("/api/pages/" + encodeURIComponent(S.pageId) + "/collation/preview", {
       method: "POST", body: JSON.stringify({ changes: changes }),
     });
-    const fallback = res.extraction_mode === "hybrid_fallback"
-      ? '<p class="empty-line">模型复核未完成，本次显示规则抽取预览。</p>' : "";
-    $("diffBox").innerHTML = fallback + renderDiff(res.diff) +
-      '<div class="empty-line">受影响：实体 ' + (res.affected.entity_count || 0) +
-      " · 关系 " + (res.affected.triple_count || 0) + " · 未确认 " + (res.affected.unresolved_count || 0) +
-      " · 表单元格 " + (res.affected.table_cells || 0) + "（确认后按修订文本重抽取）</div>";
+    const affected = res.affected || {}, refs = new Set((res.changes || changes).flatMap(c => [c.block_ref, c.line_id]).filter(Boolean));
+    const cells = [];
+    for (const [ti, table] of (S.ocr?.tables || []).entries()) {
+      const rows = table.rows || [];
+      for (let ri = 0; ri < rows.length; ri++) for (let ci = 0; ci < rows[ri].length; ci++) {
+        const cellRefs = [table.cell_refs?.[ri]?.[ci], ...(table.cell_refs_multi?.[ri]?.[ci] || [])];
+        if (cellRefs.some(ref => refs.has(ref))) cells.push(`表 ${ti + 1}，行 ${ri + 1}，列 ${ci + 1}：${rows[ri][ci] ?? ""}`);
+      }
+    }
+    const list = (title, count, items) => '<div><b>' + esc(title) + '（' + esc(count) + '）</b>' + (items.length ? '<ul>' + items.map(item => '<li>' + esc(typeof item === "string" ? item : Object.values(item).filter(Boolean).join(" · ")) + '</li>').join('') + '</ul>' : '<div class="empty-line">暂无明细</div>') + '</div>';
+    $("diffBox").innerHTML = (res.diff ? renderDiff(res.diff) : '') + '<div class="diffbox">' +
+      list('旧表单元格', affected.table_cells || 0, cells) + list('实体', affected.entity_count || 0, affected.entities || []) +
+      list('关系', affected.triple_count || 0, affected.triples || []) + list('未确认归属', affected.unresolved_count || 0, affected.unresolved || []) +
+      (res.note ? '<p>' + esc(res.note) + '</p>' : '') + '</div>';
     toast("影响预览已更新（未写入任何数据）");
   } catch (e) {
     toast("预览失败：" + e.message, true);
   } finally {
     S.preview = false;
     updateChangeSummary();
-    $("btnPreview").textContent = "预览重抽取影响";
+    $("btnPreview").textContent = "预览修订影响";
   }
 }
 
@@ -2586,6 +2678,10 @@ function bind() {
       });
       renderRight();
     };
+  });
+  $("crossDoseBox").addEventListener("click", ev => {
+    const button = ev.target.closest(".cross-dose-confirm");
+    if (button) confirmCrossPageSharedDose(button.dataset.candidate);
   });
   $("entBox").closest(".pane").addEventListener("click", ev => {
     const link = ev.target.closest("[data-source]");

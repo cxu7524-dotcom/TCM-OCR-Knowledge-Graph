@@ -84,6 +84,58 @@ class CacheIntegrationTests(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertEqual(list(self.path.parent.glob('*.tmp')), [])
 
+    def test_replace_permission_error_recovers_on_retry(self):
+        original_replace = book_knowledge.os.replace
+        with mock.patch.object(book_knowledge.os, 'replace') as replace, \
+             mock.patch.object(book_knowledge.time, 'sleep') as sleep:
+            def replace_then_publish(source, destination):
+                if replace.call_count == 1:
+                    raise PermissionError('busy')
+                return original_replace(source, destination)
+            replace.side_effect = replace_then_publish
+            result = book_knowledge.refresh_book_knowledge(self.book_id)
+        self.assertEqual(replace.call_count, 2)
+        sleep.assert_called_once_with(book_knowledge._REPLACE_RETRY_DELAYS[0])
+        self.assertEqual(json.loads(self.path.read_text(encoding='utf-8')), result)
+        self.assertEqual(result['book']['title'], self.book.title)
+        self.assertEqual(list(self.path.parent.glob('.knowledge-*.tmp')), [])
+
+    def test_replace_persistent_permission_error_falls_back_and_cleans_temp(self):
+        with mock.patch.object(book_knowledge.os, 'replace', side_effect=PermissionError('busy')) as replace, \
+             mock.patch.object(book_knowledge.time, 'sleep') as sleep, \
+             self.assertLogs('app.book_knowledge', level='WARNING'):
+            result = book_knowledge.refresh_book_knowledge(self.book_id)
+        expected = build_book_knowledge(store.read_knowledge_snapshot(self.book_id))
+        expected['cache_format_version'] = book_knowledge._FORMAT_VERSION
+        self.assertEqual(result, expected)
+        self.assertEqual(replace.call_count, len(book_knowledge._REPLACE_RETRY_DELAYS) + 1)
+        self.assertEqual(sleep.call_count, len(book_knowledge._REPLACE_RETRY_DELAYS))
+        self.assertFalse(self.path.exists())
+        self.assertEqual(list(self.path.parent.glob('.knowledge-*.tmp')), [])
+
+    def test_replace_retry_discards_stale_candidate_when_revision_advances(self):
+        original_replace = book_knowledge.os.replace
+        candidates = []
+        def replace(source, destination):
+            candidates.append(Path(source))
+            if len(candidates) == 1:
+                raise PermissionError('busy')
+            self.assertFalse(candidates[0].exists())
+            return original_replace(source, destination)
+        def advance_revision(delay):
+            store.update_book(self.book_id, title='Updated title')
+        with mock.patch.object(book_knowledge.os, 'replace', side_effect=replace) as replace_mock, \
+             mock.patch.object(book_knowledge.time, 'sleep', side_effect=advance_revision) as sleep:
+            result = book_knowledge.refresh_book_knowledge(self.book_id)
+        sleep.assert_called_once_with(book_knowledge._REPLACE_RETRY_DELAYS[0])
+        self.assertEqual(replace_mock.call_count, 2)
+        self.assertNotEqual(candidates[0], candidates[1])
+        self.assertEqual(result['knowledge_revision'], store.get_knowledge_revision(self.book_id))
+        self.assertGreater(result['knowledge_revision'], 0)
+        self.assertEqual(result['book']['title'], 'Updated title')
+        self.assertEqual(json.loads(self.path.read_text(encoding='utf-8')), result)
+        self.assertEqual(list(self.path.parent.glob('.knowledge-*.tmp')), [])
+
     def _paused_refresh(self, action):
         started, resume = threading.Event(), threading.Event()
         original = book_knowledge.build_book_knowledge

@@ -82,6 +82,8 @@ def text_formula_tables(extraction: dict, printed_tables: list[dict], blocks: li
         scopes = [['无', '无', '无']]
         details = [[None, None, None]]
         row_processing = [None]
+        row_condition = [None]
+        row_roles = ['标题']
         name = formula['name_field']
         for line in formula['rows']:
             fields = [name, line['herb'], line['dose']]
@@ -94,15 +96,24 @@ def text_formula_tables(extraction: dict, printed_tables: list[dict], blocks: li
                            '配伍上下文' if field.get('evidence_context') else '无'
                            for field in fields])
             processing = line.get('processing')
-            details.append([_field_detail(name), _field_detail(line['herb']),
+            condition = _field_detail(line['condition']) if line.get('condition') else None
+            role = line.get('role') or ('addition' if condition else 'base')
+            herb_detail = _field_detail(line['herb'])
+            if condition:
+                herb_detail.update(condition=condition, role=role)
+            details.append([_field_detail(name), herb_detail,
                             _field_detail(line['dose'], processing)])
             row_processing.append(processing)
+            row_condition.append(condition)
+            row_roles.append(role)
         refs = [[cell[0] if cell else '' for cell in line] for line in multi]
         filled = sum(bool(str(c or '').strip()) for row in rows for c in row)
         located = sum(bool(c) for row in multi for c in row)
         out.append({'table_id': table_id, 'page_id': page_id, 'source_type': '正文抽取',
                     'rows': rows, 'cell_refs': refs, 'cell_refs_multi': multi,
                     'cell_statuses': statuses, 'cell_ref_scopes': scopes, 'field_details': details, 'row_processing': row_processing,
+                    'row_condition': row_condition, 'row_roles': row_roles,
+                    'entry_id': formula.get('entry_id', ''),
                     'continuation': formula.get('continuation', ''), 'start_cue': cue,
                     'source_hash': source_hash_of(page_id, identity), 'is_demo': bool(is_demo),
                     'refs_source': '正文出处',

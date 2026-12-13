@@ -7,16 +7,13 @@ from typing import Any, Iterable, Sequence
 
 from app.schemas import Block
 from ocr.normalize import normalize_text
-from .formula_segments import _Stream, _herb_hits, extract_formula_candidates
+from .formula_segments import _ALIASES, _Stream, _herb_hits, extract_formula_candidates
 from .rules import _DOSE_TAIL_R, _resolve_herb
 from .schema import DOSE_RE, PROCESSING_TERMS
 
-# 古籍原书写法未完全覆盖在现有词表中；不改变全局术语表。
-_ALIASES = tuple(normalize_text(t) for t in (
-    '芍藥', '正白苓', '吳茱萸', '良薑', '殭蠶', '正嫩烏藥', '真鴉片', '石草霜', '西牛黃', '麝香',
-))
 _RANGE_END = r'[一二三四五六七八九十\d]{1,4}(?:两|钱|分|厘|枚|片|升|合|斤|勺|盏|钟|盅|铢)\s*半?'
-_DOSE = re.compile(r'(?:各\s*)?(?:等分|少[許许]|少量|自\s*' + DOSE_RE + r'\s*可(?:以)?加至\s*(?:' + DOSE_RE + r'|' + _RANGE_END + r')|' + DOSE_RE + r')')
+_SHARED = re.compile(r'(?:(?:以上|已上|余|餘)?各|俱)\s*')
+_DOSE = re.compile(r'(?:' + _SHARED.pattern + r')?(?:等分|少[許许]|少量|自\s*' + DOSE_RE + r'\s*可(?:以)?加至\s*(?:' + DOSE_RE + r'|' + _RANGE_END + r')|' + DOSE_RE + r')')
 _AMBIGUOUS = re.compile(r'[?？□�〔〕\[\]◯〇]|不[明清]|模糊')
 _AUTO_CONFIDENCE = 0.90
 # 不以宽泛的“共為”或单独“水”作为完整结束证据。
@@ -28,17 +25,16 @@ _ALLOWED_GAP = re.compile(r'^[\s，。、；:：,;()（）_\-·•]*(?:' + _PROC
 
 
 def _herbs(text: str) -> list[dict[str, Any]]:
-    raw = [(p, p + len(term), '词典') for p, term in _herb_hits(text)]
-    for term in _ALIASES:
-        for m in re.finditer(re.escape(term), text):
-            raw.append((m.start(), m.end(), '原书写法'))
+    raw = [(p, p + len(term), '原书写法' if term in _ALIASES else '词典')
+           for p, term in _herb_hits(text)]
     # 复用既有药量规则的词典外候选，但明确标待核，不悄然当作确认药名。
     dose_ranges = [(m.start(), m.end()) for m in _DOSE.finditer(text)]
     for m in _DOSE_TAIL_R.finditer(text):
         term, kind = _resolve_herb(m.group(1))
         if kind == 'rules_dose_ctx' and term:
             start = m.start(1) + m.group(1).rfind(term)
-            if any(a <= start < b for a, b in dose_ranges):
+            if (any(a <= start < b for a, b in dose_ranges)
+                    or any(a < start + len(term) and start < b for a, b, _ in raw)):
                 continue
             raw.append((start, start + len(term), '药量上下文待核'))
     raw.sort(key=lambda x: (x[0], -(x[1] - x[0]),
@@ -262,6 +258,7 @@ def extract_formula_rows(blocks: Iterable[Block], candidates: Sequence[dict] | N
                 and not (verified_complete and b.conf == 0)}
     block_map = {b.block_ref or b.line_id: b for b in blocks if isinstance(b, Block)}
     spans = _normalized_segments(stream)
+    block_ends = {part['end'] for part in stream.parts}
     groups = []
     for candidate in candidates:
         if candidate.get('page_id') != stream.page_id:
@@ -317,18 +314,19 @@ def extract_formula_rows(blocks: Iterable[Block], candidates: Sequence[dict] | N
                 dose_uncertain = _intersects(a + ds, a + de, uncertain_ranges)
             else:
                 continue
-            shared = matched.startswith('各') or matched == '等分'
+            shared = bool(_SHARED.match(matched)) or matched == '等分'
             assigned = list(unassigned) if shared else [idx]
             # 未注明“各”时不能把前面的无剂量药味随意归给最后药味。
-            if shared:
-                unassigned.clear()
-            else:
-                unassigned.clear()
+            unassigned.clear()
+            # 量值完整收在列尾，下一列的残字不污染本列；若疑为跨列的半钱或余数则仍待核。
+            if (after and src['normalized_range'][1] in block_ends
+                    and not re.match(r'[\s，、]*[半一二三四五六七八九十百\d牛华華?？□�]', after)):
+                after = ''
             is_unsure = (not _ALLOWED_GAP.fullmatch(before) or not _ALLOWED_GAP.fullmatch(after)
                          or _AMBIGUOUS.search(segment)
                          or _uncertain(src, low_refs, block_map, low_confidence) or dose_uncertain)
             raw_dose = src['text'].strip()
-            shown = re.sub(r'^各\s*', '', raw_dose) if matched.startswith('各') else raw_dose
+            shown = _SHARED.sub('', raw_dose, count=1) if _SHARED.match(matched) else raw_dose
             for target in assigned:
                 rows[target]['dose'] = {'value': '待核' if is_unsure else shown,
                                         'status': '待核' if is_unsure else '已识别',

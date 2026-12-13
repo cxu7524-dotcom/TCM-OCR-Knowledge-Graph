@@ -372,7 +372,7 @@ def extract_entities(blocks: Iterable[Block], is_demo: bool = True) -> List[Enti
         for b in blocks:
             if not isinstance(b, Block):
                 continue
-            text = b.text_norm or b.text
+            text = normalize_text(b.text) if not b.text_norm or b.text_norm == b.text else b.text_norm
             if not text:
                 continue
 
@@ -506,6 +506,7 @@ def _candidate_triples_audited(blocks: Iterable[Block],
     from .formula_segments import _Stream, extract_entry_scopes, extract_formula_candidates
     from .formula_rows import extract_formula_rows, _ALIASES
     from .segment_composition import extract_composition, EQUIV
+    from .rule_scope import bind_page
     from ocr.normalize import normalize_text
 
     pages: Dict[str, List[Block]] = {}
@@ -532,6 +533,7 @@ def _candidate_triples_audited(blocks: Iterable[Block],
                 for s in source['sources']]
 
     for page_id in sorted(pages):
+        page_start = len(out)
         page = sorted(pages[page_id], key=lambda b: (b.reading_order, b.line_id, b.block_ref))
         scopes = extract_entry_scopes(page)
         seg_res = extract_formula_candidates(page)
@@ -648,7 +650,7 @@ def _candidate_triples_audited(blocks: Iterable[Block],
         subject: Optional[Tuple[str, str]] = None
         title_index = 0
         for b in page:
-            text = b.text_norm or b.text
+            text = normalize_text(b.text) if not b.text_norm or b.text_norm == b.text else b.text_norm
             if not text:
                 continue
             part = parts.get(b.line_id)
@@ -731,9 +733,16 @@ def _candidate_triples_audited(blocks: Iterable[Block],
                             out.append(_triple(contra_owner, '禁忌', word, b, is_demo, contra_rule))
                         else:
                             skip(b, '禁忌', word, '本页此前没有主体，不强行归属')
+        out[page_start:] = bind_page(stream, entries, rows_res['formulas'], out[page_start:], is_demo)
+        if entries and '加' in stream.norm:
+            from .rule_continuation import local_addition_edges
+            links, issues = local_addition_edges(stream, entries, is_demo)
+            out.extend(links)
+            skipped.extend(issues)
     unique = {}
     for triple in out:
-        key = (triple.page_id, triple.line_id, triple.head, triple.relation, triple.tail)
+        key = (triple.page_id, triple.entry_id, triple.line_id, triple.head, triple.relation, triple.tail,
+               triple.qualifier, triple.ingredient_position())
         unique.setdefault(key, triple)
     return list(unique.values()), skipped
 
@@ -741,9 +750,8 @@ def _candidate_triples_audited(blocks: Iterable[Block],
 def extract_all(blocks: Iterable[Block],
                 is_demo: bool = True) -> Tuple[List[Entity], List[Triple]]:
     """便捷入口：一次拿到实体与候选三元组（is_demo 默认 True，保持向后兼容）。"""
-    items = list(blocks)
-    return (extract_entities(items, is_demo=is_demo),
-            candidate_triples(items, is_demo=is_demo))
+    entities, triples, _ = extract_all_audited(blocks, is_demo=is_demo)
+    return entities, triples
 
 
 def extract_all_audited(blocks: Iterable[Block],
@@ -756,4 +764,6 @@ def extract_all_audited(blocks: Iterable[Block],
     """
     items = list(blocks)
     triples, skipped = _candidate_triples_audited(items, is_demo)
-    return extract_entities(items, is_demo=is_demo), triples, skipped
+    from .rule_scope import bind_entities
+    entities = bind_entities(extract_entities(items, is_demo=is_demo), triples, items)
+    return entities, triples, skipped

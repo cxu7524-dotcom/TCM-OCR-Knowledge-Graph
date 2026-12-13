@@ -24,6 +24,41 @@
   --shadow-md: 0 8px 26px rgba(55, 38, 14, .15);
 }
 
+.diagnostic-panel {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--paper-2);
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.diagnostic-legend { display: flex; flex-wrap: wrap; gap: 5px 12px; }
+.diagnostic-legend label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.diagnostic-legend input { margin: 0; accent-color: var(--qing); }
+.diagnostic-swatch { width: 11px; height: 11px; border: 2px solid currentColor; border-radius: 2px; }
+.diagnostic-swatch.normal, .diagnostic-box.normal { color: #27825b; }
+.diagnostic-swatch.raw, .diagnostic-box.raw { color: #2474b5; }
+.diagnostic-swatch.warning, .diagnostic-box.warning { color: #d27a16; }
+.diagnostic-swatch.annotation, .diagnostic-box.annotation { color: #8a4caf; }
+.diagnostic-swatch.review, .diagnostic-box.review { color: #c63f38; }
+.diagnostic-swatch.missing, .diagnostic-box.missing { color: #b34819; }
+.diagnostic-swatch.character, .diagnostic-box.character { color: #18758a; }
+.diagnostic-hint { margin: 6px 0 0; }
+.diagnostic-detail { margin-top: 6px; max-height: 150px; overflow: auto; overflow-wrap: anywhere; }
+.diagnostic-detail div { display: flex; gap: 4px; }
+.diagnostic-detail b { flex: 0 0 auto; }
+#diagnosticLayer { position: absolute; inset: 0; pointer-events: none; }
+#diagnosticLayer button.diagnostic-box {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 0;
+  border: 2px solid currentColor;
+  border-radius: 2px;
+  background: transparent;
+  pointer-events: auto;
+  cursor: pointer;
+}
+#diagnosticLayer button.diagnostic-box:hover, #diagnosticLayer button.diagnostic-box:focus-visible { background: rgba(255, 255, 255, .25); outline: 2px solid currentColor; }
+
 header.topbar {
   flex: 0 0 auto;
   display: flex;

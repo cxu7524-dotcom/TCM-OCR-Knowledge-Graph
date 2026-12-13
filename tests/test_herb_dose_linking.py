@@ -2,7 +2,7 @@ import unittest
 import inspect
 
 from app.schemas import Block
-from extract.llm_validate import validate_candidates
+from extract.llm_validate import validate_candidates, is_administration_dose_context, is_corrupted_dose_text
 from ocr.normalize import normalize_text
 
 
@@ -16,6 +16,14 @@ def entity(ident, name, typ, b):
 
 
 class HerbDoseTests(unittest.TestCase):
+    def test_dose_context_boundaries_and_ocr_patterns(self):
+        text = '甘草二錢，每服三錢。川附子一錢半'
+        for dose, expected in [('二錢', False), ('三錢', True), ('一錢半', False)]:
+            start = text.index(dose)
+            self.assertEqual(is_administration_dose_context(text, start, start + len(dose)), expected)
+        for dose in ('入分', '五务', '五務', '二雨', '二丙', '雨二', '二錢-'):
+            self.assertTrue(is_corrupted_dose_text(dose))
+
     def evaluate(self, text='即前方加川附子製一錢半', *, title_text='附子理中湯', extras=(), second_block=None, enabled=True):
         title = block('p1', 1, title_text, 'title')
         body = block('p2', 1, text)

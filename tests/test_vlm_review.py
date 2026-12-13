@@ -41,6 +41,141 @@ def transport_result(obj):
 
 
 class VlmReviewTests(unittest.TestCase):
+    def test_suspects_crop_and_blind_guard(self):
+        b = block('target', '甘草一錢', [30, 60, 50, 100], .99)
+        b.kind = 'title'
+        left = block('left', '普通', [10, 60, 20, 100], .99)
+        right = block('right', '普通', [54, 60, 64, 100], .99)
+        suspects = [{'line_id': 'target', 'kind': 'typo', 'suggested_text': '锚定文本'},
+                    {'block_ref': b.block_ref, 'kind': 'omission'}]
+        row = select_vlm_candidates([left, b, right], (200, 100), extra_suspects=suspects)[0]
+        self.assertEqual(row['priority_score'], 330)
+        self.assertTrue(row['expand_for_omission'])
+        self.assertEqual(set(row['trigger_reasons']), {'llm_suspect_ocr', 'llm_suspect_omission'})
+        image = Image.new('RGB', (100, 200))
+        bounds, _ = crop_block_for_vlm(image, b, [left, b, right], expand_for_omission=True)
+        self.assertEqual(bounds, [25, 20, 52, 140])
+        calls = []
+        def send(payload):
+            calls.append(payload)
+            return transport_result({'transcript': '甘草二錢', 'needs_review': False, 'confidence': .9})
+        with writable_tempdir() as tmp:
+            _, audit = run_vlm_review(image, [left, b, right], extra_suspects=suspects,
+                                      prompt_mode='blind_compare', cache_dir=tmp, transport=send)
+            serialized = json.dumps(calls[0], ensure_ascii=False)
+            self.assertNotIn(b.text, serialized)
+            self.assertNotIn('原 OCR 文本', serialized)
+            self.assertNotIn('锚定文本', serialized)
+            self.assertEqual(audit[0]['fallback_reason'], 'dose_mutation_requires_review')
+            self.assertTrue(audit[0]['expand_for_omission'])
+            self.assertTrue(audit[0]['requires_manual_review'])
+            run_vlm_review(image, [left, b, right], extra_suspects=suspects,
+                           cache_dir=tmp, transport=send)
+            self.assertEqual(len(calls), 2)
+        with self.assertRaises(ValueError):
+            run_vlm_review(image, [], prompt_mode='bad')
+
+    def test_ab_guardrails(self):
+        from tools.eval_vlm_suspect_ab import compare_vlm_arms, render_ab_report
+        from copy import deepcopy
+        baseline = {scope: {'indication': {'f1': .8}, 'composition': {'f1': .7}}
+                    for scope in ('end_to_end', 'in_ocr')}
+        baseline['added_wrong'] = 1
+        candidate = deepcopy(baseline)
+        self.assertTrue(compare_vlm_arms(baseline, candidate)['guardrail_passed'])
+        candidate['in_ocr']['indication']['f1'] = .7
+        self.assertFalse(compare_vlm_arms(baseline, candidate)['guardrail_passed'])
+        candidate = deepcopy(baseline); candidate['added_wrong'] = 2
+        report = compare_vlm_arms(baseline, candidate)
+        self.assertFalse(report['guardrail_passed'])
+        self.assertIn('added_wrong_increase', render_ab_report(report))
+
+    def test_clean_short_title_competes_with_split_disagreement(self):
+        title = block('title', '通關散', [0, 0, 25, 85], .8796)
+        title.text_original = title.text
+        split = block('split', '土寓巴海不止', [40, 0, 76, 100], .94)
+        split.text_original = '吐瀉不止'
+        split.segments = [{'seg_type': 'dual_left', 'conf': .3985}]
+        normal = block('normal', '正文', [90, 0, 126, 50], .98)
+        rows = select_vlm_candidates([title, split, normal], (100, 130))
+        self.assertEqual([row['line_id'] for row in rows], ['split'])
+        title.conf = .68
+        self.assertTrue(select_vlm_candidates([title], (100, 130)))
+
+    def test_recover_false_split_only_with_matching_baseline(self):
+        for baseline, expected in [('吐瀉不止摇頭', True), ('吐血不止摇頭', False)]:
+            with self.subTest(baseline=baseline):
+                b = block(text='土寓巴海不止摇頭')
+                b.text_original = baseline
+                b.segments = [
+                    dict(seg_type='dual_right', group_id='g', text='土寓', bbox=[16, 0, 30, 50], conf=.76),
+                    dict(seg_type='dual_left', group_id='g', text='巴海', bbox=[1, 0, 16, 50], conf=.40),
+                    dict(seg_type='large', text='不止摇頭', bbox=[1, 51, 30, 100]),
+                ]
+                review = dict(block_ref=b.block_ref, applied=True, before_ocr=b.text, applied_ocr='吐瀉不止搖頭')
+                pipeline._apply_vlm_audit([b], [review])
+                self.assertEqual(review['applied'], expected)
+                self.assertEqual(''.join(s['text'] for s in b.segments), b.text)
+                self.assertEqual(b.text_original, baseline)
+                if expected:
+                    self.assertEqual(b.segments[0]['bbox'], [1, 0, 30, 50])
+                    self.assertEqual(b.text, '吐瀉不止搖頭')
+                else:
+                    self.assertEqual(len(b.segments), 3)
+
+    def test_vlm_connection_status(self):
+        from ocr.vlm_review import vlm_connection_status
+        for base, model, key, configured, local in [
+            ('', '', '', False, False), ('http://example.com', 'm', 'secret-key', False, False),
+            ('https://example.com/v1', 'cloud', 'secret-key', True, False),
+            ('http://127.0.0.1:11434/v1', 'local', 'secret-key', True, True),
+        ]:
+            with self.subTest(base=base), patch.dict(os.environ, {
+                'TCM_VLM_BASE_URL': base, 'TCM_VLM_MODEL': model, 'TCM_VLM_API_KEY': key
+            }):
+                result = vlm_connection_status()
+                self.assertEqual(set(result), {'configured', 'model', 'is_local', 'note'})
+                self.assertEqual((result['configured'], result['is_local']), (configured, local))
+                self.assertEqual(result['model'], model if configured else '')
+                self.assertNotIn('secret-key', json.dumps(result, ensure_ascii=False))
+
+    def test_review_ocr_with_vlm_on_demand(self):
+        b = block(text='甘草凡列')
+        b.segments = [{'text': '甘草'}, {'text': '凡列'}]
+        b.text_original = '原始基线'
+        original = OCRResult(page_id='p', blocks=[b], source_hash='old')
+        snapshot = original.to_dict()
+        with writable_tempdir() as tmp:
+            img_path = str(Path(tmp) / 'page.png')
+            Image.new('RGB', (100, 100), 'white').save(img_path)
+            cfg = replace(pipeline.CONFIG.ocr, vlm_review_enabled=False, vlm_review_cache_dir=tmp)
+            with patch.object(pipeline, 'CONFIG', replace(pipeline.CONFIG, ocr=cfg)), patch.dict(os.environ, {
+                'TCM_VLM_BASE_URL': '', 'TCM_VLM_MODEL': '', 'TCM_VLM_API_KEY': ''
+            }):
+                reviewed = pipeline.review_ocr_with_vlm(original, img_path, transport=lambda p: transport_result(response('甘草凡例')))
+                self.assertEqual(reviewed.blocks[0].text, '甘草凡例')
+                self.assertEqual(''.join(x['text'] for x in reviewed.blocks[0].segments), '甘草凡例')
+                self.assertTrue(reviewed.blocks[0].segments[1]['vlm_reviewed'])
+                self.assertEqual(reviewed.blocks[0].text_original, '原始基线')
+                self.assertNotEqual(reviewed.blocks[0].source_hash, b.source_hash)
+                self.assertNotEqual(reviewed.source_hash, original.source_hash)
+                self.assertIn('核验 1 块，采纳 1 块', reviewed.notes[-1])
+                self.assertEqual(original.to_dict(), snapshot)
+                safe = OCRResult(page_id='p', blocks=[block(text='普通文字', conf=.99)])
+                no_candidates = pipeline.review_ocr_with_vlm(safe, img_path)
+                self.assertEqual((no_candidates.vlm_review_status, no_candidates.vlm_review_audit), ('completed', []))
+                self.assertEqual(no_candidates.blocks[0].text, safe.blocks[0].text)
+                bad = OCRResult(page_id='p', blocks=[block(text='甘草凡列')])
+                bad.blocks[0].segments = [{'text': '不匹配'}]
+                fallback = pipeline.review_ocr_with_vlm(bad, img_path, transport=lambda p: transport_result(response('甘草凡例')))
+                self.assertEqual(fallback.vlm_review_audit[0]['fallback_reason'], 'segment_alignment_failed')
+                self.assertEqual(fallback.blocks[0].text, bad.blocks[0].text)
+                skipped = pipeline.review_ocr_with_vlm(original, img_path)
+                self.assertEqual(skipped.vlm_review_status, 'skipped')
+                self.assertEqual(skipped.blocks[0].text, b.text)
+                with self.assertRaisesRegex(ValueError, 'image unavailable'):
+                    pipeline.review_ocr_with_vlm(original, str(Path(tmp) / 'missing.png'))
+
     def test_targeted_triggers_and_focus(self):
         b = block(text='雨二', bbox=[10, 10, 40, 70], conf=.99)
         row = select_vlm_candidates([b], (1200, 100))[0]
@@ -120,7 +255,33 @@ class VlmReviewTests(unittest.TestCase):
                 got = apply_vlm_guard(before, r)
                 self.assertFalse(got['applied']); self.assertEqual(got['fallback_reason'], reason); self.assertEqual(got['applied_ocr'], before)
         self.assertEqual(apply_vlm_guard('甘草兩錢', response('甘草两钱'))['fallback_reason'], 'variant_only')
-        self.assertTrue(apply_vlm_guard('甘草黃芩', response('甘草黃連'))['applied'])
+        displaced=apply_vlm_guard('甘草黃芩', response('甘草黃連'))
+        self.assertFalse(displaced['applied'])
+        self.assertTrue(displaced['requires_manual_review'])
+        self.assertTrue(apply_vlm_guard('凡列小見', response('凡列小兒'))['applied'])
+
+    def test_manual_review_grading(self):
+        for before, after in [('二雨', '二兩'), ('雨二', '二兩'), ('雨三', '三兩'), ('入各', '各八'), ('各入', '各八'), ('五务', '五分')]:
+            with self.subTest(before=before):
+                result = apply_vlm_guard(before, response(after))
+                self.assertTrue(result['applied'])
+                self.assertTrue(result['dose_mutation'])
+                self.assertFalse(result['requires_manual_review'])
+        for before, after, reason in [('甘草三錢', '甘草二錢', 'dose_mutation_requires_review'),
+                                      ('甘草一斤', '甘草一盞', 'dose_mutation_requires_review'),
+                                      ('甘草', '甘草桂枝', 'herb_insertion_requires_review')]:
+            with self.subTest(before=before):
+                result = apply_vlm_guard(before, response(after))
+                self.assertFalse(result['applied'])
+                self.assertEqual(result['applied_ocr'], before)
+                self.assertEqual(result['fallback_reason'], reason)
+                self.assertTrue(result['requires_manual_review'])
+                self.assertEqual(result['proposed_ocr'], after)
+        displaced=apply_vlm_guard('甘草黃芩', response('甘草黃連'))
+        self.assertFalse(displaced['applied'])
+        self.assertTrue(displaced['requires_manual_review'])
+        self.assertTrue(apply_vlm_guard('凡列小見', response('凡列小兒'))['applied'])
+        self.assertTrue(apply_vlm_guard('甘草三錢', response('甘草二錢'), allow_dose_mutation=True)['applied'])
 
     def test_guard_punctuation(self):
         unchanged = apply_vlm_guard('甘草黃芩', response('甘草，黃芩。'))
@@ -131,13 +292,13 @@ class VlmReviewTests(unittest.TestCase):
         self.assertFalse(variant['applied'])
         self.assertEqual(variant['fallback_reason'], 'variant_only')
 
-        corrected = apply_vlm_guard('甘草黃芩', response('甘草，黃连。'))
+        corrected = apply_vlm_guard('甘草凡列', response('甘草，凡例。'))
         self.assertTrue(corrected['applied'])
-        self.assertEqual(corrected['applied_ocr'], '甘草黃连')
+        self.assertEqual(corrected['applied_ocr'], '甘草凡例')
 
-        existing = apply_vlm_guard('甘草，黃芩', response('甘草，黃连。'))
+        existing = apply_vlm_guard('甘草，凡列', response('甘草，凡例。'))
         self.assertTrue(existing['applied'])
-        self.assertEqual(existing['applied_ocr'], '甘草，黃连。')
+        self.assertEqual(existing['applied_ocr'], '甘草，凡例。')
         self.assertEqual(apply_vlm_guard('甘草', response('，。'))['fallback_reason'], 'empty_or_multiline')
 
     def test_crop_neighbours(self):
@@ -166,9 +327,9 @@ class VlmReviewTests(unittest.TestCase):
                 self.assertEqual('jiazhu_or_ocr_anomaly' in reasons, expected)
 
     def test_cache_and_errors(self):
-        im = Image.new('RGB', (100, 100)); b = block(); calls = []
+        im = Image.new('RGB', (100, 100)); b = block(text='甘草凡列'); calls = []
         def mock(payload):
-            calls.append(payload); return transport_result(response('甘草黃連'))
+            calls.append(payload); return transport_result(response('甘草凡例'))
         with writable_tempdir() as tmp:
             status, first = run_vlm_review(im, [b], cache_dir=tmp, transport=mock)
             status2, second = run_vlm_review(im, [b], cache_dir=tmp, transport=mock)
