@@ -170,6 +170,15 @@ class CacheIntegrationTests(unittest.TestCase):
         self.assertEqual((result['knowledge_revision'], result['book']['title']), (1, '新版'))
         self.assertEqual(json.loads(self.path.read_text(encoding='utf-8'))['book']['title'], '新版')
 
+    def test_cache_path_rechecks_both_roots_after_concurrent_change(self):
+        other = self.path.with_name('different.json')
+        with mock.patch.object(store, '_within_root', side_effect=[self.path, other, self.path, self.path]):
+            self.assertEqual(book_knowledge._cache_path(self.book_id), self.path)
+        for pair in ([self.path, other], [None, None], [self.path, None], [None, self.path]):
+            with self.subTest(pair=pair), mock.patch.object(store, '_within_root', side_effect=pair * 2):
+                with self.assertRaises(ValueError):
+                    book_knowledge._cache_path(self.book_id)
+
     def test_unsafe_path_is_rejected(self):
         for book_id in ('../outside', '..', '', 'a\\b', '__unassigned__'):
             with self.subTest(book_id=book_id), self.assertRaises(ValueError):

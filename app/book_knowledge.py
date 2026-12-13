@@ -25,11 +25,16 @@ def _cache_path(book_id: str) -> Path:
     if (not isinstance(book_id, str) or book_id in ('', '.', '..', '__unassigned__')
             or '/' in book_id or '\\' in book_id or Path(book_id).name != book_id):
         raise ValueError('无效的书籍 ID')
-    path = store._within_root(store.PATHS.store_dir, f'books/{book_id}/knowledge.json')
-    book_path = store._within_root(store.PATHS.store_dir / 'books', f'{book_id}/knowledge.json')
-    if path is None or book_path is None or path != book_path:
-        raise ValueError('书籍缓存路径超出安全根目录')
-    return path
+    root = store.PATHS.store_dir
+    # 并发首次发布可能在两次 resolve 之间创建目录。重查时仍须同时满足两层目录约束。
+    for attempt in range(2):
+        path = store._within_root(root, f'books/{book_id}/knowledge.json')
+        book_path = store._within_root(root / 'books', f'{book_id}/knowledge.json')
+        if path is not None and path == book_path:
+            return path
+        if attempt == 0:
+            time.sleep(_REPLACE_RETRY_DELAYS[0])
+    raise ValueError('书籍缓存路径超出安全根目录')
 
 
 def _valid(payload, book_id, revision):
