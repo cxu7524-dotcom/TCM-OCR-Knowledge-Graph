@@ -1,0 +1,103 @@
+/* 识别主页的面板移动手柄与分隔条 */
+.pane-heading { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pane-heading .card-title::before { display: none; }
+:is(.pane-grip, .deck-grip) {
+  display: grid; place-items: center; flex: none; width: 22px; height: 28px;
+  border: 1px solid transparent; border-radius: 5px; cursor: grab;
+  color: #937649; background: transparent; padding: 0; touch-action: none;
+}
+:is(.pane-grip, .deck-grip)::before {
+  content: ""; width: 12px; height: 18px;
+  background: radial-gradient(circle, currentColor 1.35px, transparent 1.6px) 0 0 / 6px 6px;
+}
+:is(.pane-grip, .deck-grip):hover, :is(.pane-grip, .deck-grip):focus-visible, :is(.pane-grip, .deck-grip):active {
+  color: var(--cinnabar); background: var(--gold-soft); border-color: var(--line);
+}
+#knowledgeModeTabs { gap: 5px; padding-inline: 9px; justify-content: flex-start; }
+#knowledgeModeTabs #btnAskCurrentPage { margin-left: auto; }
+#qaDrawer .card-hd { gap: 5px; padding-inline: 9px; }
+#qaDrawer .hd-tools { margin-left: auto; }
+@container (max-width: 360px) {
+  #qaDrawer .hd-tools .badge { display: none; }
+}
+#viewRecognize .pane-split { display: none; }
+@media (min-width: 1051px) {
+  #viewRecognize.panes-ready { gap: 0; }
+  #viewRecognize.panes-ready .qa-drawer { transition: none; }
+  #viewRecognize.panes-ready .qa-handle { margin-left: 12px; }
+  #viewRecognize.panes-ready > .col-scan { min-width: 350px; }
+  #viewRecognize.panes-ready > :is(.col-struct, .qa-drawer) { min-width: 300px; }
+  #viewRecognize.panes-ready > .pane-sized { flex: var(--pane-weight) 1 0px; }
+  #viewRecognize .pane-split:not([hidden]) {
+    flex: 0 0 12px; cursor: col-resize; display: grid; place-items: center;
+    touch-action: none; user-select: none; border-radius: 4px;
+  }
+  .pane-split::before {
+    content: ""; width: 4px; height: 44px; border-radius: 6px; background: #c5ac7a;
+    transition: height .15s, background .15s;
+  }
+  .pane-split:is(:hover,:focus-visible,.moving)::before {
+    height: 72px; background: var(--cinnabar);
+  }
+  .pane-split:is(:hover,.moving) { background: #ad442011; }
+}
+#viewRecognize .pane-drop > .frame-card {
+  outline: 2px solid var(--cinnabar); outline-offset: -2px;
+  box-shadow: 0 0 0 3px #b3482022;
+}
+#viewRecognize .pane-origin { opacity: .7; }
+#viewRecognize.pane-dragging, #viewRecognize.pane-dragging * {
+  user-select: none; cursor: var(--pane-cursor) !important;
+}
+.pane-preview {
+  position: fixed; pointer-events: none; z-index: 120; padding: 7px 13px;
+  background: #302820; color: #fff5de; border: 1px solid var(--gold);
+  box-shadow: var(--shadow-md); font-size: 13px; border-radius: 6px;
+}
+#paneOptions {
+  border: 1px solid var(--gold); background: var(--paper-2); color: var(--ink);
+  border-radius: 9px; padding: 0; width: min(340px, 94vw); box-shadow: var(--shadow-md);
+}
+#paneOptions::backdrop { background: #1f190f55; }
+#paneOptions header { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; background: #302820; color: #fff5de; }
+#paneOptions h2 { font: 600 17px var(--serif); margin: 0; }
+#paneOptions form { display: grid; gap: 9px; padding: 15px; }
+#paneOptions form button { justify-content: center; padding-block: 8px; font-size: 13px; }
+
+/* 原图与选页区共用左栏，核对原文条跟随原图。 */
+.scan-reader { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+.scan-reader .scan-quote-bar { flex: none; border-top: 1px solid var(--line-soft); }
+#scanSplit {
+  flex: 0 0 12px; display: grid; place-items: center; cursor: row-resize;
+  touch-action: none; user-select: none; background: #f6eedc;
+}
+#scanSplit::before {
+  content: ""; width: 48px; height: 4px; border-radius: 4px;
+  background: #bca06b; transition: width .15s, background .15s;
+}
+#scanSplit:is(:hover, :focus-visible, .moving)::before { width: 78px; background: var(--cinnabar); }
+#scanSplit:focus-visible { outline: 2px solid var(--qing); outline-offset: -2px; }
+#scanDeck .scan-actions { padding-inline: 6px 10px; }
+#scanDeck .deck-grip { min-width: 20px; }
+#scanDeck .shelf-box:not(.expanded) {
+  display: flex; height: var(--strip-height); padding-block: 0; min-height: 0;
+}
+#scanDeck .shelf-box:not(.expanded) .scan-filmstrip { flex: 1; max-height: none; margin-bottom: 6px; min-height: 0; }
+#scanDeck .shelf-box:not(.expanded).strip-hidden { display: none; }
+#scanDeck.above .shelf-box.expanded { inset: 0 0 auto; border-top: 0; border-bottom: 2px solid var(--gold); }
+#scanDeck.above #toggleShelf::after { transform: rotate(135deg); margin-block: 0 3px; }
+#scanPane :is(.scan-reader,.scan-deck).row-target {
+  outline: 2px solid var(--cinnabar); outline-offset: -3px;
+}
+@container scan (max-width: 385px) {
+  #scanDeck .scan-actions { display: grid; grid-template-columns: auto repeat(2,minmax(0,1fr)); padding-inline: 4px 7px; }
+  #scanDeck .deck-grip { grid-row: span 2; align-self: stretch; height: auto; }
+}
+
+/* Retain the single-scan extraction option and diagnostic panel on short screens. */
+#scanDeck .scan-auto-extract { font-size: 11.5px; color: var(--ink-soft); }
+#scanDeck .scan-auto-extract[hidden] { display: none; }
+#scanReader #diagnosticPanel { max-height: 22cqh; overflow: auto; }
+@container scan (max-width: 385px) {
+  #scanDeck .scan-auto-extract { grid-column: 2 / -1; }
+}

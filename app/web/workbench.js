@@ -304,6 +304,28 @@ function renderLibrary() {
 }
 $("librarySearch").oninput = renderLibrary;
 
+function setScanShelf(open) {
+  $("toggleShelf").setAttribute("aria-expanded", String(open));
+  $("scanShelf").classList.toggle("expanded", open);
+  if (open) {
+    $("closeShelf").focus({ preventScroll: true });
+    $("scanFilmstrip").querySelector(".cur")?.scrollIntoView({ block: "nearest" });
+  }
+}
+$("toggleShelf").onclick = () => setScanShelf(!$("scanShelf").classList.contains("expanded"));
+$("closeShelf").onclick = () => {
+  setScanShelf(false);
+  $("toggleShelf").focus({ preventScroll: true });
+};
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && $("scanShelf").classList.contains("expanded") && !document.querySelector("dialog[open]")) {
+    $("closeShelf").click();
+  }
+});
+document.addEventListener("click", event => {
+  if ($("scanShelf").classList.contains("expanded") && !event.target.closest("#scanShelf, #toggleShelf, dialog")) setScanShelf(false);
+});
+
 function choosePage(event) {
   const button = event.target.closest("[data-page]");
   if (!button) return;
@@ -319,7 +341,13 @@ function choosePage(event) {
 $("libList").onclick = choosePage;
 $("scanFilmstrip").onclick = async event => {
   const star = event.target.closest("[data-star-page]");
-  if (!star) return choosePage(event);
+  if (!star) {
+    if (event.target.closest("[data-page]") && $("scanShelf").classList.contains("expanded")) {
+      $("closeShelf").click();
+      $("scanViewport").scrollIntoView({ block: "nearest" });
+    }
+    return choosePage(event);
+  }
   const id = star.dataset.starPage;
   const starKey = star.dataset.excerptStar;
   if (excerptStarKeys().has(starKey)) return toggleExcerptStar({ starKey });
@@ -802,6 +830,7 @@ function renderPage() {
   if (S.view === "reading") showPlainReading(p);
   const listedPage = S.pages.find(item => item.page_id === S.pageId);
   $("scanTitle").textContent = S.pageId ? (listedPage ? pageLabel(listedPage) + " · " : "") + displayName(p.id ? p : { page_id: S.pageId }) : "古籍扫描原图";
+  $("scanTitle").title = $("scanTitle").textContent;
   $("pageStatLine").textContent = p.id
     ? p.blocks.length + " 行 · " + (inBook ? p.entities.length + " 个实体" : p.tables.length + " 张表 · " + p.triples.length + " 条关系") : "";
   $("cntText").textContent = p.blocks.length;
@@ -831,9 +860,12 @@ function applyZoom() {
   const viewport = $("scanViewport");
   const width = p.width || 720;
   const height = p.height || 1000;
-  const fit = Math.min(Math.max(100, viewport.clientWidth - 20),
-    Math.max(100, viewport.clientHeight - 20) * width / height);
-  $("scanStage").style.width = Math.round(fit * S.zoom / 100) + "px";
+  const style = getComputedStyle(viewport);
+  const availableWidth = viewport.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const availableHeight = viewport.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+  if (availableWidth <= 0 || availableHeight <= 0) return;
+  const fit = Math.min(availableWidth, availableHeight * width / height);
+  $("scanStage").style.width = Math.floor(fit * S.zoom / 100) + "px";
   $("scanStage").style.aspectRatio = width + " / " + height;
   $("zoomLabel").textContent = S.zoom === 100 ? "适应 100%" : S.zoom + "%";
 }
@@ -872,7 +904,7 @@ function renderScan() {
     const [x1, y1, x2, y2] = b.bbox;
     const style = "left:" + x1 / p.width * 100 + "%;top:" + y1 / p.height * 100 +
       "%;width:" + (x2 - x1) / p.width * 100 + "%;height:" + (y2 - y1) / p.height * 100 + "%";
-    return '<button type="button" class="bbox" data-line="' + esc(b.line_id) + '" style="' + style +
+    return '<button type="button" class="bbox' + (x2 / p.width < 0.12 ? " at-left" : "") + '" data-line="' + esc(b.line_id) + '" style="' + style +
       '" title="' + esc(b.text) + '"><span class="btag">' + esc(b.line_id) +
       '</span><span class="vtxt">' + esc(b.text) + "</span></button>";
   }).join("");
@@ -1060,7 +1092,10 @@ function newRequestId() {
 function renderRecognitionQueue() {
   const editedNumbers = new Map(Array.from($("recognitionQueueList").querySelectorAll("[data-queue-item]"))
     .map(row => [row.dataset.queueItem, row.querySelector("[data-page-number]")?.value]));
-  $("recognitionQueueStatus").textContent = recognitionQueue.length ? "共 " + recognitionQueue.length + " 项" : "队列为空";
+  const failures = recognitionQueue.filter(item => item.status === "failed").length;
+  const pending = recognitionQueue.filter(item => ["waiting", "running"].includes(item.status)).length;
+  $("recognitionQueueStatus").textContent = "共 " + recognitionQueue.length + " 项" +
+    (pending ? " · 待完成 " + pending : "") + (failures ? " · 失败 " + failures + "，可重试" : "");
   $("recognitionQueueList").innerHTML = recognitionQueue.map(item => {
     const labels = { waiting: "等待", running: "识别中", success: "成功", failed: "失败" };
     const summary = item.result?.page_summary, bookSummary = item.result?.book_summary;
@@ -1258,7 +1293,7 @@ $("btnPopUpload").onclick = () => {
   switchView("recognize");
   $("fileInput").click();
 };
-$("dropzone").onclick = e => { if (e.target.closest("#dropzoneImportBook")) return; if (e.target !== $("fileInput")) $("fileInput").click(); };
+$("dropzone").onclick = e => { if (e.target !== $("fileInput")) $("fileInput").click(); };
 $("dropzone").onkeydown = e => {
   if (e.target === $("dropzone") && ["Enter", " "].includes(e.key)) {
     e.preventDefault();
@@ -1428,6 +1463,7 @@ function renderBatchDeleteList() {
 
 async function openBatchDeleteDialog() {
   closeLibrary();
+  if ($("scanShelf")?.classList.contains("expanded")) setScanShelf(false);
   batchDel.selected.clear();
   batchDel.lastIndex = -1;
   batchDel.loading = true;
