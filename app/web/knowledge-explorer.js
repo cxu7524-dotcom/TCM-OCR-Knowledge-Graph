@@ -4,31 +4,57 @@
 
   const aliases = new Map(Object.entries({
     '方剂': '方劑', '药材': '中藥', '藥材': '中藥', '中药': '中藥', '症状': '症狀', '病证': '病證', '证候': '病證',
-    '脉象': '脈象', '病因病机': '病因病機', '医家': '醫家', '著作': '著作', '剂型用法': '劑型用法', '用法': '劑型用法',
-    '度量单位': '度量單位', '剂量': '度量單位', '劑量': '度量單位', '臟腑經絡': '臟腑經絡', '脏腑经络': '臟腑經絡',
+    '脉象': '脈象', '舌象': '舌象', '病因病机': '病因病機', '医家': '醫家', '著作': '著作',
+    '剂型用法': '劑型用法', '用法': '劑型用法', '度量单位': '度量單位', '剂量': '度量單位', '劑量': '度量單位',
+    '臟腑經絡': '臟腑經絡', '脏腑经络': '臟腑經絡', '部位': '部位',
     '归经': '歸經', '炮制': '炮製', '出处页': '出處頁', '实体': '實體',
     '醫案/患者': '醫案／患者', '医案/患者': '醫案／患者', '患者': '醫案／患者'
   }));
+
+  // [dayColor, nightColor] — high-contrast semantic palette for both Xuan-paper and Dark-Ink modes
   const colors = {
-    病因病機: ['#a34c29', '#f59260'], 病證: ['#9c352e', '#ff8e7f'], 症狀: ['#945220', '#ffc178'],
-    脈象: ['#826015', '#f2d576'], 治法: ['#22716c', '#69d0c2'], 方劑: ['#285e86', '#7bbcf4'],
-    中藥: ['#3e6a38', '#89d085'], 劑型用法: ['#586170', '#b9c4d2'], 度量單位: ['#704ab5', '#c1a4f2'],
-    主治: ['#a04431', '#ffa08d'], 功效: ['#087b78', '#64d6c8'], 性味: ['#9b621d', '#f3bf68'],
-    歸經: ['#395d9d', '#8cb7ff'], 禁忌: ['#a13365', '#f18cb7'], 炮製: ['#835123', '#e8ac70'],
-    出處頁: ['#63548c', '#c6afea'], 實體: ['#596485', '#b7c0e3'],
-    醫家: ['#70408a', '#cc9ced'], '醫案／患者': ['#963d67', '#eda3c2'], 著作: ['#865336', '#e5b18b']
+    方劑: ['#245a8a', '#4dabf7'],
+    中藥: ['#2e6b37', '#51cf66'],
+    病證: ['#a3322a', '#ff6b6b'],
+    症狀: ['#a65a18', '#ffa94d'],
+    主治: ['#b0442d', '#ff8787'],
+    功效: ['#0d7a74', '#22b8cf'],
+    治法: ['#1b756b', '#38d9a9'],
+    脈象: ['#8d6711', '#ffd43b'],
+    舌象: ['#9c4267', '#f06595'],
+    病因病機: ['#a84a20', '#ff922b'],
+    臟腑經絡: ['#4b7a24', '#94d82d'],
+    醫家: ['#6f3f8c', '#cc5de8'],
+    '醫案／患者': ['#993c69', '#f783ac'],
+    著作: ['#8a5432', '#e5b18b'],
+    禁忌: ['#a62655', '#ff5c8a'],
+    性味: ['#996318', '#fcc419'],
+    歸經: ['#3a5ca6', '#748ffc'],
+    炮製: ['#854f22', '#e8a86b'],
+    部位: ['#3e5da8', '#748ffc'],
+    劑型用法: ['#586375', '#adb5bd'],
+    度量單位: ['#6e4db5', '#b197fc'],
+    出處頁: ['#63548c', '#c6afea'],
+    實體: ['#596485', '#94a3b8']
   };
+
+  const typeOrder = [
+    '方劑', '中藥', '病證', '症狀', '主治', '功效', '治法', '脈象', '舌象',
+    '病因病機', '臟腑經絡', '部位', '炮製', '性味', '歸經', '禁忌',
+    '醫家', '醫案／患者', '著作', '劑型用法', '度量單位', '出處頁', '實體'
+  ];
+
   const clusters = ['中風', '中寒', '中惡', '暑風', '傷寒'];
-  const clusterColors = [['#a14638','#ef8877'],['#376996','#81b7e9'],['#765185','#bc95d8'],['#926325','#e9ba68'],['#3c7466','#7bc7b1']];
+  const clusterColors = [['#a14638', '#ef8877'], ['#376996', '#81b7e9'], ['#765185', '#bc95d8'], ['#926325', '#e9ba68'], ['#3c7466', '#7bc7b1']];
   const lanes = ['病因病機', '病證・症狀・脈象', '治法', '方劑', '中藥・劑型用法', '其他考據'];
   const clinicalLane = new Map([
-    ['病因病機',0], ['病因',0], ['病機',0], ['病證',1], ['症狀',1], ['脈象',1], ['主治',1],
-    ['治法',2], ['功效',2], ['功用',2], ['禁忌',2], ['方劑',3], ['中藥',4], ['劑型用法',4],
-    ['度量單位',4], ['性味',4], ['歸經',4], ['炮製',4], ['出處頁',5], ['實體',5]
+    ['病因病機', 0], ['病因', 0], ['病機', 0], ['病證', 1], ['症狀', 1], ['脈象', 1], ['舌象', 1], ['主治', 1],
+    ['治法', 2], ['功效', 2], ['功用', 2], ['禁忌', 2], ['方劑', 3], ['中藥', 4], ['劑型用法', 4],
+    ['度量單位', 4], ['性味', 4], ['歸經', 4], ['炮製', 4], ['出處頁', 5], ['實體', 5]
   ]);
   const relationNames = {
     组成: '組成', 临床表现: '臨床表現', 所属门类: '所屬門類', 主脉: '主脈', 加减自: '加減自',
-    加减用: '加減用', 导致: '導致', 传变: '傳變', 炮制: '炮製', 论述: '論述'
+    加减用: '加減用', 导致: '導致', 传变: '傳變', 炮制: '炮製', 论述: '論述', 剂量: '劑量'
   };
   const collator = new Intl.Collator('zh-Hant', {numeric: true});
   const compareNames = (a, b) => collator.compare(a.name, b.name);
@@ -49,6 +75,95 @@
     if (text != null) el.textContent = text;
     return el;
   };
+
+  function shortLabel(text, max = 7) {
+    const chars = Array.from(String(text || ''));
+    return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : text;
+  }
+
+  function hexToRgb(hex) {
+    const h = String(hex || '#888888').replace('#', '');
+    const full = h.length === 3 ? h.split('').map(c => c + c).join('') : h.padEnd(6, '0');
+    const n = parseInt(full, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function rgba(hex, alpha) {
+    const [r, g, b] = hexToRgb(hex);
+    return `rgba(${r},${g},${b},${clamp(alpha, 0, 1).toFixed(3)})`;
+  }
+
+  function tintHex(hex, amount) {
+    const [r, g, b] = hexToRgb(hex);
+    const mix = c => amount >= 0 ? Math.round(c + (255 - c) * amount) : Math.round(c * (1 + amount));
+    return `rgb(${mix(r)},${mix(g)},${mix(b)})`;
+  }
+
+  // ---- Unit Quaternion math for gimbal-lock-free 3D sphere orbit & SLERP fly-to ----
+  function qNorm(q) {
+    const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+    return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
+  }
+  function qMul(a, b) {
+    return [
+      a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+      a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+      a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+      a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0]
+    ];
+  }
+  function qAxisAngle(ax, ay, az, angle) {
+    const l = Math.hypot(ax, ay, az) || 1;
+    const half = angle * 0.5, s = Math.sin(half) / l;
+    return [Math.cos(half), ax * s, ay * s, az * s];
+  }
+  function qToMat(q) {
+    const [w, x, y, z] = q;
+    const xx = x * x, yy = y * y, zz = z * z;
+    const xy = x * y, xz = x * z, yz = y * z;
+    const wx = w * x, wy = w * y, wz = w * z;
+    return [
+      1 - 2 * (yy + zz), 2 * (xy - wz), 2 * (xz + wy),
+      2 * (xy + wz), 1 - 2 * (xx + zz), 2 * (yz - wx),
+      2 * (xz - wy), 2 * (yz + wx), 1 - 2 * (xx + yy)
+    ];
+  }
+  function matMulVec(m, x, y, z) {
+    return [
+      m[0] * x + m[1] * y + m[2] * z,
+      m[3] * x + m[4] * y + m[5] * z,
+      m[6] * x + m[7] * y + m[8] * z
+    ];
+  }
+  function qFromTo(u, v) {
+    const dot = clamp(u[0] * v[0] + u[1] * v[1] + u[2] * v[2], -1, 1);
+    if (dot > 0.999999) return [1, 0, 0, 0];
+    if (dot < -0.999999) {
+      let ax = 0, ay = 1, az = 0;
+      if (Math.abs(u[1]) > 0.9) { ax = 1; ay = 0; }
+      const cx = u[1] * az - u[2] * ay, cy = u[2] * ax - u[0] * az, cz = u[0] * ay - u[1] * ax;
+      const l = Math.hypot(cx, cy, cz) || 1;
+      return [0, cx / l, cy / l, cz / l];
+    }
+    const cx = u[1] * v[2] - u[2] * v[1];
+    const cy = u[2] * v[0] - u[0] * v[2];
+    const cz = u[0] * v[1] - u[1] * v[0];
+    return qNorm([1 + dot, cx, cy, cz]);
+  }
+  function qSlerp(a, b, t) {
+    let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    let b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3];
+    if (dot < 0) { dot = -dot; b0 = -b0; b1 = -b1; b2 = -b2; b3 = -b3; }
+    if (dot > 0.9995) {
+      return qNorm([a[0] + (b0 - a[0]) * t, a[1] + (b1 - a[1]) * t, a[2] + (b2 - a[2]) * t, a[3] + (b3 - a[3]) * t]);
+    }
+    const theta0 = Math.acos(clamp(dot, -1, 1));
+    const sin0 = Math.sin(theta0);
+    const s0 = Math.sin((1 - t) * theta0) / sin0;
+    const s1 = Math.sin(t * theta0) / sin0;
+    return [s0 * a[0] + s1 * b0, s0 * a[1] + s1 * b1, s0 * a[2] + s1 * b2, s0 * a[3] + s1 * b3];
+  }
+
   function normalizer(mapping) {
     const phrases = Object.keys(mapping).filter(key => key.length > 1).sort((a, b) => b.length - a.length);
     return value => {
@@ -105,9 +220,13 @@
         const key = norm(variant);
         if (key && key !== norm(name) && !spellings.has(key)) spellings.set(key, variant);
       }
-      const node = {id: String(raw.id), name, type, aliases: [...spellings.values()], note: raw.note || '',
+      const node = {
+        id: String(raw.id), name, type, aliases: [...spellings.values()], note: raw.note || '',
         curated: !!raw.curated, curation_ids: unique(raw.curation_ids || []), raw_ocr_values: unique(raw.raw_ocr_values || []),
-        sources: sources(raw), pages: legacyNodes.get(name) || raw.page_ids || [], edges: [], x: 0, y: 0, vx: 0, vy: 0, pinned: false, cluster: -1};
+        sources: sources(raw), pages: legacyNodes.get(name) || raw.page_ids || [], edges: [],
+        x: 0, y: 0, vx: 0, vy: 0, pinned: false, cluster: -1,
+        sx: 0, sy: 0, sz: 1, srad: 1, px: 0, py: 0, pz: 0, sr: 5, _hl: 0.5
+      };
       node.key = norm(name);
       node.extra = norm([node.id, ...searchAliases, node.note].join(' '));
       byId.set(node.id, node);
@@ -124,14 +243,18 @@
       const parenthetical = quote.match(/[（(]([^）)]+)[）)]/)?.[1].split(/[，,；;]/)[0] || '';
       const legacyDose = rel === '組成' && /[一二三四五六七八九十百半兩两0-9][斤兩两錢钱分厘毫枚鍾钟盞盏升合寸丸匙]/.test(parenthetical)
         ? parenthetical : '';
-      const edge = {id: String(raw.id ?? 'link-' + edges.length), s, t, rel: relationNames[rel] || rel, quote,
+      const edge = {
+        id: String(raw.id ?? 'link-' + edges.length), s, t, rel: relationNames[rel] || rel, quote,
         curated: !!raw.curated, curation_ids: unique(raw.curation_ids || []), raw_ocr_values: unique(raw.raw_ocr_values || []),
-        sources: sources({...raw, page_ids: pageIds, evidences: [...(raw.evidences || []),
-          ...recordDoses.flatMap(record => record.dose.evidences || []).filter(evidence => evidence.quote)]}),
+        sources: sources({
+          ...raw, page_ids: pageIds, evidences: [...(raw.evidences || []),
+            ...recordDoses.flatMap(record => record.dose.evidences || []).filter(evidence => evidence.quote)]
+        }),
         pages: pageIds,
         doses: unique([...recordDoses.map(record => record.dose.value), legacyDose]),
         conditions: unique([raw.qualifier, ...records.map(record => record.qualifier)]),
-        processing: raw.processing || '', offset: 0};
+        processing: raw.processing || '', offset: 0, _hl: 0.5
+      };
       s.edges.push(edge);
       if (t !== s) t.edges.push(edge);
       edges.push(edge);
@@ -180,7 +303,7 @@
     for (const node of nodes) {
       const relatedFormulas = new Set(node.edges.map(edge => edge.s === node ? edge.t : edge.s)
         .filter(neighbor => neighbor.type === '方劑'));
-      node.hub = ['度量單位','劑型用法','炮制','炮製'].includes(node.type) ||
+      node.hub = ['度量單位', '劑型用法', '炮制', '炮製'].includes(node.type) ||
         (node.type === '中藥' && (relatedFormulas.size >= 5 ||
           ['甘草', '炙甘草', '生薑', '薑', '大棗'].map(norm).includes(node.key)));
     }
@@ -192,8 +315,10 @@
       }
     }
     for (const id of graph.page_ids || []) addPage(id);
-    return {nodes, byId, edges, pages, marks, norm, roots,
-      title: title || data.book?.title || [data.meta?.book, data.meta?.juan].filter(Boolean).join(' · ') || '知識圖譜'};
+    return {
+      nodes, byId, edges, pages, marks, norm, roots,
+      title: title || data.book?.title || [data.meta?.book, data.meta?.juan].filter(Boolean).join(' · ') || '知識圖譜'
+    };
   }
 
   function trace(node, pool, hops, protectedHubs, chain = false) {
@@ -213,7 +338,7 @@
         }
       }
     }
-    return {nodes, edges};
+    return {nodes, edges, distances};
   }
 
   function pathBetween(a, b, pool) {
@@ -267,7 +392,7 @@
     const groups = [[], [], []], both = [a, b];
     const entries = new Map();
     for (const [index, formula] of both.entries()) for (const edge of [...formula.edges, ...inferRemovedIngredients(formula, pool, norm)]) {
-      if ((!edge.inferred && !pool.has(edge)) || edge.s !== formula || !['組成','主治'].includes(edge.rel)) continue;
+      if ((!edge.inferred && !pool.has(edge)) || edge.s !== formula || !['組成', '主治'].includes(edge.rel)) continue;
       const key = edge.rel + '\u001f' + norm(edge.t.name);
       if (!entries.has(key)) entries.set(key, {node: edge.t, nodes: [], rel: edge.rel, sides: [[], []]});
       const item = entries.get(key);
@@ -278,7 +403,6 @@
     groups.forEach(group => group.sort((x, y) => x.rel === y.rel ? compareNames(x.node, y.node) : x.rel === '組成' ? -1 : 1));
     return groups;
   }
-
 
   function lineage(pool) {
     const relations = [...pool].filter(edge => ['加減自', '加減用', '所本'].includes(edge.rel) &&
@@ -327,15 +451,17 @@
     const spacing = Math.max(365, Math.sqrt(largest) * 47);
     return clusters.map((label, index) => {
       const angle = -Math.PI / 2 + index * 2 * Math.PI / clusters.length;
-      return {label, x: Math.cos(angle) * spacing, y: Math.sin(angle) * spacing * .73,
+      return {
+        label, x: Math.cos(angle) * spacing, y: Math.sin(angle) * spacing * .73,
         rx: 102 + Math.sqrt(counts[index]) * 17, ry: 86 + Math.sqrt(counts[index]) * 13,
-        count: counts[index], color: clusterColors[index]};
+        count: counts[index], color: clusterColors[index]
+      };
     }).filter(anchor => anchor.count > 0);
   }
 
   function hash(id) {
     let result = 0;
-    for (const char of id) result = (Math.imul(31, result) + char.codePointAt(0)) >>> 0;
+    for (const char of String(id)) result = (Math.imul(31, result) + char.codePointAt(0)) >>> 0;
     return result / 4294967296;
   }
 
@@ -367,20 +493,29 @@
     const cx = (s.x + t.x) / 2 - dy * offset / length;
     const cy = (s.y + t.y) / 2 + dx * offset / length;
     const start = Math.atan2(cy - s.y, cx - s.x), end = Math.atan2(t.y - cy, t.x - cx);
-    return {a: [s.x + Math.cos(start) * s.r, s.y + Math.sin(start) * s.r], c: [cx, cy],
-      b: [t.x - Math.cos(end) * (t.r + 2), t.y - Math.sin(end) * (t.r + 2)]};
+    return {
+      a: [s.x + Math.cos(start) * s.r, s.y + Math.sin(start) * s.r], c: [cx, cy],
+      b: [t.x - Math.cos(end) * (t.r + 2), t.y - Math.sin(end) * (t.r + 2)]
+    };
   }
 
   function quadratic({a, c, b}, t) {
     const u = 1 - t;
-    return [u*u*a[0] + 2*u*t*c[0] + t*t*b[0], u*u*a[1] + 2*u*t*c[1] + t*t*b[1]];
+    return [u * u * a[0] + 2 * u * t * c[0] + t * t * b[0], u * u * a[1] + 2 * u * t * c[1] + t * t * b[1]];
   }
 
   function distanceToLine(px, py, a, b) {
     const dx = b[0] - a[0], dy = b[1] - a[1];
-    const t = clamp(((px - a[0])*dx + (py - a[1])*dy) / (dx*dx + dy*dy || 1), 0, 1);
-    return Math.hypot(px - a[0] - t*dx, py - a[1] - t*dy);
+    const t = clamp(((px - a[0]) * dx + (py - a[1]) * dy) / (dx * dx + dy * dy || 1), 0, 1);
+    return Math.hypot(px - a[0] - t * dx, py - a[1] - t * dy);
   }
+
+  // Deterministic faint backdrop stars for Dark-Ink 3D cosmos aesthetic
+  const ambientStars = Array.from({length: 54}, (_, i) => ({
+    x: hash('sx' + i), y: hash('sy' + i),
+    r: 0.6 + hash('sr' + i) * 1.15,
+    a: 0.08 + hash('sa' + i) * 0.22
+  }));
 
   class Explorer {
     constructor(root, data, options) {
@@ -388,19 +523,51 @@
       this.options = options;
       this.model = buildModel(data, options.mapping || {}, options);
       this.scopeLabel = options.scopeLabel || '全卷';
-      this.types = [...new Set(this.model.nodes.map(node => node.type))];
+      this.types = [...new Set(this.model.nodes.map(node => node.type))].sort((a, b) => {
+        const ia = typeOrder.indexOf(a), ib = typeOrder.indexOf(b);
+        return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || collator.compare(a, b);
+      });
       this.relations = [...new Set(this.model.edges.map(edge => edge.rel))];
       this.activeTypes = new Set(this.types.filter(type => type !== '度量單位'));
+      if (!this.activeTypes.size) this.types.forEach(type => this.activeTypes.add(type));
       this.activeRels = new Set(this.relations);
+      this.showIsolated = false; // Hide disconnected nodes by default
+      this.hiddenIsolatedCount = 0;
+      this.autoFallbackIsolated = false;
+      this.soloPrevTypes = null;
+      this.hoverType = null;
+      this.sideCollapsed = false;
+
       this.history = [];
       this.cursor = -1;
       this.camera = {x: 0, y: 0, k: 1};
       this.mode = 'graph';
       this.selected = null;
       this.focus = null;
+      this.hover = null;
       this.scanRequest = 0;
       this.centerVotes = anchors(this.model.nodes);
       this.stageTitle = [this.model.title, '知識圖譜'].join(' · ');
+
+      // 3D sphere state (default view)
+      this.sphere = {
+        q: qNorm(qMul(qAxisAngle(1, 0, 0, -0.22), qAxisAngle(0, 1, 0, 0.35))),
+        zoom: 1,
+        targetZoom: 1,
+        autoRotate: true,
+        velX: 0,
+        velY: 0,
+        fly: null,
+        lastTs: 0,
+        ringAngles: [
+          {axis: 'eq', tilt: 0},
+          {axis: 'm1', tilt: 0},
+          {axis: 'm2', tilt: Math.PI / 2}
+        ]
+      };
+      this.sphereEdgeHits = [];
+      this.sphereNeedsLoop = false;
+
       this.mount();
       this.resetPositions();
       this.update();
@@ -408,11 +575,21 @@
 
     mount() {
       this.root.classList.add('kgx');
-      try { this.root.dataset.theme = localStorage.getItem('knowledge-explorer-theme') === 'night' ? 'night' : 'day'; }
-      catch { this.root.dataset.theme = 'day'; }
+      try {
+        const saved = localStorage.getItem('knowledge-explorer-theme-v2');
+        this.root.dataset.theme = saved === 'day' ? 'day' : 'night';
+      } catch {
+        this.root.dataset.theme = 'night';
+      }
       this.root.innerHTML = `
         <header class="kgx-header">
-          <div class="kgx-title"><h1 data-ref="title"></h1><button type="button" data-ref="theme">夜間墨硯</button></div>
+          <div class="kgx-title">
+            <h1 data-ref="title"></h1>
+            <div class="kgx-title-actions">
+              <button type="button" data-ref="sideToggle" title="收起或展開右側詳情欄">收起詳情</button>
+              <button type="button" data-ref="theme">日間宣紙</button>
+            </div>
+          </div>
           <div class="kgx-toolbar">
             <div class="kgx-search"><input data-ref="search" aria-label="搜尋實體" placeholder="搜尋實體、別名或編號" autocomplete="off" aria-expanded="false" role="combobox" aria-autocomplete="list"><div class="kgx-results" data-ref="results" role="listbox" hidden></div></div>
             <div class="kgx-pages" data-ref="pageFilter" role="group" aria-label="翻閱葉碼">
@@ -421,21 +598,22 @@
               <button type="button" data-ref="nextPage" aria-label="下一葉" title="下一葉">›</button>
             </div>
             <select aria-label="圖譜視角" data-ref="mode"><option value="graph">知識圖譜</option><option value="compare">方劑對比</option><option value="path">最短語義路徑</option><option value="lineage">方劑源流</option></select>
-            <select aria-label="圖譜佈局" data-ref="layout"><option value="force">力導向</option><option value="lr">辨證泳道（左 → 右）</option><option value="tb">辨證泳道（上 ↓ 下）</option></select>
+            <select aria-label="圖譜佈局" data-ref="layout"><option value="sphere" selected>3D 環繞球體</option><option value="force">2D 力導向</option><option value="lr">辨證泳道（左 → 右）</option><option value="tb">辨證泳道（上 ↓ 下）</option></select>
             <label data-ref="chainLabel"><input type="checkbox" data-ref="chain">辨證全鏈</label>
             <select aria-label="追蹤跳數" data-ref="hops" hidden><option value="1">1 跳</option><option value="2">2 跳</option><option value="3" selected>3 跳</option></select>
             <label data-ref="hubLabel" hidden><input type="checkbox" data-ref="hubs" checked>阻隔通用樞紐</label>
-            <details class="kgx-tools" data-ref="filters"><summary>篩選</summary><div>
-              <strong>實體類型</strong><div class="kgx-chips" data-ref="types"></div>
+            <details class="kgx-tools" data-ref="filters"><summary>篩選與導出</summary><div>
               <strong>關係類型</strong><div class="kgx-chips" data-ref="relations"></div>
               <div class="kgx-actions">
                 <button type="button" data-ref="allRels">全選</button><button type="button" data-ref="noRels">清空</button>
                 <button type="button" data-ref="clinicalRels">辨證診療</button><button type="button" data-ref="formulaRels">方藥配伍</button>
               </div>
-              <label><input type="checkbox" data-ref="labels">顯示關係標籤</label>
+              <label class="kgx-check"><input type="checkbox" data-ref="labels">常顯關係標籤</label>
+              <div class="kgx-actions kgx-export-row">
+                <button type="button" data-ref="png">匯出 PNG</button><button type="button" data-ref="svg">匯出 SVG</button>
+              </div>
             </div></details>
-            <button type="button" data-ref="png">PNG</button><button type="button" data-ref="svg">SVG</button>
-            <button type="button" data-ref="reset">重置</button>
+            <button type="button" data-ref="reset">↺ 重置</button>
           </div>
           <div class="kgx-toolbar" data-ref="pairBar" hidden>
             <label>甲 <input data-ref="a" list="kgx-entities" aria-label="甲端實體" autocomplete="off"></label>
@@ -444,19 +622,29 @@
             <button type="button" data-ref="run">查看結果</button>
             <button type="button" data-ref="swap">交換甲乙</button>
           </div>
-          <p class="kgx-status" data-ref="status" role="status"></p>
         </header>
-        <div class="kgx-body">
+        <div class="kgx-body" data-ref="body">
           <div class="kgx-stage" data-ref="stage">
-            <canvas class="kgx-canvas" data-ref="canvas" tabindex="0" aria-label="知識圖譜畫布，使用搜尋或側欄按鈕可選取圖上實體"></canvas>
+            <canvas class="kgx-canvas" data-ref="canvas" tabindex="0" aria-label="知識圖譜畫布，支援拖拽旋轉球體、懸停高亮關聯、點擊查看古籍原圖溯源"></canvas>
+            <div class="kgx-hud" data-ref="status" role="status"></div>
             <div class="kgx-tooltip" data-ref="tip" role="tooltip" hidden></div>
+            <div class="kgx-typebar" data-ref="typebar" aria-label="節點類型圖例與顯示開關">
+              <div class="kgx-typebar-list" data-ref="types"></div>
+              <div class="kgx-typebar-ops">
+                <button type="button" class="kgx-op-chip" data-ref="allTypes" title="開啟全部節點類型">全顯</button>
+                <button type="button" class="kgx-op-chip" data-ref="isolatedToggle" aria-pressed="false" title="切換是否顯示無連線的孤立節點">孤立點</button>
+              </div>
+            </div>
             <div class="kgx-zoom">
-              <button type="button" data-ref="zin" aria-label="放大">＋</button><button type="button" data-ref="zout" aria-label="縮小">−</button>
-              <button type="button" data-ref="fit">全覽</button><button type="button" data-ref="pause">暫停</button>
+              <button type="button" data-ref="autorotate" aria-pressed="true" title="開關 3D 球體緩慢自轉">自轉</button>
+              <button type="button" data-ref="zin" aria-label="放大" title="放大">＋</button>
+              <button type="button" data-ref="zout" aria-label="縮小" title="縮小">−</button>
+              <button type="button" data-ref="fit" title="重置視角">回正</button>
+              <button type="button" data-ref="pause" hidden>暫停</button>
             </div>
             <canvas class="kgx-map" data-ref="map" width="300" height="184" aria-label="小地圖，點擊移動畫布"></canvas>
           </div>
-          <div class="kgx-side-wrap"><aside class="kgx-side">
+          <div class="kgx-side-wrap" data-ref="sideWrap"><aside class="kgx-side">
             <div class="kgx-nav">
               <button type="button" data-ref="back" aria-label="返回上一節點">← 後退</button><button type="button" data-ref="forward" aria-label="前往下一節點">前進 →</button>
               <button type="button" data-ref="detailsTab" aria-pressed="true">圖譜詳情</button><button type="button" data-ref="scanTab" aria-pressed="false">古籍原圖</button>
@@ -478,36 +666,95 @@
       [...this.model.pages].sort((a, b) => collator.compare(a[1].label, b[1].label)).forEach(([key, page]) => {
         const option = element('option', '', page.label); option.value = key; r.page.append(option);
       });
-      const token = type => this.nodeColor({type});
-      const makeChips = (parent, values, active, color) => {
-        parent.replaceChildren(...values.map(value => {
-          const btn = this.button(value, () => {
-            if (active.has(value)) active.delete(value);
-            else active.add(value);
-            this.update();
-          });
-          btn.dataset.filter = value;
-          if (color) btn.style.setProperty('--kg-dot', color(value));
-          return btn;
-        }));
-      };
-      makeChips(r.types, this.types, this.activeTypes, token);
-      makeChips(r.relations, this.relations, this.activeRels);
+      this.buildTypeChips();
+      this.buildRelChips();
       this.bind();
       this.showScanMessage('點選實體或關係的頁碼查閱掃描原圖。');
       this.resize = new ResizeObserver(() => {
         const width = r.stage.clientWidth, height = r.stage.clientHeight;
-        if (!width || !height || this.width === width && this.height === height) return;
+        if (!width || !height || (this.width === width && this.height === height)) return;
         this.width = width; this.height = height;
         this.dpr = window.devicePixelRatio || 1;
         r.canvas.width = Math.round(width * this.dpr); r.canvas.height = Math.round(height * this.dpr);
-        this.fit();
+        if (this.isSphere) this.draw();
+        else this.fit();
       });
       this.resize.observe(r.stage);
     }
 
+    buildTypeChips() {
+      const parent = this.refs.types;
+      parent.replaceChildren(...this.types.map(type => {
+        const btn = element('button', 'kgx-type-chip');
+        btn.type = 'button';
+        btn.dataset.filter = type;
+        btn.title = '單擊切換顯示／隱藏「' + type + '」；雙擊僅看此類';
+        const dot = element('span', 'kgx-chip-dot');
+        const label = element('span', 'kgx-chip-name', type);
+        const count = element('span', 'kgx-chip-count', '0');
+        btn.append(dot, label, count);
+        btn.addEventListener('click', () => {
+          this.soloPrevTypes = null;
+          if (this.activeTypes.has(type)) this.activeTypes.delete(type);
+          else this.activeTypes.add(type);
+          this.hoverType = null;
+          this.update(false);
+        });
+        btn.addEventListener('dblclick', event => {
+          event.preventDefault();
+          const onlyThis = this.activeTypes.size === 1 && this.activeTypes.has(type);
+          if (onlyThis && this.soloPrevTypes) {
+            this.activeTypes = new Set(this.soloPrevTypes);
+            this.soloPrevTypes = null;
+          } else {
+            this.soloPrevTypes = new Set(this.activeTypes);
+            this.activeTypes = new Set([type]);
+          }
+          this.hoverType = null;
+          this.update(false);
+        });
+        btn.addEventListener('pointerenter', () => {
+          if (this.activeTypes.has(type)) {
+            this.hoverType = type;
+            this.kickRender();
+          }
+        });
+        btn.addEventListener('pointerleave', () => {
+          if (this.hoverType === type) {
+            this.hoverType = null;
+            this.kickRender();
+          }
+        });
+        return btn;
+      }));
+      this.syncTypeChipColors();
+    }
+
+    syncTypeChipColors() {
+      for (const btn of this.refs.types.children) {
+        const c = this.nodeColor({type: btn.dataset.filter});
+        btn.style.setProperty('--kg-dot', c);
+        btn.style.setProperty('--kg-dot-bg', rgba(c, this.night ? 0.16 : 0.13));
+        btn.style.setProperty('--kg-dot-bd', rgba(c, this.night ? 0.48 : 0.42));
+      }
+    }
+
+    buildRelChips() {
+      const parent = this.refs.relations;
+      parent.replaceChildren(...this.relations.map(rel => {
+        const btn = this.button(rel, () => {
+          if (this.activeRels.has(rel)) this.activeRels.delete(rel);
+          else this.activeRels.add(rel);
+          this.update(false);
+        });
+        btn.dataset.filter = rel;
+        return btn;
+      }));
+    }
+
     get night() { return this.root.dataset.theme === 'night'; }
     get layout() { return this.refs.layout.value; }
+    get isSphere() { return this.mode === 'graph' && this.layout === 'sphere'; }
     get isForce() { return this.mode === 'graph' && this.layout === 'force'; }
     get isPair() { return this.mode === 'compare' || this.mode === 'path'; }
     get scope() { return this.refs.page.value; }
@@ -515,6 +762,7 @@
     destroy() {
       this.resize.disconnect();
       cancelAnimationFrame(this.frame);
+      this.frame = null;
       this.scanRequest++;
       this.root.replaceChildren();
     }
@@ -526,23 +774,32 @@
       return btn;
     }
 
-    nodeColor(node) { return (colors[node.type] || ['#596485', '#b7c0e3'])[Number(this.night)]; }
+    nodeColor(node) { return (colors[node.type] || ['#596485', '#94a3b8'])[Number(this.night)]; }
     palette() {
       const style = getComputedStyle(this.root);
       return Object.fromEntries(['canvas', 'ink', 'muted', 'rule', 'accent', 'blue', 'panel', 'grid']
         .map(key => [key, style.getPropertyValue('--kg-' + key).trim()]));
     }
 
+    setSideCollapsed(collapsed) {
+      this.sideCollapsed = !!collapsed;
+      this.refs.body.classList.toggle('is-side-collapsed', this.sideCollapsed);
+      this.refs.sideToggle.textContent = this.sideCollapsed ? '展開詳情' : '收起詳情';
+      this.refs.sideToggle.setAttribute('aria-pressed', String(this.sideCollapsed));
+    }
 
     bind() {
       const r = this.refs;
       r.theme.onclick = () => {
         this.root.dataset.theme = this.night ? 'day' : 'night';
-        try { localStorage.setItem('knowledge-explorer-theme', this.root.dataset.theme); } catch {}
+        try { localStorage.setItem('knowledge-explorer-theme-v2', this.root.dataset.theme); } catch {}
         r.theme.textContent = this.night ? '日間宣紙' : '夜間墨硯';
-        for (const button of r.types.children) button.style.setProperty('--kg-dot', this.nodeColor({type: button.dataset.filter}));
-        this.draw();
+        this.syncTypeChipColors();
+        this.renderDetails();
+        this.kickRender();
       };
+      r.sideToggle.onclick = () => this.setSideCollapsed(!this.sideCollapsed);
+
       r.mode.onchange = () => {
         const wasForce = this.isForce;
         this.mode = r.mode.value;
@@ -550,46 +807,98 @@
         this.pair = null;
         r.a.value = ''; r.b.value = '';
         this.pairOptions();
-        this.update();
+        this.update(true);
         if (this.isPair) r.a.focus();
       };
-      r.layout.onchange = () => { if (this.isForce) this.resetPositions(); this.update(); };
-      for (const ref of ['page', 'chain', 'hops', 'hubs']) r[ref].onchange = () => this.update();
-      r.labels.onchange = () => this.draw();
+      r.layout.onchange = () => {
+        if (this.isForce) this.resetPositions();
+        this.update(true);
+      };
+      for (const ref of ['page', 'chain', 'hops', 'hubs']) r[ref].onchange = () => this.update(true);
+      r.labels.onchange = () => this.kickRender();
+
       const chooseRelations = relations => {
         this.activeRels.clear();
         relations.filter(rel => this.relations.includes(rel)).forEach(rel => this.activeRels.add(rel));
-        this.update();
+        this.update(false);
       };
       r.allRels.onclick = () => chooseRelations(this.relations);
       r.noRels.onclick = () => chooseRelations([]);
-      r.clinicalRels.onclick = () => chooseRelations(['臨床表現','治以','主治','用方','導致','功用','主脈','傳變','禁忌']);
-      r.formulaRels.onclick = () => chooseRelations(['組成','加減自','加減用','炮製','用法','劑量','剂量','所本']);
-      const changePage = offset => { r.page.selectedIndex += offset; this.update(); };
+      r.clinicalRels.onclick = () => chooseRelations(['臨床表現', '治以', '主治', '用方', '導致', '功用', '功效', '主脈', '傳變', '禁忌']);
+      r.formulaRels.onclick = () => chooseRelations(['組成', '加減自', '加減用', '炮製', '用法', '劑量', '所本']);
+
+      r.allTypes.onclick = () => {
+        this.soloPrevTypes = null;
+        const allOn = this.types.every(t => this.activeTypes.has(t));
+        this.activeTypes.clear();
+        if (allOn) {
+          this.types.filter(t => t !== '度量單位').forEach(t => this.activeTypes.add(t));
+          if (!this.activeTypes.size) this.types.forEach(t => this.activeTypes.add(t));
+        } else {
+          this.types.forEach(t => this.activeTypes.add(t));
+        }
+        this.update(false);
+      };
+      r.isolatedToggle.onclick = () => {
+        this.showIsolated = !this.showIsolated;
+        this.update(false);
+      };
+
+      const changePage = offset => { r.page.selectedIndex += offset; this.update(true); };
       r.prevPage.onclick = () => changePage(-1);
       r.nextPage.onclick = () => changePage(1);
       r.run.onclick = () => this.runPair();
       r.swap.onclick = () => { [r.a.value, r.b.value] = [r.b.value, r.a.value]; this.runPair(); };
       for (const input of [r.a, r.b]) input.onkeydown = event => { if (event.key === 'Enter') this.runPair(); };
+
       r.reset.onclick = () => {
-        r.mode.value = 'graph'; r.page.value = ''; r.layout.value = 'force'; r.chain.checked = false;
+        r.mode.value = 'graph'; r.page.value = ''; r.layout.value = 'sphere'; r.chain.checked = false;
         r.hops.value = '3'; r.hubs.checked = true; r.labels.checked = false;
         r.search.value = ''; this.hideResults();
         r.filters.open = false;
         this.mode = 'graph'; this.history = []; this.cursor = -1; this.pair = null; this.selected = null;
-        this.focus = null; this.hover = null; this.paused = false; this.note = '';
-        this.activeTypes.clear(); this.types.filter(type => type !== '度量單位').forEach(type => this.activeTypes.add(type));
+        this.focus = null; this.hover = null; this.hoverType = null; this.paused = false; this.note = '';
+        this.showIsolated = false; this.soloPrevTypes = null;
+        this.activeTypes.clear();
+        this.types.filter(type => type !== '度量單位').forEach(type => this.activeTypes.add(type));
+        if (!this.activeTypes.size) this.types.forEach(type => this.activeTypes.add(type));
         this.relations.forEach(rel => this.activeRels.add(rel));
+        this.sphere.q = qNorm(qMul(qAxisAngle(1, 0, 0, -0.22), qAxisAngle(0, 1, 0, 0.35)));
+        this.sphere.zoom = this.sphere.targetZoom = 1;
+        this.sphere.velX = this.sphere.velY = 0;
+        this.sphere.fly = null;
+        this.sphere.autoRotate = true;
         this.showScanMessage('點選實體或關係的頁碼查閱掃描原圖。'); this.showSide(false);
-        this.resetPositions(); this.update();
+        this.resetPositions(); this.update(true);
       };
+
       r.back.onclick = () => this.stepHistory(-1);
       r.forward.onclick = () => this.stepHistory(1);
       r.detailsTab.onclick = () => this.showSide(false);
       r.scanTab.onclick = () => this.showSide(true);
-      r.zin.onclick = () => this.zoom(1.25);
-      r.zout.onclick = () => this.zoom(.8);
-      r.fit.onclick = () => this.fit();
+      r.autorotate.onclick = () => {
+        this.sphere.autoRotate = !this.sphere.autoRotate;
+        r.autorotate.setAttribute('aria-pressed', String(this.sphere.autoRotate));
+        r.autorotate.textContent = this.sphere.autoRotate ? '自轉中' : '自轉';
+        this.kickRender();
+      };
+      r.zin.onclick = () => this.zoom(1.22);
+      r.zout.onclick = () => this.zoom(0.82);
+      r.fit.onclick = () => {
+        if (this.isSphere) {
+          this.sphere.targetZoom = 1;
+          this.sphere.velX = this.sphere.velY = 0;
+          this.sphere.fly = {
+            from: [...this.sphere.q],
+            to: qNorm(qMul(qAxisAngle(1, 0, 0, -0.22), qAxisAngle(0, 1, 0, 0.35))),
+            t0: performance.now(),
+            dur: 460
+          };
+          this.kickRender();
+        } else {
+          this.fit();
+        }
+      };
       r.pause.onclick = () => {
         this.paused = !this.paused;
         r.pause.textContent = this.paused ? '繼續' : '暫停';
@@ -621,17 +930,41 @@
       canvas.addEventListener('pointerdown', event => {
         if (event.button !== 0) return;
         const [x, y] = this.pointer(event);
-        this.gesture = {node: this.hit(x, y, true), x, y, camera: {...this.camera}, moved: false};
+        if (this.isSphere) {
+          this.sphere.fly = null;
+          this.sphere.velX = 0; this.sphere.velY = 0;
+          this.gesture = {sphere: true, x, y, lx: x, ly: y, moved: false};
+        } else {
+          this.gesture = {node: this.hit(x, y, true), x, y, camera: {...this.camera}, moved: false};
+        }
         canvas.setPointerCapture(event.pointerId);
         canvas.classList.add('is-dragging');
       });
+
       canvas.addEventListener('pointermove', event => {
         const [x, y] = this.pointer(event);
         if (!this.gesture) {
-          this.hover = this.hit(x, y);
+          const hitItem = this.isSphere ? this.hitSphere(x, y) : this.hit(x, y);
+          const changed = hitItem !== this.hover;
+          this.hover = hitItem;
           canvas.style.cursor = this.hover ? 'pointer' : 'grab';
           this.tooltip(this.hover, x, y);
-          this.draw();
+          if (changed) this.kickRender();
+          return;
+        }
+        if (this.gesture.sphere) {
+          if (Math.hypot(x - this.gesture.x, y - this.gesture.y) > 3.5) this.gesture.moved = true;
+          if (!this.gesture.moved) return;
+          this.tooltip(null);
+          const dx = x - this.gesture.lx, dy = y - this.gesture.ly;
+          this.gesture.lx = x; this.gesture.ly = y;
+          const sens = 0.0058 / Math.sqrt(clamp(this.sphere.zoom, 0.6, 2.5));
+          const qY = qAxisAngle(0, 1, 0, dx * sens);
+          const qX = qAxisAngle(1, 0, 0, -dy * sens);
+          this.sphere.q = qNorm(qMul(qMul(qY, qX), this.sphere.q));
+          this.sphere.velX = dx * sens * 0.65;
+          this.sphere.velY = -dy * sens * 0.65;
+          this.kickRender();
           return;
         }
         const {node, x: startX, y: startY, camera} = this.gesture;
@@ -646,15 +979,25 @@
         }
         this.draw();
       });
+
       const release = event => {
         const gesture = this.gesture;
         this.gesture = null;
         canvas.classList.remove('is-dragging');
-        if (!gesture || gesture.moved || event.type === 'pointercancel') return;
-        const target = this.hit(...this.pointer(event));
-        if (target?.s) this.selectEdge(target);
-        else if (target) this.selectNode(target);
-        else {
+        if (!gesture || gesture.moved || event.type === 'pointercancel') {
+          if (gesture?.sphere && this.isSphere) this.kickRender();
+          return;
+        }
+        const [x, y] = this.pointer(event);
+        const target = this.isSphere ? this.hitSphere(x, y) : this.hit(x, y);
+        if (target?.s) {
+          if (this.sideCollapsed) this.setSideCollapsed(false);
+          this.selectEdge(target);
+        } else if (target) {
+          if (this.sideCollapsed) this.setSideCollapsed(false);
+          this.selectNode(target);
+          if (this.isSphere) this.flyToNode(target);
+        } else {
           this.selected = null;
           this.updateView(false);
           this.renderDetails();
@@ -662,20 +1005,26 @@
       };
       canvas.addEventListener('pointerup', release);
       canvas.addEventListener('pointercancel', release);
-      canvas.addEventListener('pointerleave', () => { this.hover = null; this.tooltip(null); this.draw(); });
+      canvas.addEventListener('pointerleave', () => {
+        if (this.hover) { this.hover = null; this.tooltip(null); this.kickRender(); }
+      });
       canvas.addEventListener('dblclick', event => {
-        const node = this.hit(...this.pointer(event), true);
+        const [x, y] = this.pointer(event);
+        const node = this.isSphere ? this.hitSphere(x, y, true) : this.hit(x, y, true);
         if (node && this.mode === 'graph') this.toggleFocus(node);
+        else if (!node && this.isSphere) r.fit.click();
       });
       canvas.addEventListener('wheel', event => {
         event.preventDefault();
-        this.zoom(event.deltaY < 0 ? 1.15 : .87, ...this.pointer(event));
+        this.zoom(event.deltaY < 0 ? 1.14 : 0.88, ...this.pointer(event));
       }, {passive: false});
       canvas.addEventListener('keydown', event => {
-        if (event.key === '+' || event.key === '=') this.zoom(1.25);
-        if (event.key === '-') this.zoom(.8);
-        if (event.key === '0') this.fit();
+        if (event.key === '+' || event.key === '=') this.zoom(1.22);
+        if (event.key === '-') this.zoom(0.82);
+        if (event.key === '0') r.fit.click();
+        if (event.key === ' ' && this.isSphere) { event.preventDefault(); r.autorotate.click(); }
       });
+
       const mapPan = event => {
         if (!this.mapViewport) return;
         const rect = r.map.getBoundingClientRect();
@@ -704,7 +1053,9 @@
           }
           this.jump(node);
         });
-        button.append(element('small', 'kgx-muted', node.type));
+        const badge = element('small', 'kgx-muted', node.type);
+        badge.style.color = this.nodeColor(node);
+        button.append(badge);
         return button;
       }));
       if (!items.length) r.results.append(element('div', 'kgx-muted', '沒有符合的實體'));
@@ -745,10 +1096,12 @@
       this.pair = [a, b];
       this.selected = null;
       this.showSide(false);
-      this.update();
+      this.update(true);
     }
 
     jump(node, history = true) {
+      if (!node) return;
+      if (this.sideCollapsed) this.setSideCollapsed(false);
       if (!this.isPair && this.mode !== 'graph' && !this.visibleNodes.includes(node)) {
         this.refs.mode.value = 'graph'; this.mode = 'graph';
       }
@@ -766,14 +1119,37 @@
       this.activeTypes.add(node.type);
       if (this.scope && !this.onPage(node)) this.refs.page.value = '';
       if (this.focus && !this.visibleNodes.includes(node)) this.focus = null;
-      this.selectNode(node, history, true);
+      if (!this.showIsolated && node.edges.length === 0) this.showIsolated = true;
+      this.selectNode(node, history, false);
+      if (!this.visibleNodes.includes(node)) {
+        this.showIsolated = true;
+        this.selectNode(node, false, false);
+      }
       if (this.visibleNodes.includes(node) && this.width) {
-        if (!this.focus && !(this.refs.chain.checked && !this.isForce)) {
+        if (this.isSphere) {
+          this.flyToNode(node, Math.max(this.sphere.targetZoom, 1.18));
+        } else if (!this.focus && !(this.refs.chain.checked && !this.isForce)) {
           const k = clamp(Math.max(this.camera.k, .95), .04, 6);
           this.camera = {x: this.width / 2 - node.x * k, y: this.height / 2 - node.y * k, k};
+          this.draw();
         }
-        this.draw();
       }
+    }
+
+    flyToNode(node, targetZoom = null) {
+      if (!node) return;
+      const len = Math.hypot(node.sx, node.sy, node.sz) || 1;
+      const u = [node.sx / len, node.sy / len, node.sz / len];
+      const mat = qToMat(this.sphere.q);
+      const cur = matMulVec(mat, u[0], u[1], u[2]);
+      const curLen = Math.hypot(cur[0], cur[1], cur[2]) || 1;
+      const curU = [cur[0] / curLen, cur[1] / curLen, cur[2] / curLen];
+      const delta = qFromTo(curU, [0, 0, 1]);
+      const target = qNorm(qMul(delta, this.sphere.q));
+      this.sphere.velX = 0; this.sphere.velY = 0;
+      this.sphere.fly = {from: [...this.sphere.q], to: target, t0: performance.now(), dur: 480};
+      if (targetZoom != null) this.sphere.targetZoom = clamp(targetZoom, 0.45, 3.2);
+      this.kickRender();
     }
 
     selectNode(node, history = true, fit = false) {
@@ -784,13 +1160,13 @@
       }
       this.selected = node;
       this.showSide(false);
-      this.update(fit || (this.mode === 'graph' && this.refs.chain.checked && !this.isForce));
+      this.update(fit || (this.mode === 'graph' && this.refs.chain.checked && !this.isForce && !this.isSphere));
     }
 
     selectEdge(edge) {
       this.selected = edge;
       this.showSide(false);
-      this.draw();
+      this.kickRender();
       this.renderDetails();
     }
 
@@ -807,7 +1183,7 @@
 
     toggleFocus(node) {
       this.focus = this.focus === node ? null : node;
-      this.update();
+      this.update(true);
     }
 
     onPage(item) {
@@ -815,13 +1191,45 @@
     }
 
     base() {
-      const nodes = this.model.nodes.filter(node => this.activeTypes.has(node.type) && (!this.scope || this.onPage(node)));
-      const nodeSet = new Set(nodes);
-      const edges = this.model.edges.filter(edge => this.activeRels.has(edge.rel) && (!this.scope || this.onPage(edge)));
-      for (const edge of edges) for (const node of [edge.s, edge.t]) if (this.activeTypes.has(node.type) && !nodeSet.has(node)) {
-        nodeSet.add(node); nodes.push(node);
+      const scopeNodes = this.model.nodes.filter(node => !this.scope || this.onPage(node));
+      const scopeNodeSet = new Set(scopeNodes);
+      const scopeEdges = this.model.edges.filter(edge => this.activeRels.has(edge.rel) && (!this.scope || this.onPage(edge)));
+      for (const edge of scopeEdges) for (const node of [edge.s, edge.t]) if (!scopeNodeSet.has(node)) {
+        scopeNodeSet.add(node); scopeNodes.push(node);
       }
-      return {nodes, edges: new Set(edges.filter(edge => nodeSet.has(edge.s) && nodeSet.has(edge.t)))};
+
+      // Compute connectivity BEFORE activeTypes filter so toggling one type never vanishes linked nodes of other types
+      const scopeDeg = new Map(scopeNodes.map(n => [n, 0]));
+      for (const edge of scopeEdges) {
+        if (scopeNodeSet.has(edge.s) && scopeNodeSet.has(edge.t)) {
+          scopeDeg.set(edge.s, (scopeDeg.get(edge.s) || 0) + 1);
+          scopeDeg.set(edge.t, (scopeDeg.get(edge.t) || 0) + 1);
+        }
+      }
+      const hasAnyEdges = scopeEdges.length > 0;
+      this.autoFallbackIsolated = !this.showIsolated && !hasAnyEdges && scopeNodes.length > 0;
+
+      // Count per-type nodes & isolated counts for bottom chip bar
+      const typeCounts = new Map(this.types.map(t => [t, 0]));
+      let isolatedTotal = 0;
+      for (const node of scopeNodes) {
+        const isIso = (scopeDeg.get(node) || 0) === 0;
+        if (isIso) isolatedTotal++;
+        if (!isIso || this.showIsolated || this.autoFallbackIsolated) {
+          typeCounts.set(node.type, (typeCounts.get(node.type) || 0) + 1);
+        }
+      }
+      this.hiddenIsolatedCount = (!this.showIsolated && !this.autoFallbackIsolated) ? isolatedTotal : 0;
+      this.totalIsolatedInScope = isolatedTotal;
+      this.typeCounts = typeCounts;
+
+      const nodes = scopeNodes.filter(node =>
+        this.activeTypes.has(node.type) &&
+        ((scopeDeg.get(node) || 0) > 0 || this.showIsolated || this.autoFallbackIsolated)
+      );
+      const nodeSet = new Set(nodes);
+      const edges = new Set(scopeEdges.filter(edge => nodeSet.has(edge.s) && nodeSet.has(edge.t)));
+      return {nodes, edges};
     }
 
     update(fit = true) {
@@ -843,10 +1251,34 @@
       r.hops.hidden = r.hubLabel.hidden = this.mode !== 'graph' || !r.chain.checked;
       r.pause.hidden = !this.isForce;
       r.pause.textContent = this.paused ? '繼續' : '暫停';
-      for (const [el, active] of [[r.types, this.activeTypes], [r.relations, this.activeRels]]) {
-        for (const button of el.children) button.setAttribute('aria-pressed', active.has(button.dataset.filter));
-      }
+      r.autorotate.hidden = !this.isSphere;
+      r.autorotate.setAttribute('aria-pressed', String(this.sphere.autoRotate));
+      r.autorotate.textContent = this.sphere.autoRotate ? '自轉中' : '自轉';
+      r.fit.textContent = this.isSphere ? '回正' : '全覽';
+      r.typebar.hidden = this.isPair;
+
       const base = this.base();
+
+      // Update bottom type chips & relation chips state + counts
+      for (const button of r.types.children) {
+        const type = button.dataset.filter;
+        const on = this.activeTypes.has(type);
+        const cnt = this.typeCounts?.get(type) ?? 0;
+        button.setAttribute('aria-pressed', String(on));
+        button.classList.toggle('is-off', !on);
+        button.classList.toggle('is-zero', cnt === 0);
+        const countEl = button.querySelector('.kgx-chip-count');
+        if (countEl) countEl.textContent = String(cnt);
+      }
+      for (const button of r.relations.children) {
+        button.setAttribute('aria-pressed', String(this.activeRels.has(button.dataset.filter)));
+      }
+      r.allTypes.textContent = this.types.every(t => this.activeTypes.has(t)) ? '精簡' : '全顯';
+      const isoCount = this.totalIsolatedInScope || 0;
+      r.isolatedToggle.hidden = isoCount === 0;
+      r.isolatedToggle.setAttribute('aria-pressed', String(this.showIsolated || this.autoFallbackIsolated));
+      r.isolatedToggle.textContent = (this.showIsolated || this.autoFallbackIsolated) ? `孤立點 ${isoCount}` : `隱藏孤立點 ${isoCount}`;
+
       const selectedNode = this.selected && !this.selected.s ? this.selected : null;
       if (this.selected && (this.selected.s ? !base.edges.has(this.selected) : !base.nodes.includes(selectedNode))) this.selected = null;
       if (this.focus && !base.nodes.includes(this.focus)) this.focus = null;
@@ -863,6 +1295,7 @@
       this.lineage = null;
       this.activeAnchors = [];
       this.sideColors = new Map();
+
       if (this.mode === 'graph') {
         const focus = this.focus || selectedNode || this.lastTraceRoot;
         const root = this.focus || (r.chain.checked ? focus : null);
@@ -871,15 +1304,17 @@
           this.lastTraceRoot = root;
           const result = trace(root, base.edges, r.chain.checked ? Number(r.hops.value) : 1,
             r.chain.checked && r.hubs.checked, r.chain.checked);
-          if (this.focus || !this.isForce) {
+          if (this.focus || (!this.isForce && !this.isSphere)) {
             this.visibleNodes = [...result.nodes];
             this.visibleEdges = [...result.edges];
-          } else this.emphasis = result;
+          } else {
+            this.emphasis = result;
+          }
         } else if (selectedNode && base.nodes.includes(selectedNode)) {
           this.emphasis = trace(selectedNode, base.edges, 1, false);
         }
-        if (!this.isForce) this.arrangeClinical();
-        else if (!this.scope && !this.focus) this.activeAnchors = this.centerVotes;
+        if (!this.isForce && !this.isSphere) this.arrangeClinical();
+        else if (this.isForce && !this.scope && !this.focus) this.activeAnchors = this.centerVotes;
       } else if (this.mode === 'lineage') {
         this.lineage = lineage(base.edges);
         this.visibleNodes = this.lineage.nodes;
@@ -893,32 +1328,172 @@
           else this.arrangePath(a, b, base.edges);
         }
       }
+
       if (this.selected && (this.selected.s ? !this.visibleEdges.includes(this.selected) : !this.visibleNodes.includes(this.selected))) this.selected = null;
       const counts = new Map(this.visibleNodes.map(node => [node, 0]));
       for (const edge of this.visibleEdges) {
-        counts.set(edge.s, counts.get(edge.s) + 1); counts.set(edge.t, counts.get(edge.t) + 1);
+        counts.set(edge.s, (counts.get(edge.s) || 0) + 1);
+        counts.set(edge.t, (counts.get(edge.t) || 0) + 1);
       }
       for (const node of this.visibleNodes) {
-        node.degree = counts.get(node);
-        node.r = this.isForce ? clamp(4.1 + Math.sqrt(node.degree) * 1.1, 4, 13) : 6.5;
+        node.degree = counts.get(node) || 0;
+        node.r = this.isSphere
+          ? clamp(4.2 + Math.sqrt(node.degree) * 1.45, 4.2, 13.5)
+          : this.isForce ? clamp(4.1 + Math.sqrt(node.degree) * 1.1, 4, 13) : 6.5;
         if (this.lineage && node.type !== '方劑') node.r = 5;
       }
+
+      if (this.isSphere) {
+        const sig = this.visibleNodes.map(n => n.id).join(',') + '|' + this.visibleEdges.length;
+        if (sig !== this.sphereLayoutSig) {
+          this.sphereLayoutSig = sig;
+          this.arrangeSphere();
+        }
+      }
+
       this.heat = this.isForce && fit ? .84 : this.heat;
       this.status();
       r.png.disabled = r.svg.disabled = !this.visibleNodes.length;
-      if (fit && this.width) this.fit();
-      else this.draw();
+      if (this.isSphere) {
+        this.kickRender();
+      } else if (fit && this.width) {
+        this.fit();
+      } else {
+        this.draw();
+      }
       this.animate();
     }
 
     status() {
       const context = this.scope ? this.model.pages.get(this.scope) : null;
-      const count = this.visibleNodes.length + ' 實體 · ' + this.visibleEdges.length + ' 關係';
+      const scopeName = context?.note || context?.label || this.scopeLabel;
+      const count = `${this.visibleNodes.length} 實體 · ${this.visibleEdges.length} 關係`;
+      const isoNote = this.hiddenIsolatedCount > 0 ? `已隱 ${this.hiddenIsolatedCount} 孤立點` :
+        this.autoFallbackIsolated ? '本頁無關聯邊，顯示全部實體' : '';
       const focus = this.focus && this.mode === 'graph' ? '局部子圖 · ' + this.focus.name : '';
-      const order = this.mode === 'graph' && !this.isForce ? '箭頭依辨證順序排列，原關係方向見詳情' : '';
-      this.refs.status.textContent = this.note || [context?.note || context?.label || this.scopeLabel, count, focus, order].filter(Boolean).join('　｜　');
+      const order = this.mode === 'graph' && !this.isForce && !this.isSphere ? '箭頭依辨證順序排列' : '';
+      const main = this.note || [scopeName, count, isoNote, focus, order].filter(Boolean).join('　｜　');
+      const hint = this.isSphere
+        ? '左鍵拖拽旋轉 · 滾輪縮放 · 懸停高亮 · 點擊溯源'
+        : '拖拽平移 · 滾輪縮放 · 懸停高亮 · 雙擊聚焦';
+      this.refs.status.innerHTML = '';
+      const line1 = element('div', 'kgx-hud-main', main);
+      const line2 = element('div', 'kgx-hud-hint', hint);
+      this.refs.status.append(line1, line2);
     }
 
+    // ---- 3D Spherical Constellation Layout (Fibonacci Sphere + Type Bands + Spherical Relaxation) ----
+    arrangeSphere() {
+      const nodes = this.visibleNodes;
+      const n = nodes.length;
+      if (!n) return;
+
+      // 1. Generate N uniformly distributed points on unit sphere (Fibonacci spiral)
+      const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+      const slots = [];
+      for (let i = 0; i < n; i++) {
+        const y = (1 - (2 * (i + 0.5)) / n) * 0.93;
+        const rr = Math.sqrt(Math.max(0, 1 - y * y));
+        const phi = i * goldenAngle;
+        const x = Math.cos(phi) * rr;
+        const z = Math.sin(phi) * rr;
+        slots.push({x, y, z, az: Math.atan2(z, x), absY: Math.abs(y)});
+      }
+      // Sweep slots cleanly by longitude so each entity type gets a contiguous constellation wedge
+      slots.sort((a, b) => a.az - b.az);
+
+      // 2. Group nodes by type in semantic order; within each type put high-degree hubs near the equator
+      const byType = new Map();
+      for (const node of nodes) {
+        if (!byType.has(node.type)) byType.set(node.type, []);
+        byType.get(node.type).push(node);
+      }
+      const orderedTypes = [...byType.keys()].sort((a, b) => {
+        const ia = typeOrder.indexOf(a), ib = typeOrder.indexOf(b);
+        return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || collator.compare(a, b);
+      });
+
+      const maxDeg = Math.max(1, ...nodes.map(node => node.degree));
+      let offset = 0;
+      for (const type of orderedTypes) {
+        const group = byType.get(type);
+        group.sort((a, b) => b.degree - a.degree || compareNames(a, b));
+        const wedge = slots.slice(offset, offset + group.length);
+        offset += group.length;
+        // Put high-degree hubs closer to equator (small |y|) for clearer visibility
+        wedge.sort((a, b) => a.absY - b.absY);
+        for (let i = 0; i < group.length; i++) {
+          const node = group[i], slot = wedge[i];
+          const degNorm = Math.sqrt(node.degree / maxDeg);
+          // Subtle multi-shell depth: hubs slightly proud on outer shell (0.98~1.05), leaves slightly inward (0.87~0.96)
+          node.srad = n <= 24 ? 0.88 + 0.10 * degNorm : 0.87 + 0.18 * degNorm;
+          node.sx = slot.x * node.srad;
+          node.sy = slot.y * node.srad;
+          node.sz = slot.z * node.srad;
+        }
+      }
+
+      // 3. Gentle spherical relaxation: pull connected nodes softly closer along the globe surface
+      //    while repelling very close neighbors, ALWAYS re-projecting onto target spherical shell so it never collapses.
+      if (n > 2 && this.visibleEdges.length > 0) {
+        const iters = n > 550 ? 14 : n > 250 ? 22 : 34;
+        const minChord = clamp(2.15 / Math.sqrt(n), 0.065, 0.36);
+        const minChord2 = minChord * minChord;
+        const fx = new Float32Array(n);
+        const fy = new Float32Array(n);
+        const fz = new Float32Array(n);
+        const idxMap = new Map(nodes.map((node, i) => [node, i]));
+
+        for (let iter = 0; iter < iters; iter++) {
+          const step = 0.24 * (1 - iter / (iters + 4));
+          fx.fill(0); fy.fill(0); fz.fill(0);
+
+          // Edge attraction along surface
+          for (const edge of this.visibleEdges) {
+            const ia = idxMap.get(edge.s), ib = idxMap.get(edge.t);
+            if (ia == null || ib == null || ia === ib) continue;
+            const a = nodes[ia], b = nodes[ib];
+            const dx = b.sx - a.sx, dy = b.sy - a.sy, dz = b.sz - a.sz;
+            const d = Math.hypot(dx, dy, dz) || 1;
+            const ideal = edge.rel === '組成' ? minChord * 1.35 : minChord * 1.9;
+            if (d > ideal) {
+              const pull = Math.min(0.14, (d - ideal) * 0.055) / d;
+              fx[ia] += dx * pull; fy[ia] += dy * pull; fz[ia] += dz * pull;
+              fx[ib] -= dx * pull; fy[ib] -= dy * pull; fz[ib] -= dz * pull;
+            }
+          }
+
+          // Local angular repulsion to preserve generous breathing room between nodes
+          for (let i = 0; i < n; i++) {
+            const a = nodes[i];
+            for (let j = i + 1; j < n; j++) {
+              const b = nodes[j];
+              let dx = a.sx - b.sx, dy = a.sy - b.sy, dz = a.sz - b.sz;
+              const d2 = dx * dx + dy * dy + dz * dz;
+              if (d2 >= minChord2 * 2.1 || d2 < 1e-8) continue;
+              const d = Math.sqrt(d2);
+              const push = (minChord * 1.45 - d) * 0.28 / d;
+              dx *= push; dy *= push; dz *= push;
+              fx[i] += dx; fy[i] += dy; fz[i] += dz;
+              fx[j] -= dx; fy[j] -= dy; fz[j] -= dz;
+            }
+          }
+
+          // Apply tangential step and re-project firmly onto each node's spherical shell
+          for (let i = 0; i < n; i++) {
+            const node = nodes[i];
+            const nx = node.sx + fx[i] * step;
+            const ny = node.sy + fy[i] * step;
+            const nz = node.sz + fz[i] * step;
+            const len = Math.hypot(nx, ny, nz) || 1;
+            const r = node.srad;
+            node.sx = (nx / len) * r;
+            node.sy = (ny / len) * r;
+            node.sz = (nz / len) * r;
+          }
+        }
+      }
+    }
 
     resetPositions() {
       const anchorFor = new Map(this.centerVotes.map(anchor => [anchor.label, anchor]));
@@ -994,8 +1569,10 @@
       this.visibleEdges = [];
       [a, b].forEach((node, i) => { node.x = i * 2 * columnWidth + 29; node.y = 44; this.sideColors.set(node, i * 2); });
       groups.forEach((group, i) => {
-        this.guides.push({x: i * columnWidth, y: 0, w: columnWidth - 10, h: 100 + max * 35,
-          label: ['甲方獨有', '兩方共有', '乙方獨有'][i]});
+        this.guides.push({
+          x: i * columnWidth, y: 0, w: columnWidth - 10, h: 100 + max * 35,
+          label: ['甲方獨有', '兩方共有', '乙方獨有'][i]
+        });
         group.forEach((item, j) => {
           item.nodes.forEach(node => {
             if (!this.visibleNodes.includes(node)) this.visibleNodes.push(node);
@@ -1020,8 +1597,73 @@
       this.note = a.name + ' ↔ ' + b.name + '　｜　' + path.edges.length + ' 跳';
     }
 
+    kickRender() {
+      if (this.isSphere) {
+        this.sphereNeedsLoop = true;
+        this.animate();
+      } else {
+        this.draw();
+      }
+    }
+
     animate() {
-      if (!this.isForce || this.paused || this.heat < .025 || this.frame) return;
+      if (this.frame) return;
+      if (this.isSphere) {
+        this.sphere.lastTs = performance.now();
+        const stepSphere = now => {
+          this.frame = null;
+          if (!this.isSphere) return;
+          const dt = Math.min(48, Math.max(0, now - (this.sphere.lastTs || now)));
+          this.sphere.lastTs = now;
+          let keepRunning = false;
+
+          // Smooth camera fly-to animation (SLERP)
+          if (this.sphere.fly) {
+            const p = clamp((now - this.sphere.fly.t0) / this.sphere.fly.dur, 0, 1);
+            const ease = 1 - Math.pow(1 - p, 3);
+            this.sphere.q = qSlerp(this.sphere.fly.from, this.sphere.fly.to, ease);
+            if (p >= 1) this.sphere.fly = null;
+            else keepRunning = true;
+          } else if (!this.gesture) {
+            // Drag inertia
+            if (Math.hypot(this.sphere.velX, this.sphere.velY) > 0.00018) {
+              const qY = qAxisAngle(0, 1, 0, this.sphere.velX);
+              const qX = qAxisAngle(1, 0, 0, this.sphere.velY);
+              this.sphere.q = qNorm(qMul(qMul(qY, qX), this.sphere.q));
+              this.sphere.velX *= 0.91;
+              this.sphere.velY *= 0.91;
+              keepRunning = true;
+            } else {
+              this.sphere.velX = 0; this.sphere.velY = 0;
+              // Gentle auto-orbit when idle (pauses automatically on hover/selection/type-hover)
+              if (this.sphere.autoRotate && !this.hover && !this.selected && !this.hoverType && this.visibleNodes.length > 0) {
+                const rot = qAxisAngle(0, 1, 0, dt * 0.00017);
+                this.sphere.q = qNorm(qMul(rot, this.sphere.q));
+                keepRunning = true;
+              }
+            }
+          }
+
+          // Smooth zoom easing
+          const zDiff = this.sphere.targetZoom - this.sphere.zoom;
+          if (Math.abs(zDiff) > 0.001) {
+            this.sphere.zoom += zDiff * 0.18;
+            keepRunning = true;
+          } else {
+            this.sphere.zoom = this.sphere.targetZoom;
+          }
+
+          const hlMoving = this.drawSphere();
+          if (keepRunning || hlMoving || this.sphereNeedsLoop) {
+            this.sphereNeedsLoop = false;
+            this.frame = requestAnimationFrame(stepSphere);
+          }
+        };
+        this.frame = requestAnimationFrame(stepSphere);
+        return;
+      }
+
+      if (!this.isForce || this.paused || this.heat < .025) return;
       this.frame = requestAnimationFrame(() => {
         this.frame = null;
         if (!this.isForce || this.paused) return;
@@ -1050,8 +1692,8 @@
             if (other === node) continue;
             let dx = node.x - other.x, dy = node.y - other.y;
             if (!dx && !dy) dx = node.id < other.id ? -1 : 1;
-            const d2 = dx*dx + dy*dy;
-            if (d2 >= cell*cell) continue;
+            const d2 = dx * dx + dy * dy;
+            if (d2 >= cell * cell) continue;
             const force = Math.min(12, 1850 / Math.max(d2, 1)) * heat / Math.sqrt(d2);
             node.vx += dx * force; node.vy += dy * force;
           }
@@ -1091,16 +1733,111 @@
     fit() {
       if (!this.width || !this.height) return;
       const {x, y, w, h} = this.graphBounds();
-      const k = clamp(Math.min((this.width - 36) / w, (this.height - 28) / h), .035, 2);
-      this.camera = {x: this.width / 2 - (x + w / 2) * k, y: this.height / 2 - (y + h / 2) * k, k};
+      const k = clamp(Math.min((this.width - 36) / w, (this.height - 64) / h), .035, 2);
+      this.camera = {x: this.width / 2 - (x + w / 2) * k, y: (this.height - 32) / 2 - (y + h / 2) * k, k};
       this.draw();
     }
 
     zoom(factor, x = this.width / 2, y = this.height / 2) {
+      if (this.isSphere) {
+        this.sphere.targetZoom = clamp(this.sphere.targetZoom * factor, 0.45, 3.2);
+        this.kickRender();
+        return;
+      }
       const [wx, wy] = this.world(x, y);
       const k = clamp(this.camera.k * factor, .035, 6);
       this.camera = {x: x - wx * k, y: y - wy * k, k};
       this.draw();
+    }
+
+    // ---- Active Spotlight Focus (Hover takes instant precedence, falls back to Selected / Type-Hover) ----
+    computeActiveSpotlight() {
+      const visibleEdgeSet = new Set(this.visibleEdges);
+      const hoverNode = this.hover && !this.hover.s ? this.hover : null;
+      const hoverEdge = this.hover?.s ? this.hover : null;
+      const selectedNode = this.selected && !this.selected.s ? this.selected : null;
+      const selectedEdge = this.selected?.s ? this.selected : null;
+
+      if (hoverNode) {
+        const hops = this.refs.chain.checked ? Number(this.refs.hops.value) : 1;
+        const result = trace(hoverNode, visibleEdgeSet, hops, this.refs.chain.checked && this.refs.hubs.checked, this.refs.chain.checked);
+        return {kind: 'node', primary: hoverNode, nodes: result.nodes, edges: result.edges, distances: result.distances};
+      }
+      if (hoverEdge) {
+        return {
+          kind: 'edge', primary: hoverEdge,
+          nodes: new Set([hoverEdge.s, hoverEdge.t]),
+          edges: new Set([hoverEdge]),
+          distances: new Map([[hoverEdge.s, 0], [hoverEdge.t, 0]])
+        };
+      }
+      if (this.hoverType) {
+        const nodes = new Set(this.visibleNodes.filter(n => n.type === this.hoverType));
+        const edges = new Set(this.visibleEdges.filter(e => nodes.has(e.s) || nodes.has(e.t)));
+        return {kind: 'type', primary: null, nodes, edges, distances: null};
+      }
+      if (selectedEdge) {
+        return {
+          kind: 'edge', primary: selectedEdge,
+          nodes: new Set([selectedEdge.s, selectedEdge.t]),
+          edges: new Set([selectedEdge]),
+          distances: new Map([[selectedEdge.s, 0], [selectedEdge.t, 0]])
+        };
+      }
+      if (selectedNode) {
+        const hops = this.refs.chain.checked ? Number(this.refs.hops.value) : 1;
+        const result = trace(selectedNode, visibleEdgeSet, hops, this.refs.chain.checked && this.refs.hubs.checked, this.refs.chain.checked);
+        return {kind: 'node', primary: selectedNode, nodes: result.nodes, edges: result.edges, distances: result.distances};
+      }
+      if (this.emphasis) {
+        return {kind: 'node', primary: this.lastTraceRoot, nodes: this.emphasis.nodes, edges: this.emphasis.edges, distances: this.emphasis.distances};
+      }
+      return null;
+    }
+
+    // ---- 3D Sphere Projection & Hit Testing (front-to-back depth priority) ----
+    sphereGeom() {
+      const W = this.width || 800, H = this.height || 500;
+      const cx = W * 0.5;
+      const cy = H * 0.445;
+      const Rpx = Math.min(W, H) * 0.325 * this.sphere.zoom;
+      const camD = 3.45;
+      return {W, H, cx, cy, Rpx, camD};
+    }
+
+    project3D(x, y, z, mat, g) {
+      const [rx, ry, rz] = matMulVec(mat, x, y, z);
+      const persp = g.camD / Math.max(0.55, g.camD - rz);
+      return [g.cx + rx * g.Rpx * persp, g.cy + ry * g.Rpx * persp, rz, persp];
+    }
+
+    hitSphere(px, py, onlyNodes = false) {
+      if (!this.visibleNodes?.length) return null;
+      // Front-to-back order (highest pz first) so foreground nodes always win over back-hemisphere nodes
+      const frontFirst = [...this.visibleNodes].sort((a, b) => b.pz - a.pz);
+      for (const node of frontFirst) {
+        const hitR = Math.max(8, node.sr + 4.5);
+        const d = Math.hypot(px - node.px, py - node.py);
+        if (d <= hitR) return node;
+      }
+      for (const item of this.labelHits || []) {
+        if (px >= item.x && py >= item.y && px <= item.x + item.w && py <= item.y + item.h) return item.node;
+      }
+      if (onlyNodes) return null;
+      let bestEdge = null, bestDist = 7;
+      for (const item of this.sphereEdgeHits || []) {
+        const {edge, a, c, b} = item;
+        if (px < Math.min(a[0], b[0], c[0]) - bestDist || px > Math.max(a[0], b[0], c[0]) + bestDist ||
+          py < Math.min(a[1], b[1], c[1]) - bestDist || py > Math.max(a[1], b[1], c[1]) + bestDist) continue;
+        let prev = a;
+        for (let i = 1; i <= 10; i++) {
+          const next = quadratic({a, c, b}, i / 10);
+          const d = distanceToLine(px, py, prev, next);
+          if (d < bestDist) { bestDist = d; bestEdge = edge; }
+          prev = next;
+        }
+      }
+      return bestEdge;
     }
 
     hit(x, y, onlyNodes = false) {
@@ -1137,99 +1874,507 @@
         const quote = item.quote || item.sources.find(source => source.quote)?.quote || '';
         tip.textContent = item.s.name + ' → ' + item.rel + ' → ' + item.t.name +
           '\n' + (quote || '暫無引文') + (item.conditions.length ? '\n' + item.conditions.join('；') : '');
-      } else tip.textContent = item.name + ' · ' + item.type;
+      } else {
+        const degText = item.degree > 0 ? ` · ${item.degree} 條關聯` : ' · 孤立節點';
+        tip.textContent = item.name + '\n' + item.type + degText + (item.aliases.length ? '\n別名：' + item.aliases.slice(0, 3).join('、') : '');
+      }
       const width = tip.offsetWidth, height = tip.offsetHeight;
-      tip.style.left = clamp(x + 12, 2, Math.max(2, this.width - width - 4)) + 'px';
-      tip.style.top = clamp(y - height - 7, 2, Math.max(2, this.height - height - 4)) + 'px';
+      tip.style.left = clamp(x + 14, 6, Math.max(6, this.width - width - 6)) + 'px';
+      tip.style.top = clamp(y - height - 10, 6, Math.max(6, this.height - height - 6)) + 'px';
     }
 
+    // ---- 3D Sphere Renderer (Canvas 2D perspective + depth fog + celestial rings + smooth spotlight) ----
+    drawSphere(targetCtx = null, customSize = null) {
+      const W = customSize ? customSize.w : this.width;
+      const H = customSize ? customSize.h : this.height;
+      if (!W || !H || !this.visibleNodes) return false;
 
+      const ctx = targetCtx || this.ctx;
+      const dpr = targetCtx ? 1 : this.dpr;
+      const night = this.night;
+      const p = this.palette();
+      const exporting = !!targetCtx;
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.globalAlpha = 1;
+
+      // 1. Atmospheric background gradient
+      const g = customSize
+        ? {W, H, cx: W * 0.5, cy: H * 0.49, Rpx: Math.min(W, H) * 0.36 * this.sphere.zoom, camD: 3.45}
+        : this.sphereGeom();
+      const bgGrad = ctx.createRadialGradient(g.cx, g.cy, g.Rpx * 0.1, g.cx, g.cy, Math.max(W, H) * 0.78);
+      if (night) {
+        bgGrad.addColorStop(0, '#162030');
+        bgGrad.addColorStop(0.52, '#101620');
+        bgGrad.addColorStop(1, '#090d14');
+      } else {
+        bgGrad.addColorStop(0, '#fdf9ef');
+        bgGrad.addColorStop(0.65, '#f6eedb');
+        bgGrad.addColorStop(1, '#ebe0c6');
+      }
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, W, H);
+
+      // Subtle ambient ink-cosmos particles in night mode
+      if (night) {
+        for (const s of ambientStars) {
+          ctx.fillStyle = `rgba(170,205,245,${s.a})`;
+          ctx.beginPath();
+          ctx.arc(s.x * W, s.y * H, s.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      if (!exporting) this.refs.map.hidden = true;
+
+      if (!this.visibleNodes.length) {
+        ctx.fillStyle = p.muted;
+        ctx.font = '14px "Microsoft JhengHei", "Microsoft YaHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('目前篩選條件下沒有可顯示的節點，請開啟下方類型開關或顯示孤立點', W / 2, H / 2);
+        ctx.textAlign = 'start';
+        return false;
+      }
+
+      const mat = qToMat(this.sphere.q);
+      const spotlight = exporting ? null : this.computeActiveSpotlight();
+      let hlMoving = false;
+
+      // 2. Subtle celestial armillary guide rings (渾天儀經緯線)
+      this.drawArmillaryRings(ctx, mat, g, night, spotlight ? 0.45 : 1);
+
+      // 3. Project all visible nodes & smooth spotlight brightness lerp
+      const zoomRScale = clamp(Math.pow(this.sphere.zoom, 0.32), 0.72, 1.55);
+      for (const node of this.visibleNodes) {
+        const [px, py, pz, persp] = this.project3D(node.sx, node.sy, node.sz, mat, g);
+        node.px = px; node.py = py; node.pz = pz; node.persp = persp;
+        const depth01 = clamp((pz + 1.12) / 2.24, 0, 1);
+        node.depth01 = depth01;
+
+        let targetHl = 0.5;
+        if (spotlight) {
+          if (node === spotlight.primary) targetHl = 1.35;
+          else if (spotlight.nodes.has(node)) {
+            const dist = spotlight.distances?.get(node) ?? 1;
+            targetHl = dist <= 1 ? 1.0 : dist === 2 ? 0.78 : 0.62;
+          } else {
+            targetHl = 0.0;
+          }
+        }
+        if (exporting) {
+          node._hl = targetHl;
+        } else {
+          const diff = targetHl - (node._hl ?? 0.5);
+          if (Math.abs(diff) > 0.008) {
+            node._hl = (node._hl ?? 0.5) + diff * 0.24;
+            hlMoving = true;
+          } else {
+            node._hl = targetHl;
+          }
+        }
+        const focusBoost = node._hl > 1.05 ? 1.38 : node._hl > 0.7 ? 1.12 : 1.0;
+        node.sr = node.r * (0.48 + 0.68 * depth01) * zoomRScale * focusBoost;
+      }
+
+      // 4. Draw 3D inward-curved edges (split dimmed background edges first, bright focal edges on top)
+      const edgeHits = [];
+      const edgeLabels = [];
+      const bgEdges = [], fgEdges = [];
+      for (const edge of this.visibleEdges) {
+        const isLit = spotlight ? spotlight.edges.has(edge) : false;
+        const targetHl = !spotlight ? 0.5 : isLit ? (edge === spotlight.primary ? 1.3 : 1.0) : 0.0;
+        if (exporting) {
+          edge._hl = targetHl;
+        } else {
+          const diff = targetHl - (edge._hl ?? 0.5);
+          if (Math.abs(diff) > 0.008) {
+            edge._hl = (edge._hl ?? 0.5) + diff * 0.24;
+            hlMoving = true;
+          } else {
+            edge._hl = targetHl;
+          }
+        }
+        if (edge._hl > 0.6) fgEdges.push(edge);
+        else bgEdges.push(edge);
+      }
+
+      const drawEdgeList = (list, isFg) => {
+        const seenFgKey = isFg ? new Set() : null;
+        for (const edge of list) {
+          if (isFg) {
+            const pairKey = edge.s.id + '|' + edge.t.id + '|' + edge.rel;
+            if (seenFgKey.has(pairKey)) continue;
+            seenFgKey.add(pairKey);
+          }
+          const s = edge.s, t = edge.t;
+          const depthAvg = (s.depth01 + t.depth01) * 0.5;
+          // 3D midpoint bent gently toward the sphere center so chords sweep gracefully inside the globe
+          let mx = (s.sx + t.sx) * 0.5, my = (s.sy + t.sy) * 0.5, mz = (s.sz + t.sz) * 0.5;
+          const mLen = Math.hypot(mx, my, mz);
+          if (mLen < 0.12) {
+            const ang = hash(edge.id) * Math.PI * 2;
+            mx += Math.cos(ang) * 0.22; my += Math.sin(ang) * 0.22;
+          }
+          const bend = s === t ? 1.24 : 0.78;
+          const [cx, cy] = this.project3D(mx * bend, my * bend, mz * bend, mat, g);
+          const a = [s.px, s.py], c = [cx, cy], b = [t.px, t.py];
+
+          const hl = edge._hl;
+          let alpha, width, stroke;
+          if (isFg) {
+            const isPrimary = spotlight?.primary === edge;
+            alpha = clamp(0.45 + 0.50 * hl, 0.45, 0.94);
+            width = isPrimary ? 2.6 : 1.5 + 0.4 * depthAvg;
+            stroke = isPrimary
+              ? (night ? '#ff9b87' : '#a63620')
+              : (night ? '#74c0fc' : '#245a8a');
+            edgeHits.push({edge, a, c, b});
+          } else {
+            // Smoothly fade non-related edges down to whisper-thin traces when spotlighting
+            const baseAlpha = night
+              ? (0.06 + 0.24 * Math.pow(depthAvg, 1.35))
+              : (0.07 + 0.26 * Math.pow(depthAvg, 1.35));
+            const dimScale = hl < 0.5 ? (0.14 + 1.72 * hl) : 1;
+            alpha = baseAlpha * dimScale;
+            if (alpha < 0.015) continue;
+            width = 0.65 + 0.55 * depthAvg;
+            stroke = night ? '#6f87a8' : '#7b6c5a';
+            if (depthAvg > 0.42 && !spotlight) edgeHits.push({edge, a, c, b});
+          }
+
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.strokeStyle = stroke;
+          ctx.lineWidth = width;
+          if (edge.inferred) ctx.setLineDash([5, 4]);
+          if (isFg && night) {
+            ctx.shadowColor = rgba(stroke, 0.48);
+            ctx.shadowBlur = 5;
+          }
+          ctx.beginPath();
+          ctx.moveTo(a[0], a[1]);
+          ctx.quadraticCurveTo(c[0], c[1], b[0], b[1]);
+          ctx.stroke();
+
+          // Directional arrowhead on highlighted edges (or crisp front edges on compact graphs)
+          const showArrow = isFg || (!spotlight && this.visibleEdges.length <= 80 && depthAvg > 0.52);
+          if (showArrow && s !== t) {
+            const ang = Math.atan2(b[1] - c[1], b[0] - c[0]);
+            const tipX = b[0] - Math.cos(ang) * (t.sr + 2);
+            const tipY = b[1] - Math.sin(ang) * (t.sr + 2);
+            const sz = isFg ? 7.2 : 5.2;
+            ctx.fillStyle = stroke;
+            ctx.beginPath();
+            ctx.moveTo(tipX, tipY);
+            ctx.lineTo(tipX - Math.cos(ang + 0.48) * sz, tipY - Math.sin(ang + 0.48) * sz);
+            ctx.lineTo(tipX - Math.cos(ang - 0.48) * sz, tipY - Math.sin(ang - 0.48) * sz);
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.restore();
+
+          if (isFg || (!spotlight && this.refs.labels.checked && depthAvg > 0.58)) {
+            const [lx, ly] = quadratic({a, c, b}, 0.52);
+            edgeLabels.push({x: lx, y: ly, label: edge.inferred ? '組成（推）' : edge.rel, stroke, strong: isFg});
+          }
+        }
+      };
+
+      drawEdgeList(bgEdges, false);
+      drawEdgeList(fgEdges, true);
+      if (!exporting) this.sphereEdgeHits = edgeHits;
+
+      // 5. Draw 3D spheres back-to-front (Painter's algorithm by pz; focal primary node ALWAYS on top)
+      const sortedNodes = [...this.visibleNodes].sort((a, b) => {
+        const ta = (spotlight && a === spotlight.primary) ? 2 : a._hl > 0.7 ? 1 : 0;
+        const tb = (spotlight && b === spotlight.primary) ? 2 : b._hl > 0.7 ? 1 : 0;
+        if (ta !== tb) return ta - tb;
+        return a.pz - b.pz;
+      });
+
+      for (const node of sortedNodes) {
+        const col = this.nodeColor(node);
+        const hl = node._hl;
+        const depth01 = node.depth01;
+        const isPrimary = spotlight && node === spotlight.primary;
+        const isLit = hl > 0.65;
+        const isDim = hl < 0.35;
+
+        const baseAlpha = 0.22 + 0.78 * Math.pow(depth01, 0.95);
+        const alpha = isPrimary ? 1 : isLit ? Math.max(0.86, baseAlpha) :
+          isDim ? (night ? 0.11 + 0.18 * depth01 : 0.13 + 0.18 * depth01) * (0.4 + hl) : baseAlpha;
+
+        ctx.save();
+        ctx.globalAlpha = clamp(alpha, 0.06, 1);
+
+        // Outer soft glow for focal / highlighted nodes
+        if (isPrimary || (isLit && night)) {
+          ctx.shadowColor = isPrimary ? (night ? '#ffffff' : col) : rgba(col, 0.85);
+          ctx.shadowBlur = isPrimary ? 18 : 10;
+        }
+
+        // 3D radial sphere shading for crisp front / highlighted beads; fast solid circle for tiny back/dim dots
+        const r = node.sr;
+        ctx.beginPath();
+        ctx.arc(node.px, node.py, r, 0, Math.PI * 2);
+        if (isDim) {
+          ctx.fillStyle = night ? '#48556a' : '#b7aa97';
+        } else if (r >= 4.2 && (depth01 > 0.38 || isLit)) {
+          const grad = ctx.createRadialGradient(node.px - r * 0.32, node.py - r * 0.32, r * 0.12, node.px, node.py, r);
+          grad.addColorStop(0, tintHex(col, night ? 0.58 : 0.45));
+          grad.addColorStop(0.55, col);
+          grad.addColorStop(1, tintHex(col, -0.35));
+          ctx.fillStyle = grad;
+        } else {
+          ctx.fillStyle = col;
+        }
+        ctx.fill();
+
+        // Crisp rim ring on focal & connected nodes
+        if (isPrimary) {
+          ctx.shadowBlur = 0;
+          ctx.lineWidth = 2.4;
+          ctx.strokeStyle = night ? '#ffffff' : '#24272b';
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(node.px, node.py, r + 4.2, 0, Math.PI * 2);
+          ctx.lineWidth = 1.25;
+          ctx.strokeStyle = rgba(col, 0.72);
+          ctx.stroke();
+        } else if (isLit) {
+          ctx.shadowBlur = 0;
+          ctx.lineWidth = 1.2;
+          ctx.strokeStyle = night ? 'rgba(255,255,255,0.72)' : 'rgba(255,250,240,0.9)';
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // 6. Edge relation pills (drawn above spheres, below node labels)
+      if (edgeLabels.length && edgeLabels.length <= 42) {
+        ctx.save();
+        ctx.font = '600 10.5px "Microsoft JhengHei", "Microsoft YaHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const placedE = [];
+        for (const item of edgeLabels) {
+          const w = ctx.measureText(item.label).width + 10;
+          const h = 16;
+          const bx = item.x - w / 2, by = item.y - h / 2;
+          if (placedE.some(o => bx < o.x + o.w + 2 && bx + w + 2 > o.x && by < o.y + o.h + 2 && by + h + 2 > o.y)) continue;
+          placedE.push({x: bx, y: by, w, h});
+          ctx.fillStyle = night ? 'rgba(13,19,29,0.86)' : 'rgba(255,250,240,0.92)';
+          ctx.strokeStyle = rgba(item.stroke, item.strong ? 0.65 : 0.35);
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(bx, by, w, h, 8);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = item.stroke;
+          ctx.fillText(item.label, item.x, item.y + 0.5);
+        }
+        ctx.restore();
+      }
+
+      // 7. Smart anti-overlap labels (idle: front-hemisphere top hubs only; focused: focal + all connected neighbors!)
+      const placed = [];
+      const compact = this.visibleNodes.length <= 42;
+      const maxIdleLabels = compact ? 42 : clamp(Math.round(18 + this.sphere.zoom * 10), 16, 36);
+      let labelCandidates;
+      if (spotlight) {
+        labelCandidates = [...spotlight.nodes].filter(n => this.visibleNodes.includes(n)).sort((a, b) =>
+          Number(b === spotlight.primary) - Number(a === spotlight.primary) ||
+          (a.pz !== b.pz ? b.pz - a.pz : b.degree - a.degree)
+        );
+      } else {
+        labelCandidates = this.visibleNodes
+          .filter(n => compact ? n.pz > -0.15 : n.pz > 0.14)
+          .sort((a, b) => (b.degree * 0.9 + b.depth01 * 8) - (a.degree * 0.9 + a.depth01 * 8));
+      }
+
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      let drawnCount = 0;
+      for (const node of labelCandidates) {
+        const isPrimary = spotlight && node === spotlight.primary;
+        const isLit = spotlight && spotlight.nodes.has(node);
+        if (!spotlight && drawnCount >= maxIdleLabels) break;
+        const text = isPrimary ? shortLabel(node.name, 14) : shortLabel(node.name, 7);
+        const fs = isPrimary ? 13 : isLit ? 11.8 : clamp(10.5 + node.depth01 * 2, 10, 12.5);
+        const weight = isPrimary ? 700 : isLit ? 600 : 500;
+        ctx.font = `${weight} ${fs}px "Microsoft JhengHei", "Microsoft YaHei", sans-serif`;
+        const tw = ctx.measureText(text).width;
+        const padX = isPrimary ? 8 : 5;
+        const bw = tw + padX * 2, bh = fs + 6;
+        const bx = node.px - bw / 2;
+        const by = node.py + node.sr + 4;
+
+        // Avoid overlap (primary node always draws; neighbors get gentler tolerance)
+        if (!isPrimary) {
+          const margin = isLit ? 1 : 4;
+          const overlaps = placed.some(o => bx < o.x + o.w + margin && bx + bw + margin > o.x && by < o.y + o.h + margin && by + bh + margin > o.y);
+          if (overlaps) continue;
+        }
+        placed.push({x: bx, y: by, w: bw, h: bh, node});
+        drawnCount++;
+
+        const alpha = isPrimary ? 1 : isLit ? 0.96 : clamp(0.45 + 0.55 * node.depth01, 0.45, 0.95);
+        ctx.globalAlpha = alpha;
+        if (isPrimary || isLit) {
+          const col = this.nodeColor(node);
+          ctx.fillStyle = night ? 'rgba(13,18,28,0.88)' : 'rgba(255,250,240,0.93)';
+          ctx.strokeStyle = isPrimary ? col : rgba(col, 0.48);
+          ctx.lineWidth = isPrimary ? 1.4 : 0.9;
+          ctx.beginPath();
+          ctx.roundRect(bx, by - 1, bw, bh, 6);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = night ? '#f4f8fc' : '#1f2328';
+          ctx.fillText(text, node.px, by + 2);
+        } else {
+          ctx.shadowColor = night ? 'rgba(8,12,18,0.95)' : 'rgba(253,249,239,0.95)';
+          ctx.shadowBlur = night ? 5 : 4;
+          ctx.fillStyle = night ? 'rgba(226,236,248,0.92)' : 'rgba(38,34,29,0.88)';
+          ctx.fillText(text, node.px, by + 1);
+          ctx.shadowBlur = 0;
+        }
+      }
+      ctx.restore();
+      if (!exporting) this.labelHits = placed;
+      return hlMoving;
+    }
+
+    drawArmillaryRings(ctx, mat, g, night, intensity = 1) {
+      ctx.save();
+      const baseColor = night ? '130,175,230' : '115,92,64';
+      // Outer subtle celestial horizon halo
+      const outerR = g.Rpx * (g.camD / Math.sqrt(g.camD * g.camD - 1)) * 1.03;
+      ctx.beginPath();
+      ctx.arc(g.cx, g.cy, outerR, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(${baseColor},${(night ? 0.11 : 0.13) * intensity})`;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // 3 rotating great-circle wireframes (equator + 2 perpendicular meridians)
+      const segs = 72;
+      const rings = [
+        t => [Math.cos(t), 0, Math.sin(t)],
+        t => [Math.cos(t), Math.sin(t), 0],
+        t => [0, Math.sin(t), Math.cos(t)]
+      ];
+      ctx.lineWidth = 0.85;
+      for (const ringFn of rings) {
+        ctx.beginPath();
+        for (let i = 0; i <= segs; i++) {
+          const ang = (i / segs) * Math.PI * 2;
+          const [ux, uy, uz] = ringFn(ang);
+          const [px, py] = this.project3D(ux * 1.03, uy * 1.03, uz * 1.03, mat, g);
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.strokeStyle = `rgba(${baseColor},${(night ? 0.065 : 0.075) * intensity})`;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // ---- 2D Scene Renderer (2D force, clinical swimlanes, lineage, compare, path) ----
     paintScene(target, nodes, edges, scale, exporting = false) {
       const p = this.palette(), night = Number(this.night);
       const compact = nodes.length < 65;
-      const dimmed = exporting ? null : this.emphasis;
+      const spotlight = exporting ? null : this.computeActiveSpotlight();
+      const dimmed = spotlight;
       const selectedEdge = this.selected?.s ? this.selected : null;
       const selectedNode = this.selected && !selectedEdge ? this.selected : null;
       const hoverEdge = this.hover?.s ? this.hover : null;
       const drawText = (label, x, y, fill, size, weight = 400, opacity = 1) =>
         target('text', {x, y, fill, 'font-size': size, 'font-weight': weight, opacity}, label);
       const region = (x, y, w, h, label, tone) => {
-        target('rect', {x,y,width:w,height:h,rx:7,fill:tone,stroke:tone,opacity:.12,'stroke-width':1.5});
+        target('rect', {x, y, width: w, height: h, rx: 7, fill: tone, stroke: tone, opacity: .12, 'stroke-width': 1.5});
         drawText(label, x + 13, y + 22, tone, 15, 700);
       };
       if (!exporting || nodes === this.visibleNodes) {
         for (const anchor of this.activeAnchors) {
           const tone = anchor.color[night];
-          target('ellipse', {cx:anchor.x,cy:anchor.y,rx:anchor.rx,ry:anchor.ry,fill:tone,stroke:tone,opacity:.095,'stroke-width':2});
-          target('ellipse', {cx:anchor.x,cy:anchor.y,rx:anchor.rx,ry:anchor.ry,fill:'none',stroke:tone,opacity:.21,'stroke-width':2});
+          target('ellipse', {cx: anchor.x, cy: anchor.y, rx: anchor.rx, ry: anchor.ry, fill: tone, stroke: tone, opacity: .095, 'stroke-width': 2});
+          target('ellipse', {cx: anchor.x, cy: anchor.y, rx: anchor.rx, ry: anchor.ry, fill: 'none', stroke: tone, opacity: .21, 'stroke-width': 2});
           drawText(anchor.label, anchor.x - anchor.rx * .72, anchor.y - anchor.ry * .54, tone, 56, 700, .42);
         }
         for (const guide of this.guides) {
-          const colors = this.night ? ['#7bbcf4', '#f1c875', '#f29283'] : ['#285f8c', '#8b620e', '#9b3e33'];
-          const tone = this.mode === 'compare' ? colors[this.guides.indexOf(guide)] : p.blue;
+          const guideCols = this.night ? ['#7bbcf4', '#f1c875', '#f29283'] : ['#285f8c', '#8b620e', '#9b3e33'];
+          const tone = this.mode === 'compare' ? guideCols[this.guides.indexOf(guide)] : p.blue;
           region(guide.x, guide.y, guide.w, guide.h, guide.label, tone);
         }
       }
-      const alwaysEdgeLabels = this.mode === 'path' || this.mode === 'lineage' && edges.length <= 28;
+      const alwaysEdgeLabels = this.mode === 'path' || (this.mode === 'lineage' && edges.length <= 28);
       const edgeLabels = [];
       for (const edge of edges) {
         const highlight = edge === selectedEdge || edge === hoverEdge;
         const strong = highlight || dimmed?.edges.has(edge);
-        const faded = selectedEdge ? !highlight : dimmed ? !strong : false;
+        const faded = dimmed ? !strong : false;
         const {a, c, b} = geometry(edge, this.reverse.has(edge));
         const tone = highlight ? p.accent : this.mode === 'compare' ? this.paintNodeColor(edge.t) :
           this.mode === 'path' || strong ? p.blue : p.muted;
-        const opacity = faded ? .13 : strong ? .97 : compact ? .57 : this.night ? .35 : .30;
-        target('path', {d:'M '+a.join(' ')+' Q '+c.join(' ')+' '+b.join(' '),fill:'none',
-          stroke:tone,opacity,'stroke-dasharray':edge.inferred || this.contextEdges.has(edge) ? '5 4' : 'none',
-          'stroke-width':highlight ? 3/Math.max(scale,.45) : strong ? 1.8 : 1.15});
-        if (strong || !faded && !this.contextEdges.has(edge) && (compact || !this.isForce || scale > .95)) {
-          const angle = Math.atan2(b[1]-c[1], b[0]-c[0]), size = strong ? 8 : 6;
-          const pivot = (spread) => [b[0]-Math.cos(angle+spread)*size, b[1]-Math.sin(angle+spread)*size];
-          target('path', {d:'M '+b.join(' ')+' L '+pivot(.51).join(' ')+' L '+pivot(-.51).join(' ')+' Z',fill:tone,opacity});
+        const opacity = faded ? .10 : strong ? .96 : compact ? .55 : this.night ? .34 : .28;
+        target('path', {
+          d: 'M ' + a.join(' ') + ' Q ' + c.join(' ') + ' ' + b.join(' '), fill: 'none',
+          stroke: tone, opacity, 'stroke-dasharray': edge.inferred || this.contextEdges.has(edge) ? '5 4' : 'none',
+          'stroke-width': highlight ? 3 / Math.max(scale, .45) : strong ? 1.85 : 1.15
+        });
+        if (strong || (!faded && !this.contextEdges.has(edge) && (compact || !this.isForce || scale > .95))) {
+          const angle = Math.atan2(b[1] - c[1], b[0] - c[0]), size = strong ? 8 : 6;
+          const pivot = spread => [b[0] - Math.cos(angle + spread) * size, b[1] - Math.sin(angle + spread) * size];
+          target('path', {d: 'M ' + b.join(' ') + ' L ' + pivot(.51).join(' ') + ' L ' + pivot(-.51).join(' ') + ' Z', fill: tone, opacity});
         }
-        if (highlight || !faded && (alwaysEdgeLabels || this.refs.labels.checked)) {
-          const [x, y] = quadratic({a,c,b}, .53);
-          const excerpt = this.mode === 'lineage' && ['加減自', '加減用'].includes(edge.rel) ?
-            edge.quote || edge.conditions[0] || '' : '';
+        if (highlight || strong && spotlight?.kind === 'node' || (!faded && (alwaysEdgeLabels || this.refs.labels.checked))) {
+          const [x, y] = quadratic({a, c, b}, .53);
+          const excerpt = this.mode === 'lineage' && ['加減自', '加減用'].includes(edge.rel)
+            ? edge.quote || edge.conditions[0] || '' : '';
           const label = excerpt.length > 16 ? excerpt.slice(0, 15) + '…' : excerpt || (edge.inferred ? '組成（推得）' : edge.rel);
           const size = 11, w = this.measureLabel(label, size, 600) + 7;
           edgeLabels.push({x, y, tone, label, size, w});
         }
       }
-      for (const item of edgeLabels) {
-        target('rect', {x:item.x - item.w / 2,y:item.y - 11,width:item.w,height:15,rx:4,fill:p.canvas,opacity:.93});
-        drawText(item.label, item.x - item.w / 2 + 3.5, item.y, item.tone, item.size, 600);
+      if (edgeLabels.length <= 50 || exporting) {
+        for (const item of edgeLabels) {
+          target('rect', {x: item.x - item.w / 2, y: item.y - 11, width: item.w, height: 15, rx: 4, fill: p.canvas, opacity: .93});
+          drawText(item.label, item.x - item.w / 2 + 3.5, item.y, item.tone, item.size, 600);
+        }
       }
       const placed = [], seenNames = new Set();
-      const ordered = [...nodes].sort((a, b) => Number(b === selectedNode) - Number(a === selectedNode) ||
+      const ordered = [...nodes].sort((a, b) =>
+        Number(b === spotlight?.primary || b === selectedNode) - Number(a === spotlight?.primary || a === selectedNode) ||
         Number(Boolean(dimmed?.nodes.has(b))) - Number(Boolean(dimmed?.nodes.has(a))) || b.degree - a.degree);
       if (!exporting) this.labelHits = [];
       for (const node of nodes) {
-        const active = node === selectedNode || node === this.hover || selectedEdge && (selectedEdge.s === node || selectedEdge.t === node);
-        const opacity = dimmed && !dimmed.nodes.has(node) && !active ? .29 : 1;
-        target('circle', {cx:node.x,cy:node.y,r:node.r,fill:this.paintNodeColor(node),stroke:active ? p.accent : p.canvas,
-          'stroke-width':active ? 2.7 : .8,opacity});
-        if (node.pinned && this.isForce) target('circle', {cx:node.x,cy:node.y,r:2,fill:p.canvas,opacity});
+        const active = node === spotlight?.primary || node === selectedNode || node === this.hover || (selectedEdge && (selectedEdge.s === node || selectedEdge.t === node));
+        const opacity = dimmed && !dimmed.nodes.has(node) && !active ? .18 : 1;
+        target('circle', {
+          cx: node.x, cy: node.y, r: node.r, fill: this.paintNodeColor(node), stroke: active ? p.accent : p.canvas,
+          'stroke-width': active ? 2.7 : .8, opacity
+        });
+        if (node.pinned && this.isForce) target('circle', {cx: node.x, cy: node.y, r: 2, fill: p.canvas, opacity});
       }
       for (const node of ordered) {
-        const active = node === selectedNode || node === this.hover || selectedEdge && (selectedEdge.s === node || selectedEdge.t === node);
+        const active = node === spotlight?.primary || node === selectedNode || node === this.hover || (selectedEdge && (selectedEdge.s === node || selectedEdge.t === node));
         if (this.isForce && !exporting && !compact && !active && !dimmed?.nodes.has(node) &&
           (scale < .31 ? node.degree < 13 : scale < .65 ? node.degree < 7 : node.degree < 2)) continue;
         const color = active ? p.accent : p.ink;
         const size = this.isForce ? clamp(12 / Math.max(scale, .42), 9, 18) : 13;
+        const displayName = (this.isForce && !active && !exporting) ? shortLabel(node.name, 8) : node.name;
         const x = node.x + node.r + 4, y = node.y + size * .32;
-        const width = this.measureLabel(node.name, size, active ? 700 : 500);
+        const width = this.measureLabel(displayName, size, active ? 700 : 500);
         if (this.mode === 'compare') {
           const key = node.x + ':' + node.y + ':' + node.key;
           if (seenNames.has(key)) continue;
           seenNames.add(key);
         }
-        const box = {x,y:y-size,w:width,h:size+3,node};
+        const box = {x, y: y - size, w: width, h: size + 3, node};
         if (this.isForce && !active && placed.some(other => box.x < other.x + other.w + 3 && box.x + box.w + 3 > other.x &&
           box.y < other.y + other.h && box.y + box.h > other.y)) continue;
         placed.push(box);
-        drawText(node.name, x, y, color, size, active ? 700 : 500, dimmed && !dimmed.nodes.has(node) && !active ? .4 : 1);
+        drawText(displayName, x, y, color, size, active ? 700 : 500, dimmed && !dimmed.nodes.has(node) && !active ? .24 : 1);
       }
       if (!exporting) this.labelHits = placed;
     }
@@ -1271,24 +2416,30 @@
 
     draw() {
       if (!this.width || !this.height || !this.visibleNodes) return;
-      const ctx = this.ctx, {x,y,k} = this.camera, p = this.palette();
-      ctx.setTransform(this.dpr,0,0,this.dpr,0,0);
+      if (this.isSphere) {
+        this.drawSphere();
+        return;
+      }
+      const ctx = this.ctx, {x, y, k} = this.camera, p = this.palette();
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       ctx.globalAlpha = 1;
       ctx.fillStyle = p.canvas;
-      ctx.fillRect(0,0,this.width,this.height);
+      ctx.fillRect(0, 0, this.width, this.height);
       ctx.globalAlpha = .8;
       ctx.fillStyle = p.grid;
       const step = 24;
-      for (let i = (x % step + step) % step; i < this.width; i += step) for (let j = (y % step + step) % step; j < this.height; j += step) ctx.fillRect(i,j,1.1,1.1);
+      for (let i = (x % step + step) % step; i < this.width; i += step) {
+        for (let j = (y % step + step) % step; j < this.height; j += step) ctx.fillRect(i, j, 1.1, 1.1);
+      }
       ctx.globalAlpha = 1;
       if (!this.visibleNodes.length) {
         ctx.fillStyle = p.muted;
         ctx.font = '14px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(this.isPair && !this.pair ? '請選擇兩個端點' : '目前沒有可顯示的關係或實體', this.width/2, this.height/2);
+        ctx.fillText(this.isPair && !this.pair ? '請選擇兩個端點' : '目前沒有可顯示的關係或實體', this.width / 2, this.height / 2);
         ctx.textAlign = 'start';
       } else {
-        ctx.translate(x,y); ctx.scale(k,k);
+        ctx.translate(x, y); ctx.scale(k, k);
         this.paintScene((...args) => this.canvasPaint(...args), this.visibleNodes, this.visibleEdges, k);
       }
       this.drawMap(p);
@@ -1296,59 +2447,120 @@
 
     drawMap(p) {
       const map = this.refs.map, ctx = this.mctx;
-      map.hidden = this.visibleNodes.length === 0;
+      map.hidden = this.isSphere || this.visibleNodes.length === 0;
       if (map.hidden) return;
-      const b = this.graphBounds(), k = Math.min((map.width - 16)/b.w, (map.height - 16)/b.h);
-      const x = (map.width - b.w*k)/2-b.x*k, y = (map.height - b.h*k)/2-b.y*k;
-      this.mapViewport = {x,y,k};
-      ctx.fillStyle = p.panel; ctx.fillRect(0,0,map.width,map.height);
+      const b = this.graphBounds(), k = Math.min((map.width - 16) / b.w, (map.height - 16) / b.h);
+      const x = (map.width - b.w * k) / 2 - b.x * k, y = (map.height - b.h * k) / 2 - b.y * k;
+      this.mapViewport = {x, y, k};
+      ctx.fillStyle = p.panel; ctx.fillRect(0, 0, map.width, map.height);
       ctx.globalAlpha = .37;
       ctx.beginPath();
       for (const edge of this.visibleEdges) {
-        ctx.moveTo(edge.s.x*k+x,edge.s.y*k+y); ctx.lineTo(edge.t.x*k+x,edge.t.y*k+y);
+        ctx.moveTo(edge.s.x * k + x, edge.s.y * k + y); ctx.lineTo(edge.t.x * k + x, edge.t.y * k + y);
       }
       ctx.strokeStyle = p.rule; ctx.stroke();
       ctx.globalAlpha = .9;
       for (const node of this.visibleNodes) {
         ctx.fillStyle = this.paintNodeColor(node);
-        ctx.fillRect(node.x*k+x-1,node.y*k+y-1,3,3);
+        ctx.fillRect(node.x * k + x - 1, node.y * k + y - 1, 3, 3);
       }
-      const [wx,wy] = this.world(0,0);
+      const [wx, wy] = this.world(0, 0);
       ctx.globalAlpha = .16; ctx.fillStyle = p.blue;
-      const w = this.width/this.camera.k*k, h = this.height/this.camera.k*k;
-      ctx.fillRect(wx*k+x,wy*k+y,w,h);
+      const w = this.width / this.camera.k * k, h = this.height / this.camera.k * k;
+      ctx.fillRect(wx * k + x, wy * k + y, w, h);
       ctx.globalAlpha = 1; ctx.lineWidth = 2; ctx.strokeStyle = p.blue;
-      ctx.strokeRect(wx*k+x,wy*k+y,w,h);
+      ctx.strokeRect(wx * k + x, wy * k + y, w, h);
     }
 
     async exportGraph(format) {
       if (!this.visibleNodes.length) return;
-      const nodes = this.emphasis ? [...this.emphasis.nodes] : this.visibleNodes;
-      const edges = this.emphasis ? [...this.emphasis.edges] : this.visibleEdges;
-      const b = this.emphasis ? boundsOf(nodes) : this.graphBounds();
-      b.y -= 44; b.h += 44;
-      const max = Math.max(b.w,b.h), ratio = clamp(3200 / max, .25, 4);
-      const width = Math.ceil(b.w * ratio), height = Math.ceil(b.h * ratio);
-      const doc = svg('svg', {viewBox:[b.x,b.y,b.w,b.h].join(' '),width,height,
-        'font-family':'Microsoft JhengHei, Microsoft YaHei, sans-serif'});
       const name = this.pair && this.isPair ? this.pair.map(node => node.name).join('／') :
         (this.focus || (this.selected && !this.selected.s ? this.selected : null) ||
           (this.emphasis ? this.lastTraceRoot : null))?.name || this.refs.mode.selectedOptions[0].textContent;
-      doc.append(svg('title', {}, this.stageTitle + ' · ' + name));
-      const p = this.palette();
-      doc.append(svg('rect', {x:b.x,y:b.y,width:b.w,height:b.h,fill:p.canvas}));
-      doc.append(svg('text', {x:b.x+30,y:b.y+35,fill:p.ink,'font-size':21,'font-weight':700}, this.stageTitle + ' · ' + name));
-      this.paintScene((tag, attrs, value) => doc.append(svg(tag, attrs, value)), nodes, edges, 1, true);
-      const markup = new XMLSerializer().serializeToString(doc);
-      const blob = new Blob([markup], {type:'image/svg+xml;charset=utf-8'});
       const download = (file, suffix) => {
         const href = URL.createObjectURL(file);
         const a = element('a');
         a.href = href;
-        a.download = (this.model.title + '－' + name).replace(/[<>:"/\\|?*]/g,'－') + '.' + suffix;
+        a.download = (this.model.title + '－' + name).replace(/[<>:"/\\|?*]/g, '－') + '.' + suffix;
         this.root.append(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(href), 1000);
       };
+
+      if (this.isSphere) {
+        const W = 1920, H = 1200;
+        if (format === 'png') {
+          const canvas = element('canvas');
+          canvas.width = W; canvas.height = H;
+          const offCtx = canvas.getContext('2d');
+          this.drawSphere(offCtx, {w: W, h: H});
+          offCtx.fillStyle = this.night ? '#eef4fb' : '#24272b';
+          offCtx.font = '700 28px "Microsoft JhengHei", "Microsoft YaHei", sans-serif';
+          offCtx.fillText(this.stageTitle + ' · ' + name, 42, 54);
+          canvas.toBlob(file => {
+            if (file) download(file, 'png');
+            else { this.note = 'PNG 匯出失敗。'; this.status(); }
+          }, 'image/png');
+          return;
+        }
+        // Projected 3D vector SVG export
+        const mat = qToMat(this.sphere.q);
+        const g = {W, H, cx: W * 0.5, cy: H * 0.51, Rpx: Math.min(W, H) * 0.36 * this.sphere.zoom, camD: 3.45};
+        const p = this.palette();
+        const doc = svg('svg', {viewBox: `0 0 ${W} ${H}`, width: W, height: H, 'font-family': 'Microsoft JhengHei, Microsoft YaHei, sans-serif'});
+        doc.append(svg('title', {}, this.stageTitle + ' · ' + name));
+        doc.append(svg('rect', {x: 0, y: 0, width: W, height: H, fill: this.night ? '#0e131b' : p.canvas}));
+        doc.append(svg('text', {x: 40, y: 52, fill: p.ink, 'font-size': 26, 'font-weight': 700}, this.stageTitle + ' · ' + name));
+        const proj = new Map();
+        for (const node of this.visibleNodes) {
+          const [px, py, pz] = this.project3D(node.sx, node.sy, node.sz, mat, g);
+          const d01 = clamp((pz + 1.12) / 2.24, 0, 1);
+          proj.set(node, {px, py, pz, d01, sr: node.r * (0.48 + 0.68 * d01)});
+        }
+        for (const edge of this.visibleEdges) {
+          const a = proj.get(edge.s), b = proj.get(edge.t);
+          if (!a || !b) continue;
+          const [cx, cy] = this.project3D((edge.s.sx + edge.t.sx) * 0.39, (edge.s.sy + edge.t.sy) * 0.39, (edge.s.sz + edge.t.sz) * 0.39, mat, g);
+          doc.append(svg('path', {
+            d: `M ${a.px.toFixed(1)} ${a.py.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${b.px.toFixed(1)} ${b.py.toFixed(1)}`,
+            fill: 'none', stroke: this.night ? '#6f87a8' : '#7b6c5a', 'stroke-width': 1,
+            opacity: (0.08 + 0.25 * (a.d01 + b.d01) * 0.5).toFixed(2)
+          }));
+        }
+        for (const node of [...this.visibleNodes].sort((x, y) => proj.get(x).pz - proj.get(y).pz)) {
+          const v = proj.get(node);
+          doc.append(svg('circle', {
+            cx: v.px.toFixed(1), cy: v.py.toFixed(1), r: v.sr.toFixed(1),
+            fill: this.nodeColor(node), opacity: (0.24 + 0.76 * v.d01).toFixed(2)
+          }));
+          if (v.pz > 0.12 && (node.degree >= 3 || this.visibleNodes.length <= 50)) {
+            doc.append(svg('text', {
+              x: v.px.toFixed(1), y: (v.py + v.sr + 13).toFixed(1), fill: p.ink,
+              'font-size': 12, 'text-anchor': 'middle', opacity: (0.5 + 0.5 * v.d01).toFixed(2)
+            }, shortLabel(node.name, 8)));
+          }
+        }
+        const markup = new XMLSerializer().serializeToString(doc);
+        download(new Blob([markup], {type: 'image/svg+xml;charset=utf-8'}), 'svg');
+        return;
+      }
+
+      const nodes = this.emphasis ? [...this.emphasis.nodes] : this.visibleNodes;
+      const edges = this.emphasis ? [...this.emphasis.edges] : this.visibleEdges;
+      const b = this.emphasis ? boundsOf(nodes) : this.graphBounds();
+      b.y -= 44; b.h += 44;
+      const max = Math.max(b.w, b.h), ratio = clamp(3200 / max, .25, 4);
+      const width = Math.ceil(b.w * ratio), height = Math.ceil(b.h * ratio);
+      const doc = svg('svg', {
+        viewBox: [b.x, b.y, b.w, b.h].join(' '), width, height,
+        'font-family': 'Microsoft JhengHei, Microsoft YaHei, sans-serif'
+      });
+      doc.append(svg('title', {}, this.stageTitle + ' · ' + name));
+      const p = this.palette();
+      doc.append(svg('rect', {x: b.x, y: b.y, width: b.w, height: b.h, fill: p.canvas}));
+      doc.append(svg('text', {x: b.x + 30, y: b.y + 35, fill: p.ink, 'font-size': 21, 'font-weight': 700}, this.stageTitle + ' · ' + name));
+      this.paintScene((tag, attrs, value) => doc.append(svg(tag, attrs, value)), nodes, edges, 1, true);
+      const markup = new XMLSerializer().serializeToString(doc);
+      const blob = new Blob([markup], {type: 'image/svg+xml;charset=utf-8'});
       if (format === 'svg') { download(blob, format); return; }
       const url = URL.createObjectURL(blob);
       try {
@@ -1365,7 +2577,6 @@
         this.note = 'PNG 匯出失敗。'; this.status();
       } finally { URL.revokeObjectURL(url); }
     }
-
 
     renderDetails() {
       const r = this.refs, panel = r.detail;
@@ -1386,32 +2597,50 @@
         return;
       }
       panel.append(element('h2', '', '圖譜導覽'));
-      panel.append(element('p', 'kgx-muted', '搜尋或點選實體以查看關係。雙擊實體聚焦子圖，點選連線查看引文。'));
+      panel.append(element('p', 'kgx-muted', this.isSphere
+        ? '拖拽旋轉 3D 球體；滑鼠懸停即刻高亮節點與直接關聯、壓暗其餘節點；點擊鎖定並查閱古籍原圖溯源。下方膠囊可按類型篩選顯示。'
+        : '搜尋或點選實體以查看關係。雙擊實體聚焦子圖，點選連線查看引文。'));
       const actions = element('div', 'kgx-actions');
-      for (const node of this.model.roots.filter(Boolean)) actions.append(this.button(node.name, () => this.jump(node)));
-      if (!actions.childElementCount) for (const node of [...this.baseNodes].sort((a, b) => b.edges.length - a.edges.length).slice(0, 6)) {
-        actions.append(this.button(node.name, () => this.jump(node)));
+      const hotNodes = this.model.roots.filter(Boolean);
+      const picks = hotNodes.length
+        ? hotNodes
+        : [...this.visibleNodes].sort((a, b) => b.degree - a.degree).slice(0, 8);
+      if (picks.length) {
+        panel.append(element('h3', '', '核心樞紐快捷定位'));
+        for (const node of picks) {
+          const btn = this.button(node.name, () => this.jump(node));
+          btn.style.borderColor = rgba(this.nodeColor(node), 0.5);
+          actions.append(btn);
+        }
+        panel.append(actions);
       }
-      panel.append(actions);
       const pageId = this.scope || (this.options.showPageFilter === false ? this.model.pages.keys().next().value : '');
       const page = this.model.pages.get(pageId);
-      if (page) panel.append(this.button('查閱 ' + page.label + ' 原圖', () => this.openSource({page_id:pageId})));
+      if (page) panel.append(this.button('查閱 ' + page.label + ' 原圖', () => this.openSource({page_id: pageId})));
     }
 
     nodeDetail(node, panel) {
-      panel.append(element('h2', '', node.name), element('p', 'kgx-muted', node.type + ' · ' + node.id));
+      const col = this.nodeColor(node);
+      panel.append(element('h2', '', node.name));
+      const tagRow = element('div', 'kgx-tag-row');
+      const tag = element('span', 'kgx-type-tag', node.type);
+      tag.style.color = col;
+      tag.style.background = rgba(col, 0.16);
+      tag.style.borderColor = rgba(col, 0.45);
+      tagRow.append(tag, element('span', 'kgx-muted', node.id));
+      panel.append(tagRow);
       this.curationDetail(node, panel);
       if (node.aliases.length) panel.append(element('p', '', '別名　' + node.aliases.join('、')));
       if (node.note) panel.append(element('p', '', node.note));
       const actions = element('div', 'kgx-actions');
       if (this.mode === 'graph') actions.append(this.button(this.focus === node ? '退出局部子圖' : '聚焦局部子圖', () => this.toggleFocus(node)));
-      actions.append(this.button('居中定位', () => this.jump(node)));
+      actions.append(this.button(this.isSphere ? '轉至正前方' : '居中定位', () => this.jump(node)));
       if (node.pinned && this.isForce) actions.append(this.button('解除釘選', () => {
         node.pinned = false; this.heat = .5; this.renderDetails(); this.animate();
       }));
       if (this.isPair) {
         const label = [...this.pairNames].find(([, item]) => item === node)?.[0];
-        if (label) for (const key of ['a','b']) actions.append(this.button(key === 'a' ? '設為甲' : '設為乙', () => {
+        if (label) for (const key of ['a', 'b']) actions.append(this.button(key === 'a' ? '設為甲' : '設為乙', () => {
           this.refs[key].value = label;
           if (this.refs.a.value && this.refs.b.value) this.runPair();
         }));
@@ -1419,14 +2648,22 @@
       panel.append(actions);
       this.sourceList(node.sources, node, panel);
       const entries = node.edges.filter(edge => this.baseEdges.has(edge));
-      if (entries.length) panel.append(element('h3', '', '關係 · ' + entries.length + ' 條'));
-      for (const edge of entries) this.appendEdgeRow(panel, edge, node);
+      const outEdges = entries.filter(edge => edge.s === node);
+      const inEdges = entries.filter(edge => edge.t === node && edge.s !== node);
+      if (outEdges.length) {
+        panel.append(element('h3', '', `出邊關係 · ${outEdges.length} 條`));
+        for (const edge of outEdges) this.appendEdgeRow(panel, edge, node);
+      }
+      if (inEdges.length) {
+        panel.append(element('h3', '', `入邊關係 · ${inEdges.length} 條`));
+        for (const edge of inEdges) this.appendEdgeRow(panel, edge, node);
+      }
     }
 
     appendEdgeRow(panel, edge, node) {
       const row = element('div', 'kgx-entry');
-      const text = node === edge.t ? edge.s.name + ' —' + edge.rel + '→' : node === edge.s ?
-        '—' + edge.rel + '→ ' + edge.t.name : edge.s.name + ' —' + edge.rel + '→ ' + edge.t.name;
+      const text = node === edge.t ? edge.s.name + ' —' + edge.rel + '→' : node === edge.s
+        ? '—' + edge.rel + '→ ' + edge.t.name : edge.s.name + ' —' + edge.rel + '→ ' + edge.t.name;
       const detail = this.button(text, () => {
         if (this.mode === 'graph' && !this.visibleEdges.includes(edge)) {
           this.focus = null;
@@ -1453,7 +2690,7 @@
     edgeDetail(edge, panel) {
       panel.append(element('h2', '', edge.rel + (edge.inferred ? '（依減味記載推得）' : '')));
       this.curationDetail(edge, panel);
-      if (this.mode === 'graph' && !this.isForce) panel.append(element('p', 'kgx-muted', '下列順序保留原關係方向。'));
+      if (this.mode === 'graph' && !this.isForce && !this.isSphere) panel.append(element('p', 'kgx-muted', '下列順序保留原關係方向。'));
       const actions = element('div', 'kgx-actions');
       actions.append(this.button(edge.s.name, () => this.jump(edge.s)), element('span', '', '→'), this.button(edge.t.name, () => this.jump(edge.t)));
       panel.append(actions);
@@ -1505,8 +2742,9 @@
         if (this.path) {
           panel.append(element('p', 'kgx-muted', this.path.edges.length + ' 跳 · 可沿入邊或出邊查找，箭頭保留原始關係方向。'));
           this.path.edges.forEach((edge, i) => this.appendEdgeRow(panel, edge, this.path.nodes[i]));
+        } else {
+          panel.append(element('p', 'kgx-muted', '目前篩選範圍沒有連通路徑。'));
         }
-        else panel.append(element('p', 'kgx-muted', '目前篩選範圍沒有連通路徑。'));
         return;
       }
       this.groups.forEach((group, i) => {
@@ -1551,6 +2789,7 @@
     }
 
     async openSource(source, owner) {
+      if (this.sideCollapsed) this.setSideCollapsed(false);
       this.showSide(true);
       const token = ++this.scanRequest, r = this.refs;
       const page = this.model.pages.get(source.page_id);
@@ -1598,8 +2837,8 @@
             marker.title = text;
             marker.style.left = (box[0] / width * 100) + '%';
             marker.style.top = (box[1] / height * 100) + '%';
-            marker.style.width = ((box[2]-box[0]) / width * 100) + '%';
-            marker.style.height = ((box[3]-box[1]) / height * 100) + '%';
+            marker.style.width = ((box[2] - box[0]) / width * 100) + '%';
+            marker.style.height = ((box[3] - box[1]) / height * 100) + '%';
             if (active) marker.classList.add('is-active');
             wrap.append(marker);
             return marker;
@@ -1623,7 +2862,7 @@
               }
               if (item.s) this.selectEdge(item);
               else this.jump(item);
-              this.openSource({...source, bbox:mark.bbox, quote:mark.quote || source.quote}, item);
+              this.openSource({...source, bbox: mark.bbox, quote: mark.quote || source.quote}, item);
             }, false);
           }
           const current = highlight && place(highlight, '目前引文位置', null, true);

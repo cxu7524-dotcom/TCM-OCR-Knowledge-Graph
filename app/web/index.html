@@ -1654,11 +1654,48 @@
     .import-options-grid { grid-template-columns:1fr; gap:0; }
     .import-dialog-hd h2 { flex:1 1 100%; }
   }
+  .shelf-hd-actions { display:flex; align-items:center; gap:8px; }
+  .btn.danger { color:#fff; background:var(--cinnabar); border-color:var(--cinnabar-dark, #8b2618); }
+  .btn.danger:hover:not(:disabled) { background:var(--cinnabar-dark, #8b2618); }
+  .btn.danger:disabled { opacity:.45; cursor:not-allowed; }
+  .batch-delete-dialog { width:min(780px, 95vw); max-width:min(780px, 95vw); max-height:88vh; overflow:hidden; padding:0; }
+  .batch-delete-dialog[open] { display:flex; flex-direction:column; }
+  .batch-delete-dialog::backdrop { background:rgba(32, 27, 21, .5); }
+  .batch-del-hd { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 18px 10px; border-bottom:1px solid var(--line-soft); }
+  .batch-del-hd h2 { margin:0; font-family:var(--serif); font-size:18px; }
+  .batch-del-controls { padding:10px 18px; border-bottom:1px solid var(--line-soft); background:rgba(247, 241, 227, .55); display:flex; flex-direction:column; gap:8px; }
+  .batch-del-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .batch-del-row select, .batch-del-row input[type="search"], .batch-del-row input[type="date"] { padding:5px 8px; color:var(--ink); background:#fffdf5; border:1px solid var(--line-soft); border-radius:4px; font-size:12px; }
+  .batch-del-row select { max-width:260px; }
+  .batch-del-row input[type="search"] { flex:1 1 200px; min-width:160px; }
+  .batch-del-date-group { display:inline-flex; align-items:center; gap:5px; margin-left:auto; }
+  .batch-del-hint { font-size:12px; color:var(--ink-soft); }
+  .batch-del-list { flex:1 1 auto; min-height:180px; overflow:auto; padding:6px 14px; }
+  .batch-del-item { display:flex; align-items:center; gap:10px; padding:7px 8px; border-bottom:1px solid rgba(180, 160, 128, .28); cursor:pointer; user-select:none; border-radius:4px; }
+  .batch-del-item:hover { background:#fff7eb; }
+  .batch-del-item.selected { background:rgba(168, 56, 38, .08); }
+  .batch-del-item input[type="checkbox"] { width:15px; height:15px; accent-color:var(--cinnabar); flex:0 0 auto; cursor:pointer; }
+  .batch-del-thumb { width:40px; height:32px; object-fit:cover; border:1px solid var(--line-soft); border-radius:3px; flex:0 0 auto; background:#f5efe0; }
+  .batch-del-info { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:2px; }
+  .batch-del-title { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:13px; color:var(--ink); }
+  .batch-del-title b { font-weight:600; }
+  .batch-del-id { font-family:ui-monospace, Consolas, monospace; font-size:12px; color:var(--ink-soft); overflow-wrap:anywhere; }
+  .batch-del-meta { font-size:11.5px; color:var(--ink-soft); display:flex; flex-wrap:wrap; gap:10px; }
+  .batch-del-tag { display:inline-block; padding:1px 6px; border-radius:10px; font-size:11px; line-height:1.4; background:#f7e4df; color:var(--cinnabar-dark, #8b2618); border:1px solid rgba(168, 56, 38, .3); }
+  .batch-del-tag.demo { background:#eae4d3; color:var(--ink-soft); border-color:var(--line-soft); }
+  .batch-del-feedback { padding:8px 18px; font-size:12.5px; border-top:1px solid var(--line-soft); background:#fff8ee; color:var(--cinnabar-dark, #8b2618); }
+  .batch-del-feedback:empty { display:none; }
+  .batch-del-foot { padding:12px 18px; border-top:1px solid var(--line-soft); background:#fffdf5; display:flex; flex-direction:column; gap:10px; }
+  .batch-del-force { display:flex !important; align-items:center; gap:7px; margin:0 !important; font-size:12.5px; color:var(--cinnabar-dark, #8b2618); cursor:pointer; }
+  .batch-del-force input { width:auto !important; margin:0; accent-color:var(--cinnabar); }
+  .batch-del-foot-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+  .batch-del-summary { font-size:13px; color:var(--ink); }
+  .batch-del-actions { display:flex; align-items:center; gap:8px; }
 </style>
-<link rel="stylesheet" href="/static/smart-qa.css?v=qa-recovery-1">
+<link rel="stylesheet" href="/static/smart-qa.css?v=qa-dual-1">
 <link rel="stylesheet" href="/static/collation-discussion.css">
 <script src="/static/collation-discussion.js" defer></script>
-<link rel="stylesheet" href="/static/knowledge-explorer.css?v=20261202-2">
+<link rel="stylesheet" href="/static/knowledge-explorer.css?v=20261213-3d2">
 </head>
 <body>
 <div class="app-shell">
@@ -1693,8 +1730,9 @@
           <div class="book-controls"><label for="topBookSelect">书籍</label><select id="topBookSelect"></select><button type="button" class="btn xs" id="topNewBook">新建书籍</button><button type="button" class="btn xs qing" id="topImportBook">📥 导入 PDF / ZIP 整书</button></div>
           <input class="search-inp" id="librarySearch" type="search" aria-label="搜索古籍库" placeholder="搜索页号或文件名">
           <div id="libList"></div>
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;padding-top:8px;border-top:1px solid var(--line-soft)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--line-soft)">
             <button type="button" class="btn xs" id="btnLoadSample">加载项目示例</button>
+            <button type="button" class="btn xs" id="btnLibBatchDelete">批量删除</button>
             <button type="button" class="btn primary xs" id="btnPopUpload">＋ 上传新古籍页</button>
           </div>
         </div>
@@ -1847,7 +1885,10 @@
                 <div class="book-controls"><label for="scanBookSelect">书籍</label><select id="scanBookSelect"></select><button type="button" class="btn xs" id="scanNewBook">新建书籍</button><button type="button" class="btn xs" id="editBook">管理书籍</button><button type="button" class="btn xs qing" id="scanImportBook">📥 导入 PDF / ZIP 整书</button></div>
                 <div class="shelf-hd">
                   <b>最近入库古籍页</b>
-                  <span id="pageStatLine"></span>
+                  <div class="shelf-hd-actions">
+                    <span id="pageStatLine"></span>
+                    <button type="button" class="btn xs" id="btnBatchDeletePages" title="多选并批量删除古籍页">批量删除</button>
+                  </div>
                 </div>
                 <div class="scan-filmstrip" id="scanFilmstrip" aria-label="古籍库快速切页"></div>
               </div>
@@ -1875,7 +1916,7 @@
       <!-- 中/右栏：四标签结构化结果 -->
       <div class="col-struct">
         <div class="frame-card">
-          <div class="pane-toolbar" id="knowledgeModeTabs"><button type="button" class="btn xs active" id="modePage">当前页结果</button><button type="button" class="btn xs" id="modeBook">全书知识库 · 整书生成</button></div>
+          <div class="pane-toolbar" id="knowledgeModeTabs"><button type="button" class="btn xs active" id="modePage">当前页结果</button><button type="button" class="btn xs" id="modeBook">全书知识库 · 整书生成</button><button type="button" class="btn xs qing" id="btnAskCurrentPage" style="margin-left:auto" title="跳转到可溯源智能问答并限定当前页原文">🤖 针对本页提问</button></div>
           <div id="currentPageResults" style="display:contents">
           <div id="pageActionBar" class="pane-toolbar">
             <div class="vlm-bar" id="vlmBar">
@@ -1979,61 +2020,6 @@
           </section>
         </div>
       </div>
-
-      <!-- 右侧可收起抽屉：可溯源问答 -->
-      <aside class="qa-drawer" id="qaDrawer" aria-label="可溯源问答抽屉">
-        <div class="frame-card">
-          <div class="card-hd">
-            <h2 class="card-title">可溯源问答</h2>
-            <div class="hd-tools">
-              <span class="badge ok" title="点击答案中的 [编号] 可直接跨页跳转至对应古籍原图">支持跨页跳回原图</span>
-              <button type="button" class="btn qing xs" id="btnCollapseQA" aria-controls="qaDrawer">收起问答 <span aria-hidden="true">×</span></button>
-            </div>
-          </div>
-
-          <div class="qa-presets">
-            <div class="qa-presets-label">
-              <span>示例问题</span>
-            </div>
-            <div class="qchip-list" id="qaPresetList"></div>
-          </div>
-
-          <div class="qa-stream" id="qaStream" aria-live="polite"></div>
-
-          <div class="voice-bar" id="voiceBar">
-            <span><i class="vdot"></i><span id="voiceStatusTxt">正在聆听语音（普通话）…再次点击麦克风结束</span></span>
-            <button type="button" class="btn xs" id="btnCancelVoice">取消</button>
-          </div>
-
-          <div class="qa-foot">
-            <div class="voice-controls" role="group" aria-label="语音输入">
-              <button type="button" class="mic-btn" id="btnMic" aria-label="开始或停止录音" title="开始或停止录音">
-                <span class="voice-mic-icon" aria-hidden="true"></span>
-              </button>
-              <div class="voice-language">
-                <select class="vlang-sel" id="voiceLang" aria-label="语音语种">
-                  <option value="zh-CN">普通话</option>
-                  <option value="yue-Hant-HK">粤语</option>
-                  <option value="en-US">English</option>
-                  <option value="vi-VN">Tiếng Việt（越南语）</option>
-                  <option value="th-TH">ไทย（泰语）</option>
-                  <option value="id-ID">Bahasa Indonesia（印尼语）</option>
-                  <option value="ms-MY">Bahasa Melayu（马来语）</option>
-                  <option value="lo-LA">ລາວ（老挝语）</option>
-                  <option value="my-MM">မြန်မာ（缅甸语）</option>
-                </select>
-              </div>
-            </div>
-            <input type="text" class="qa-inp" id="qaInput" aria-label="可溯源问答问题" placeholder="输入古籍方药问题，回车发送…">
-            <button type="button" class="btn primary" id="btnSendQA">提问</button>
-          </div>
-        </div>
-      </aside>
-
-      <!-- 问答抽屉收起后的右侧竖排书签把手 -->
-      <button type="button" class="qa-handle" id="qaHandle" aria-controls="qaDrawer" aria-expanded="false">
-        展开可溯源问答
-      </button>
     </section>
 
     <!-- ======== 视图 2：知识图谱全屏页 ======== -->
@@ -2073,10 +2059,19 @@
                 <button type="button" class="sq-mode-btn active" data-mode="standard">标准</button>
                 <button type="button" class="sq-mode-btn" data-mode="expert">专家</button>
               </div>
-              <div class="sq-mode-note" id="sqModeNote">检索古籍原文，由本机模型用白话解释，并附出处。</div>
+              <div class="sq-mode-note" id="sqModeNote">严格依据已识别原文回答，无依据拒答，点击引用可直达古籍原图。</div>
+            </section>
+            <section class="sq-section" id="sqWebSection">
+              <div class="sub-hd"><span id="sqWebTitle">联网古籍补充</span><span class="badge" id="sqWebBadge">权威古籍源</span></div>
+              <div class="sq-modes" id="sqWebModes" role="group" aria-labelledby="sqWebTitle">
+                <button type="button" class="sq-mode-btn" data-web="off">仅本库</button>
+                <button type="button" class="sq-mode-btn active" data-web="smart">智能补充</button>
+                <button type="button" class="sq-mode-btn" data-web="compare">联网对照</button>
+              </div>
+              <div class="sq-mode-note" id="sqWebNote">本库依据不足或仅部分有据时，自动异步检索外部权威古籍原文分区补充。</div>
             </section>
             <section class="sq-section">
-              <div class="sub-hd"><label for="sqScope">问答范围</label><span class="badge" id="sqIndexBadge">读取索引…</span></div>
+              <div class="sub-hd"><label for="sqScope">问答范围</label><span class="badge" id="sqIndexBadge">读取知识库…</span></div>
               <select class="vlang-sel" id="sqScope">
                 <option value="library">全库检索</option>
                 <option value="current">仅限当前古籍页</option>
@@ -2106,7 +2101,7 @@
           <header class="layout-masthead">
             <div class="layout-masthead-title">
               <span class="layout-bookmark" aria-hidden="true"></span>
-              <h1 id="sqHeading">中医古籍大模型智能问答</h1>
+              <h1 id="sqHeading">中医古籍可溯源智能问答</h1>
             </div>
             <div class="hd-tools">
               <span class="sq-current-mode" id="sqCurModeChip">当前：标准模式</span>
@@ -2736,6 +2731,43 @@
     <div class="book-controls"><button class="btn primary" type="submit">保存</button><button class="btn" type="button" id="bookDeleteKeep">删书保留散页</button><button class="btn" type="button" id="bookDeleteAll">删书及全部页</button><button class="btn" type="button" id="bookCancel">取消</button></div>
   </form>
 </dialog>
+<dialog class="book-dialog batch-delete-dialog" id="batchDeleteDialog" aria-labelledby="batchDeleteTitle">
+  <div class="batch-del-hd">
+    <h2 id="batchDeleteTitle">批量删除古籍页</h2>
+    <button type="button" class="btn xs" id="batchDeleteClose">关闭</button>
+  </div>
+  <div class="batch-del-controls">
+    <div class="batch-del-row">
+      <select id="batchDeleteBookFilter" aria-label="按书籍筛选"></select>
+      <input type="search" id="batchDeleteSearch" placeholder="按页号、书名、文件名或日期筛选…" aria-label="筛选古籍页">
+    </div>
+    <div class="batch-del-row">
+      <button type="button" class="btn xs" id="batchSelectAll">全选当前列表</button>
+      <button type="button" class="btn xs" id="batchSelectNone">取消全选</button>
+      <button type="button" class="btn xs" id="batchSelectInvert">反选</button>
+      <span class="batch-del-hint">按住 Shift 可连续勾选</span>
+      <span class="batch-del-date-group">
+        <input type="date" id="batchDateBefore" aria-label="截止日期">
+        <button type="button" class="btn xs" id="batchSelectBefore">选中该日期及之前</button>
+      </span>
+    </div>
+  </div>
+  <div class="batch-del-list" id="batchDeleteList" role="region" aria-label="可删除页面列表"></div>
+  <div class="batch-del-feedback" id="batchDeleteFeedback" role="status" aria-live="polite"></div>
+  <div class="batch-del-foot">
+    <label class="batch-del-force">
+      <input type="checkbox" id="batchDeleteForce">
+      <span>同时强制删除含校勘 / 大模型复核记录的页面（连同校勘与复核记录一并永久删除，不可恢复）</span>
+    </label>
+    <div class="batch-del-foot-bar">
+      <span class="batch-del-summary" id="batchDeleteSummary">已选 0 页</span>
+      <div class="batch-del-actions">
+        <button type="button" class="btn" id="batchDeleteCancel">关闭</button>
+        <button type="button" class="btn danger" id="batchDeleteSubmit" disabled>删除所选</button>
+      </div>
+    </div>
+  </div>
+</dialog>
 <dialog class="book-dialog import-dialog" id="importBookDialog" aria-labelledby="importDialogTitle">
   <div class="import-dialog-hd">
     <h2 id="importDialogTitle">📥 导入 PDF / ZIP 整书</h2>
@@ -2771,11 +2803,11 @@
     <div class="book-controls"><button type="button" class="btn" id="importBackStep1">← 重新上传</button><button type="button" class="btn primary" id="importStartSubmit">开始逐页导入</button><button type="button" class="btn" id="importDialogCancel">取消</button></div>
   </div>
 </dialog>
-<script src="/static/knowledge-explorer.js?v=20261202-2" defer></script>
+<script src="/static/knowledge-explorer.js?v=20261213-3d2" defer></script>
 <script src="/static/workbench-image.js?v=20261202-2" defer></script>
 <script src="/static/collation-review.js?v=3" defer></script>
 <script src="/static/guest-identity.js?v=3" defer></script>
-<script src="/static/workbench.js?v=book-layout-1" defer></script>
+<script src="/static/workbench.js?v=batch-delete-1" defer></script>
 <script src="/static/excerpts-source.js?v=collection-types-3" defer></script>
 <script src="/static/excerpts.js?v=collection-organize-1" defer></script>
 <script src="/static/reading-pronunciation.js?v=2" defer></script>

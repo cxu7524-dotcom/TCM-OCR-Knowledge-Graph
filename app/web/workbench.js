@@ -439,7 +439,19 @@ async function deleteBook(deletePages) {
   const selection = S.selection, previousPage = S.pageId;
   $("bookDeleteKeep").disabled = $("bookDeleteAll").disabled = true;
   try {
-    await api("/api/books/" + encodeURIComponent(id) + "?delete_pages=" + deletePages, { method: "DELETE" });
+    try {
+      await api("/api/books/" + encodeURIComponent(id) + "?delete_pages=" + deletePages, { method: "DELETE" });
+    } catch (error) {
+      if (deletePages && error.code === "collation_protected") {
+        if (!confirm("该书中包含带有人工校勘或大模型定点复核记录的页面，默认受保护以防误删。\n\n确定连同所有校勘与复核记录一起强制永久删除此书及全部书页吗？（不可恢复）")) {
+          $("bookFormError").textContent = "已取消删除（书内含受保护的校勘/复核记录）。";
+          return;
+        }
+        await api("/api/books/" + encodeURIComponent(id) + "?delete_pages=true&force=true", { method: "DELETE" });
+      } else {
+        throw error;
+      }
+    }
     $("bookDialog").close();
     window.dispatchEvent(new CustomEvent("workbench:book-changed", { detail: { bookId: id, deleted: true } }));
     if (deletePages) for (const p of orderDraft) S.cachedPages.delete(p.page_id);
@@ -1276,7 +1288,20 @@ $("btnRemovePage").onclick = async () => {
   if (!id || !confirm("确定删除「" + id + "」及其识别和结构化结果？")) return;
   $("btnRemovePage").disabled = true;
   try {
-    await api("/api/pages/" + encodeURIComponent(id), { method: "DELETE" });
+    try {
+      await api("/api/pages/" + encodeURIComponent(id), { method: "DELETE" });
+    } catch (error) {
+      if (error.code === "collation_protected") {
+        const meta = S.pages.find(p => p.page_id === id);
+        const reasons = meta?.protection_reasons?.length ? meta.protection_reasons.join("、") : "校勘或大模型复核记录";
+        if (!confirm("「" + id + "」包含" + reasons + "，默认受保护以防误删。\n\n确定连同这些记录一起永久删除吗？（不可恢复）")) {
+          return;
+        }
+        await api("/api/pages/" + encodeURIComponent(id) + "?force=true", { method: "DELETE" });
+      } else {
+        throw error;
+      }
+    }
     S.cachedPages.delete(id);
     window.dispatchEvent(new CustomEvent("workbench:book-changed", { detail: { bookId: S.bookId, pageId: id } }));
     S.pages = S.pages.filter(p => p.page_id !== id);
@@ -1289,6 +1314,273 @@ $("btnRemovePage").onclick = async () => {
     toast("删除失败：" + error.message);
   } finally {
     $("btnRemovePage").disabled = false;
+  }
+};
+
+// ---------------- 批量删除古籍页 ----------------
+const batchDel = { pages: [], selected: new Set(), lastIndex: -1, loading: false, submitting: false };
+
+function batchBookTitle(bookId) {
+  if (!bookId) return "未归属散页";
+  return S.books.find(b => b.book_id === bookId)?.title || bookId;
+}
+
+function batchFilteredPages() {
+  const scope = $("batchDeleteBookFilter").value;
+  const kw = $("batchDeleteSearch").value.trim().toLowerCase();
+  return batchDel.pages.filter(p => {
+    const bid = p.book_id || "";
+    if (scope === "__unassigned__" && bid) return false;
+    if (scope !== "__all__" && scope !== "__unassigned__" && bid !== scope) return false;
+    if (!kw) return true;
+    const bookTitle = batchBookTitle(bid);
+    const label = bid && p.page_no ? "第 " + p.page_no + " 页" : "散页";
+    const reasons = (p.protection_reasons || []).join(" ");
+    return [p.page_id, bookTitle, label, p.created_at, p.image_path, reasons]
+      .some(v => String(v || "").toLowerCase().includes(kw));
+  });
+}
+
+function renderBatchDeleteBookFilter(preferredScope) {
+  const counts = new Map();
+  let looseCount = 0;
+  for (const p of batchDel.pages) {
+    if (p.book_id) counts.set(p.book_id, (counts.get(p.book_id) || 0) + 1);
+    else looseCount++;
+  }
+  const seen = new Set();
+  const options = [
+    '<option value="__all__">全部页面（共 ' + batchDel.pages.length + ' 页）</option>',
+    '<option value="__unassigned__">未归属散页（' + looseCount + ' 页）</option>',
+  ];
+  for (const b of S.books) {
+    seen.add(b.book_id);
+    const cnt = counts.get(b.book_id) || 0;
+    options.push('<option value="' + esc(b.book_id) + '">' + esc(b.title) + '（' + cnt + ' 页）</option>');
+  }
+  for (const [bid, cnt] of counts.entries()) {
+    if (!seen.has(bid)) {
+      options.push('<option value="' + esc(bid) + '">' + esc(bid) + '（' + cnt + ' 页）</option>');
+    }
+  }
+  const sel = $("batchDeleteBookFilter");
+  sel.innerHTML = options.join("");
+  const target = preferredScope != null ? preferredScope : sel.value;
+  if ([...sel.options].some(o => o.value === target)) sel.value = target;
+  else sel.value = "__all__";
+}
+
+function updateBatchDeleteSummary() {
+  const filtered = batchFilteredPages();
+  const pageMap = new Map(batchDel.pages.map(p => [p.page_id, p]));
+  let selectedTotal = 0, protectedSelected = 0;
+  for (const id of batchDel.selected) {
+    const p = pageMap.get(id);
+    if (!p) continue;
+    selectedTotal++;
+    if (p.delete_protected) protectedSelected++;
+  }
+  const summaryParts = ["当前列表 " + filtered.length + " 页", "已选 " + selectedTotal + " 页"];
+  if (protectedSelected > 0) summaryParts.push("其中 " + protectedSelected + " 页含校勘/复核记录");
+  $("batchDeleteSummary").textContent = summaryParts.join(" · ");
+  const submit = $("batchDeleteSubmit");
+  submit.disabled = batchDel.submitting || batchDel.loading || selectedTotal === 0;
+  submit.textContent = batchDel.submitting ? "正在删除…" : (selectedTotal ? "删除所选（" + selectedTotal + " 页）" : "删除所选");
+}
+
+function renderBatchDeleteList() {
+  const list = $("batchDeleteList");
+  if (batchDel.loading) {
+    list.innerHTML = '<p class="local-note">正在读取已入库古籍页…</p>';
+    updateBatchDeleteSummary();
+    return;
+  }
+  const filtered = batchFilteredPages();
+  if (!filtered.length) {
+    list.innerHTML = '<p class="local-note">当前筛选条件下没有可显示的古籍页。</p>';
+    updateBatchDeleteSummary();
+    return;
+  }
+  list.innerHTML = filtered.map((p, idx) => {
+    const checked = batchDel.selected.has(p.page_id);
+    const bid = p.book_id || "";
+    const loc = bid ? (batchBookTitle(bid) + (p.page_no ? " · 第 " + p.page_no + " 页" : "")) : "未归属散页";
+    const url = p.image_url || "";
+    const thumb = url && !p.is_demo && !/\.tiff?$/i.test(p.image_path || "")
+      ? '<img class="batch-del-thumb" alt="" loading="lazy" src="' + esc(url) + '">' : "";
+    const tags = [];
+    if (p.is_demo) tags.push('<span class="batch-del-tag demo">示例页</span>');
+    if (p.delete_protected) {
+      const reasons = (p.protection_reasons || []).join("、") || "校勘/复核记录";
+      tags.push('<span class="batch-del-tag" title="该页包含' + esc(reasons) + '，需勾选强制删除才能一并清理">受保护 · ' + esc(reasons) + '</span>');
+    }
+    return '<label class="batch-del-item' + (checked ? " selected" : "") + '" data-batch-idx="' + idx + '" data-batch-id="' + esc(p.page_id) + '">' +
+      '<input type="checkbox" ' + (checked ? "checked" : "") + '>' +
+      thumb +
+      '<span class="batch-del-info">' +
+        '<span class="batch-del-title"><b>' + esc(loc) + '</b><span class="batch-del-id">' + esc(p.page_id) + '</span>' + tags.join("") + '</span>' +
+        '<span class="batch-del-meta"><span>入库：' + esc(p.created_at || "未知") + '</span><span>' + esc(p.engine || "") + '</span></span>' +
+      '</span>' +
+    '</label>';
+  }).join("");
+  updateBatchDeleteSummary();
+}
+
+async function openBatchDeleteDialog() {
+  closeLibrary();
+  batchDel.selected.clear();
+  batchDel.lastIndex = -1;
+  batchDel.loading = true;
+  batchDel.submitting = false;
+  $("batchDeleteSearch").value = "";
+  $("batchDeleteForce").checked = false;
+  $("batchDeleteFeedback").textContent = "";
+  const preferred = S.bookId ? S.bookId : "__unassigned__";
+  renderBatchDeleteBookFilter(preferred);
+  renderBatchDeleteList();
+  $("batchDeleteDialog").showModal();
+  try {
+    const data = await api("/api/pages");
+    batchDel.pages = data.pages || [];
+    batchDel.loading = false;
+    renderBatchDeleteBookFilter(preferred);
+    renderBatchDeleteList();
+  } catch (error) {
+    batchDel.loading = false;
+    $("batchDeleteList").innerHTML = '<p class="local-note">读取页面列表失败：' + esc(error.message) + "</p>";
+    updateBatchDeleteSummary();
+  }
+}
+
+$("btnBatchDeletePages").onclick = openBatchDeleteDialog;
+$("btnLibBatchDelete").onclick = openBatchDeleteDialog;
+$("batchDeleteClose").onclick = $("batchDeleteCancel").onclick = () => $("batchDeleteDialog").close();
+$("batchDeleteBookFilter").onchange = () => { batchDel.lastIndex = -1; renderBatchDeleteList(); };
+$("batchDeleteSearch").oninput = () => { batchDel.lastIndex = -1; renderBatchDeleteList(); };
+$("batchDeleteList").addEventListener("error", e => {
+  if (e.target.tagName === "IMG") e.target.remove();
+}, true);
+$("batchDeleteList").onclick = e => {
+  const row = e.target.closest("[data-batch-id]");
+  if (!row) return;
+  const idx = Number(row.dataset.batchIdx);
+  const id = row.dataset.batchId;
+  const cb = row.querySelector('input[type="checkbox"]');
+  const filtered = batchFilteredPages();
+  // When clicking directly on the checkbox, its checked state already flipped; otherwise toggle manually.
+  const nextChecked = e.target === cb ? cb.checked : !batchDel.selected.has(id);
+  if (e.target !== cb) e.preventDefault();
+  if (e.shiftKey && batchDel.lastIndex >= 0 && batchDel.lastIndex < filtered.length) {
+    const start = Math.min(batchDel.lastIndex, idx);
+    const end = Math.max(batchDel.lastIndex, idx);
+    for (let i = start; i <= end; i++) {
+      const pid = filtered[i].page_id;
+      if (nextChecked) batchDel.selected.add(pid);
+      else batchDel.selected.delete(pid);
+    }
+    renderBatchDeleteList();
+  } else {
+    if (nextChecked) batchDel.selected.add(id);
+    else batchDel.selected.delete(id);
+    cb.checked = nextChecked;
+    row.classList.toggle("selected", nextChecked);
+    updateBatchDeleteSummary();
+  }
+  batchDel.lastIndex = idx;
+};
+$("batchSelectAll").onclick = () => {
+  for (const p of batchFilteredPages()) batchDel.selected.add(p.page_id);
+  renderBatchDeleteList();
+};
+$("batchSelectNone").onclick = () => {
+  batchDel.selected.clear();
+  batchDel.lastIndex = -1;
+  renderBatchDeleteList();
+};
+$("batchSelectInvert").onclick = () => {
+  for (const p of batchFilteredPages()) {
+    if (batchDel.selected.has(p.page_id)) batchDel.selected.delete(p.page_id);
+    else batchDel.selected.add(p.page_id);
+  }
+  renderBatchDeleteList();
+};
+$("batchSelectBefore").onclick = () => {
+  const cutoff = $("batchDateBefore").value;
+  if (!cutoff) {
+    $("batchDeleteFeedback").textContent = "请先选择一个截止日期，再点击「选中该日期及之前」。";
+    return;
+  }
+  let matched = 0;
+  for (const p of batchFilteredPages()) {
+    const day = String(p.created_at || "").slice(0, 10);
+    if (day && day <= cutoff) {
+      batchDel.selected.add(p.page_id);
+      matched++;
+    }
+  }
+  $("batchDeleteFeedback").textContent = matched
+    ? "已在当前列表中额外勾选 " + matched + " 页（入库日期 ≤ " + cutoff + "）。"
+    : "当前列表中没有入库日期在 " + cutoff + " 及之前的页面。";
+  renderBatchDeleteList();
+};
+$("batchDeleteSubmit").onclick = async () => {
+  const pageMap = new Map(batchDel.pages.map(p => [p.page_id, p]));
+  const ids = [...batchDel.selected].filter(id => pageMap.has(id));
+  if (!ids.length) return;
+  const protectedIds = ids.filter(id => pageMap.get(id)?.delete_protected);
+  let force = $("batchDeleteForce").checked;
+  if (protectedIds.length === ids.length && !force) {
+    if (!confirm("你选中的 " + ids.length + " 页全部包含校勘或大模型复核记录，默认受保护以防误删。\n\n是否直接连同校勘/复核记录一起强制永久删除？（不可恢复）")) {
+      $("batchDeleteFeedback").textContent = "所选页面均受保护。如需删除，请勾选下方「同时强制删除」后重试。";
+      return;
+    }
+    force = true;
+    $("batchDeleteForce").checked = true;
+  } else {
+    let msg = "确定永久删除选中的 " + ids.length + " 页及其识别与结构化结果？";
+    if (protectedIds.length > 0 && force) {
+      msg = "确定永久删除选中的 " + ids.length + " 页（其中 " + protectedIds.length + " 页含校勘/大模型复核记录，也将一并彻底删除）？此操作不可恢复。";
+    } else if (protectedIds.length > 0 && !force) {
+      msg = "选中的 " + ids.length + " 页中有 " + protectedIds.length + " 页含校勘/复核记录，未勾选强制删除时将自动跳过，本次仅永久删除其余 " + (ids.length - protectedIds.length) + " 页。确定继续？";
+    }
+    if (!confirm(msg)) return;
+  }
+  batchDel.submitting = true;
+  $("batchDeleteFeedback").textContent = "";
+  updateBatchDeleteSummary();
+  try {
+    const res = await post("/api/pages/batch-delete", { page_ids: ids, force });
+    const deletedSet = new Set(res.deleted || []);
+    for (const id of deletedSet) {
+      S.cachedPages.delete(id);
+      batchDel.selected.delete(id);
+    }
+    batchDel.pages = batchDel.pages.filter(p => !deletedSet.has(p.page_id));
+    if (deletedSet.size > 0) {
+      window.dispatchEvent(new CustomEvent("workbench:book-changed", { detail: { bookId: S.bookId, deletedIds: res.deleted } }));
+      S.pages = S.pages.filter(p => !deletedSet.has(p.page_id));
+      await Promise.all([refreshBooks(), refreshCurrentBook()]);
+      S.returnOrigin = null;
+      renderLibrary();
+      if (S.pageId && deletedSet.has(S.pageId)) {
+        await selectPage(S.pages[0]?.page_id || "");
+      }
+    }
+    const parts = [];
+    if (res.deleted_count > 0) parts.push("已永久删除 " + res.deleted_count + " 页");
+    if (res.protected_count > 0) parts.push("跳过 " + res.protected_count + " 页受保护页面（如需一并删除，请勾选下方强制删除后重试）");
+    if (res.missing?.length) parts.push(res.missing.length + " 页已不存在");
+    const notice = parts.join("；") || "未删除任何页面。";
+    $("batchDeleteFeedback").textContent = notice;
+    toast(res.deleted_count > 0 ? "批量删除完成：已删除 " + res.deleted_count + " 页" : notice);
+    renderBatchDeleteBookFilter();
+    renderBatchDeleteList();
+  } catch (error) {
+    $("batchDeleteFeedback").textContent = "批量删除失败：" + error.message;
+    toast("批量删除失败：" + error.message);
+  } finally {
+    batchDel.submitting = false;
+    updateBatchDeleteSummary();
   }
 };
 
@@ -1606,20 +1898,18 @@ $("btnTableExport").onclick = () => {
   downloadFile(p.id + "-方剂表.csv", "\ufeff" + rows.map(row => row.map(csvCell).join(",")).join("\r\n"), "text/csv;charset=utf-8");
 };
 
-function setQAOpen(open) {
-  S.qaOpen = open;
-  $("qaDrawer").classList.toggle("collapsed", !open);
-  $("qaHandle").classList.toggle("show", !open);
-  $("qaHandle").setAttribute("aria-expanded", String(open));
+function setQAOpen() {}
+const askCurBtn = $("btnAskCurrentPage");
+if (askCurBtn) {
+  askCurBtn.onclick = () => {
+    const scopeEl = $("sqScope");
+    if (scopeEl) scopeEl.value = curPage().id ? "current" : "library";
+    switchView("smartqa");
+    if (typeof renderSmartQA === "function") renderSmartQA();
+    const inp = $("sqInput");
+    if (inp) inp.focus();
+  };
 }
-$("btnCollapseQA").onclick = () => {
-  setQAOpen(false);
-  $("qaHandle").focus();
-};
-$("qaHandle").onclick = () => {
-  setQAOpen(true);
-  $("btnCollapseQA").focus();
-};
 
 function sourceLines(page, source) {
   const lines = new Set([source.line_id, ...(source.line_ids || [])].filter(Boolean));
@@ -1725,12 +2015,11 @@ async function boot() {
   const room = params.get("room");
   const excerptRefs = params.getAll("excerpt").filter(Boolean);
   const requestedView = params.get("view") || (room ? "chat" : null) ||
-    ({ "3": "graph", "4": "recognize" }[legacyStep] || "recognize");
+    ({ "3": "graph", "4": "smartqa" }[legacyStep] || "recognize");
   const view = Object.hasOwn(VIEW_NAMES, requestedView) ? requestedView : "recognize";
   if (room) CR.room = room;
   const formulaTable = params.get("formula");
   switchStructTab(formulaTable ? "table" : !excerptRefs.length && params.get("tab") === "audit" ? "audit" : "text");
-  setQAOpen(window.innerWidth > 1050 || legacyStep === "4");
   $("uprogText").textContent = UPLOAD_HINT;
   initQuestions();
   fbInit();

@@ -108,7 +108,9 @@ from ocr import table as table_mod                                         # noq
 from ocr.recognize import get_adapter, rec_model_name, resolve_rec_model, det_model_name, resolve_det_model, det_backend_name   # noqa: E402
 from qa.disclaimer import DISCLAIMER, page_banner                          # noqa: E402
 from qa.disclaimer import out_of_scope_note, wrap                          # noqa: E402
+from qa import corpus_search as qa_corpus                                 # noqa: E402
 from qa import llm_client, prompt as qa_prompt, translation as qa_translation                            # noqa: E402
+from qa import web_rag as qa_web_rag                                       # noqa: E402
 from qa.generate import generate_answer, answer as qa_answer                                # noqa: E402
 from qa.graph_qa import book_curated_answer, detect_intent, graph_answer as graph_qa_answer     # noqa: E402
 from qa.index import build_index                                           # noqa: E402
@@ -956,22 +958,50 @@ app.mount("/static", WebAssets(directory=str(CONFIG.paths.web_dir)), name="stati
 
 @app.get("/api/llm")
 def llm_status():
-    """本机大模型（Ollama）状态探活，供主页展示「AI 助手是否就绪」。
+    """大模型状态探活（兼容云端 OpenAI 兼容接口与本机 Ollama/vLLM）。
 
-    只读探测，不触发推理；任一步失败都返回 enabled=False，前端据此提示。
+    只读探测，不触发推理；任一步失败都返回 ready=False，前端据此提示。
     """
     import urllib.request
 
+    backend = (CONFIG.llm.backend or "").strip().lower()
     cfg = {
         "backend": CONFIG.llm.backend,
         "model": CONFIG.llm.model,
         "enabled": CONFIG.llm.enabled,
+        "is_cloud": backend == "cloud",
     }
     if not CONFIG.llm.enabled:
         return {**cfg, "reachable": False, "models": [],
-                "ready": False, "note": "本机 LLM 未启用（TCM_LLM_BACKEND 未设置为 ollama/vllm）"}
+                "ready": False, "note": "大模型未启用（请配置 TCM_LLM_BACKEND=cloud/ollama/vllm）"}
+
+    if backend == "cloud":
+        return {
+            **cfg,
+            "reachable": True,
+            "models": [CONFIG.llm.model] if CONFIG.llm.model else [],
+            "ready": True,
+            "note": f"云端模型已就绪（{CONFIG.llm.model}）",
+        }
 
     base = (CONFIG.llm.base_url or "").rstrip("/")
+    if backend == "vllm":
+        models_url = (base if base.endswith("/v1") else base + "/v1") + "/models"
+        try:
+            req = urllib.request.Request(models_url, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            models = [m.get("id", "") for m in data.get("data", []) if isinstance(m, dict)]
+            target_ready = not models or CONFIG.llm.model in models
+            return {
+                **cfg, "reachable": True, "models": models, "ready": target_ready,
+                "note": f"本机 vLLM 已就绪（{CONFIG.llm.model}）" if target_ready else
+                        f"可连接 vLLM，但模型 {CONFIG.llm.model} 未就绪",
+            }
+        except Exception as exc:
+            return {**cfg, "reachable": False, "models": [], "ready": False,
+                    "note": f"无法连接本机 vLLM：{type(exc).__name__}"}
+
     if base.endswith("/v1"):
         tags_url = base[:-3] + "/api/tags"
     else:
@@ -986,7 +1016,7 @@ def llm_status():
         return {
             **cfg, "reachable": True, "models": models,
             "ready": target_ready,
-            "note": "AI 助手已就绪" if target_ready else
+            "note": "本机 AI 助手已就绪" if target_ready else
                     f"可连接 Ollama，但模型 {CONFIG.llm.model} 尚未就绪（现有：{', '.join(models) or '无'}）",
         }
     except Exception as exc:
@@ -1550,6 +1580,14 @@ class _BookEdit(BaseModel):
 class _PageMove(BaseModel):
     book_id: StrictStr
     page_no: Optional[StrictInt] = None
+
+    class Config:
+        extra = "forbid"
+
+
+class _BatchDeletePages(BaseModel):
+    page_ids: List[StrictStr]
+    force: bool = False
 
     class Config:
         extra = "forbid"
@@ -2302,9 +2340,13 @@ def edit_book(book_id: str, payload: _BookEdit):
 
 
 @app.delete("/api/books/{book_id}")
-def delete_book(book_id: str, delete_pages: Literal["true", "false"] = "false"):
+def delete_book(book_id: str, delete_pages: Literal["true", "false"] = "false",
+                force: Literal["true", "false"] = "false"):
     with _INGEST_LOCK:
-        result = store.delete_book(book_id, delete_pages=delete_pages == "true")
+        kwargs = {"delete_pages": delete_pages == "true"}
+        if force == "true":
+            kwargs["force"] = True
+        result = store.delete_book(book_id, **kwargs)
         if not result["deleted"]:
             _book_not_found()
         _clear_deleted_state({page["page_id"] for page in result["pages"]})
@@ -2318,6 +2360,22 @@ def list_pages(book_id: Optional[str] = None):
             "is_demo": flags["is_demo"], "disclaimer": DISCLAIMER, "badge": flags["badge"]}
 
 
+@app.post("/api/pages/batch-delete")
+def batch_delete_pages(payload: _BatchDeletePages):
+    """批量删除指定古籍页及其派生数据；force=True 时连同校勘与大模型复核记录一并清理。"""
+    ids = [pid for pid in payload.page_ids if pid]
+    if not ids:
+        raise HTTPException(status_code=400, detail="请至少选择一页进行删除")
+    if len(ids) > 1000:
+        raise HTTPException(status_code=400, detail="单次批量删除不能超过 1000 页")
+    with _INGEST_LOCK:
+        result = store.delete_pages(ids, force=bool(payload.force))
+        if result["deleted"]:
+            _clear_deleted_state(set(result["deleted"]))
+            _refresh_books(*result["book_ids"])
+    return {"ok": True, **result}
+
+
 @app.patch("/api/pages/{page_id:path}")
 def move_page(page_id: str, payload: _PageMove):
     values = _provided(payload)
@@ -2328,10 +2386,10 @@ def move_page(page_id: str, payload: _PageMove):
     return {"ok": True, **result}
 
 
-def delete_page(page_id: str):
+def delete_page(page_id: str, force: Literal["true", "false"] = "false"):
     """删除一页及其派生数据。"""
     with _INGEST_LOCK:
-        stat = store.delete_page(page_id)
+        stat = store.delete_page(page_id, force=True) if force == "true" else store.delete_page(page_id)
         if not stat.get("deleted"):
             raise HTTPException(status_code=404, detail="未找到该页面（可能已被删除）")
         _clear_deleted_state({page_id})
@@ -4047,6 +4105,16 @@ def _book_qa(question, snapshot, page_id, mode, history, *, original_question=""
             return curated_answer
     ids = {entry["page"]["page_id"] for entry in pages}
     blocks = [block for entry in pages for block in entry["blocks"]]
+    if not language and not exact_search and ids:
+        det_ans = qa_corpus.try_deterministic_answer(
+            question,
+            scope="page" if page_id else "book",
+            allowed_page_ids=ids,
+            blocks_by_page={entry["page"]["page_id"]: entry["blocks"] for entry in pages},
+            is_demo=all(entry["page"]["is_demo"] for entry in pages),
+        )
+        if det_ans is not None:
+            return det_ans
     graph_results = []
     for entry in pages:
         page = entry["page"]
@@ -4201,7 +4269,7 @@ def ask(payload: Dict[str, Any] = Body(default={})):
         )
     elif direct_chat:
         if not llm_client.llm_available():
-            raise HTTPException(503, "请先启用本机大模型，再使用直接对话。")
+            raise HTTPException(503, "请先启用大模型，再使用直接对话。")
         messages = qa_prompt.build_direct_messages(question, history)
         if language:
             messages[0]["content"] = messages[0]["content"].replace(
@@ -4209,48 +4277,58 @@ def ask(payload: Dict[str, Any] = Body(default={})):
             messages[-1]["content"] = original_question
         reply = llm_client.chat_messages(messages, temperature=0.3, max_tokens=900)
         if not reply:
-            raise HTTPException(503, "本机模型暂未返回回复，请稍后重试。")
+            raise HTTPException(503, "大模型暂未返回回复，请稍后重试。")
+        model_label = "云端模型" if (CONFIG.llm.backend or "").lower() == "cloud" else "本机模型"
         ans = Answer(
             text=(reply + "\n\n" + language.disclaimer + " " + language.direct_notice
                   if language and qa_translation.is_localized(reply, language) else wrap(reply, "direct_chat")),
             evidences=[], refused=False, refuse_reason="",
-            disclaimer=DISCLAIMER, trace=["直接调用本机模型，未检索古籍库"],
+            disclaimer=DISCLAIMER, trace=[f"直接调用{model_label}，未检索古籍库"],
             backend="direct-chat", is_demo=False, sources=[],
-            retrieval={"mode": "direct-chat", "scope": "chat", "has_evidence": False},
+            retrieval={"mode": "direct-chat", "scope": "chat", "has_evidence": False,
+                       "allow_web_supplement": False},
         )
     elif snapshot is not None:
         ans = _book_qa(question, snapshot, page_id, mode, history,
                        original_question=generation_question, language=language, exact_search=bool(search_override))
     else:
-        if library_scope:
-            blocks = _library_blocks()
+        det_scope = "library" if library_scope or not page_id else "page"
+        det_pages = None if det_scope == "library" else ({page_id} if page_id else None)
+        det_ans = None if (language or search_override) else qa_corpus.try_deterministic_answer(
+            question, scope=det_scope, allowed_page_ids=det_pages, is_demo=flags["is_demo"],
+        )
+        if det_ans is not None:
+            ans = det_ans
         else:
-            blocks = _blocks_for(page_id)
-        graph_ans = None
-        if detect_intent(question)[0]:
-            entities, triples = (_library_objects() if library_scope
-                                 else _objects_for(page_id, blocks, is_demo=flags["is_demo"]))
-            graph_ans = graph_qa_answer(
-                question, blocks, triples, entities=entities, page_id=page_id or "",
-                is_demo=flags["is_demo"],
-                page_exists=bool(page_id) and store.get_page(page_id) is not None,
-                other_page_hits=_cross_page_hits(page_id, question) if page_id else 0,
-            )
-        ans = graph_ans
+            if library_scope:
+                blocks = _library_blocks()
+            else:
+                blocks = _blocks_for(page_id)
+            graph_ans = None
+            if detect_intent(question)[0]:
+                entities, triples = (_library_objects() if library_scope
+                                     else _objects_for(page_id, blocks, is_demo=flags["is_demo"]))
+                graph_ans = graph_qa_answer(
+                    question, blocks, triples, entities=entities, page_id=page_id or "",
+                    is_demo=flags["is_demo"],
+                    page_exists=bool(page_id) and store.get_page(page_id) is not None,
+                    other_page_hits=_cross_page_hits(page_id, question) if page_id else 0,
+                )
+            ans = graph_ans
 
-        if CONFIG.rag.enabled and (not page_id or bool(blocks)):
-            scope = "library" if library_scope or not page_id else "page"
-            ans = rag_answer(question, history=history, page_id=page_id, scope=scope,
-                             is_demo=flags["is_demo"], mode=mode, blocks=blocks,
-                             original_question=generation_question, language=language, exact_search=bool(search_override),
-                             graph_evidences=graph_ans.evidences if graph_ans and not graph_ans.refused else None)
-            if not ans.refused and ans.evidences and graph_ans and graph_ans.objects:
-                ans.objects = list(graph_ans.objects)
-                ans.trace.append("已附带图谱关系结构化结果")
+            if CONFIG.rag.enabled and (not page_id or bool(blocks)):
+                scope = "library" if library_scope or not page_id else "page"
+                ans = rag_answer(question, history=history, page_id=page_id, scope=scope,
+                                 is_demo=flags["is_demo"], mode=mode, blocks=blocks,
+                                 original_question=generation_question, language=language, exact_search=bool(search_override),
+                                 graph_evidences=graph_ans.evidences if graph_ans and not graph_ans.refused else None)
+                if not ans.refused and ans.evidences and graph_ans and graph_ans.objects:
+                    ans.objects = list(graph_ans.objects)
+                    ans.trace.append("已附带图谱关系结构化结果")
 
-        if ans is None:
-            index = _STATE["vector_index"] if page_id and page_id == _STATE["page_id"] else None
-            ans = qa_answer(question, blocks, vector_index=index, is_demo=flags["is_demo"], use_llm=mode != "fast")
+            if ans is None:
+                index = _STATE["vector_index"] if page_id and page_id == _STATE["page_id"] else None
+                ans = qa_answer(question, blocks, vector_index=index, is_demo=flags["is_demo"], use_llm=mode != "fast")
     localized = language and qa_translation.translate_answer(ans, language)
     try:
         store.log_qa(original_question, ans)
@@ -4276,6 +4354,18 @@ def ask(payload: Dict[str, Any] = Body(default={})):
                 grounding = "none"
         if grounding:
             result["grounding_status"] = grounding
+        evidence_status = ans.retrieval.get("evidence_status")
+        if not evidence_status:
+            evidence_status = ("sufficient" if grounding == "cited" else
+                               "partial" if grounding == "related" else "insufficient")
+        result["evidence_status"] = evidence_status
+        allow_web = ans.retrieval.get("allow_web_supplement")
+        if allow_web is None:
+            allow_web = qa_corpus.should_allow_web_supplement(
+                question, ans.backend, result["scope"],
+                deterministic=bool(ans.retrieval.get("deterministic")),
+            )
+        result["allow_web_supplement"] = bool(allow_web)
         if grounding in ("related", "none") and result["scope"] in ("page", "book"):
             result["broader_scopes"] = [{"scope": "library"}]
             if page_id:
@@ -4283,6 +4373,8 @@ def ask(payload: Dict[str, Any] = Body(default={})):
                 parent_book = book_id if snapshot is not None else metadata.get("book_id")
                 if parent_book and parent_book != "__unassigned__":
                     result["broader_scopes"].insert(0, {"scope": "book", "book_id": parent_book})
+    else:
+        result["allow_web_supplement"] = False
     if language:
         result.update(answer_language=requested_language if localized else "zh",
                       requested_answer_language=requested_language,
@@ -4295,6 +4387,22 @@ def ask(payload: Dict[str, Any] = Body(default={})):
         result["book_id"] = book_id
         _decorate_book_qa(result, snapshot, book_id)
     return result
+
+
+@app.post("/api/qa/web-supplement")
+def qa_web_supplement(payload: Dict[str, Any] = Body(default={})):
+    """异步外部权威古籍检索补充（Web RAG），与本库已识别知识库严格物理隔离。"""
+    payload = payload or {}
+    question = str(payload.get("question") or payload.get("q") or "").strip()
+    search_query = str(payload.get("search_query") or "").strip()
+    local_status = str(payload.get("local_status") or "").strip().lower()
+    force_refresh = bool(payload.get("force_refresh", False))
+    return qa_web_rag.web_supplement_answer(
+        question,
+        search_query=search_query,
+        local_status=local_status,
+        force_refresh=force_refresh,
+    )
 
 
 # ------------------------------------------------------------------

@@ -442,8 +442,8 @@ class RagConfig:
     """RAG（检索增强生成）参数。
 
     min_score 是**余弦相似度**的绝对阈值（0~1），与旧稀疏检索的分数尺度无关。
-    answer_without_evidence=True 时，即使没有超过阈值的证据，也会让大模型基于
-    自身知识作答，但会明确标注"古籍库未检索到直接依据"，避免"检索不到就拒答"。
+    answer_without_evidence 默认关闭（False）：当前已识别知识库未检索到直接依据时
+    必须明确拒答，禁止模型用预训练医学知识冒充古籍依据；外部补充由独立 Web RAG 通道承担。
     """
 
     enabled: bool = _env_bool("RAG_ENABLED", True)
@@ -452,12 +452,28 @@ class RagConfig:
     # 再叠加"字面锚点"校验把纯语义误命中压掉
     min_score: float = _env_float("RAG_MIN_SCORE", 0.49)
     relative_keep: float = _env_float("RAG_RELATIVE_KEEP", 0.72)
-    answer_without_evidence: bool = _env_bool("RAG_ANSWER_WITHOUT_EVIDENCE", True)
+    answer_without_evidence: bool = _env_bool("RAG_ANSWER_WITHOUT_EVIDENCE", False)
     max_context_chars: int = _env_int("RAG_MAX_CONTEXT_CHARS", 3600)
     passage_chars: int = _env_int("RAG_PASSAGE_CHARS", 160)
     max_citations: int = _env_int("RAG_MAX_CITATIONS", 4)
     # 是否启用「多轮历史」上下文（前端可传 history）
     max_history: int = _env_int("RAG_MAX_HISTORY", 6)
+
+
+@dataclass(frozen=True)
+class WebSearchConfig:
+    """外部权威古籍检索补充（Web RAG）配置。
+
+    默认启用且零 Key 开箱可用（优先检索中文维基文库古籍正文 API）；
+    如配置 TCM_TAVILY_API_KEY / TCM_BOCHA_API_KEY / TCM_WEB_SEARCH_API_KEY，
+    则可自动叠加权威古籍域名白名单联网检索。
+    """
+
+    enabled: bool = _env_bool("WEB_SEARCH_ENABLED", True)
+    provider: str = _env("WEB_SEARCH_PROVIDER", "auto")   # auto | wikisource | tavily | bocha | none
+    timeout: int = _env_int("WEB_SEARCH_TIMEOUT", 10)
+    cache_ttl_hours: int = _env_int("WEB_SEARCH_CACHE_TTL_HOURS", 168)
+    max_sources: int = _env_int("WEB_SEARCH_MAX_SOURCES", 4)
 
 
 @dataclass(frozen=True)
@@ -494,6 +510,7 @@ class Config:
     vector: VectorConfig = VectorConfig()
     embed: EmbedConfig = EmbedConfig()
     rag: RagConfig = RagConfig()
+    web_search: WebSearchConfig = WebSearchConfig()
     qa: QaConfig = QaConfig()
     server: ServerConfig = ServerConfig()
     demo_mode: bool = _env_bool("DEMO_MODE", True)
@@ -543,6 +560,9 @@ class Config:
             "rag_enabled": self.rag.enabled,
             "rag_min_score": self.rag.min_score,
             "rag_top_k": self.rag.top_k,
+            "rag_answer_without_evidence": self.rag.answer_without_evidence,
+            "web_search_enabled": self.web_search.enabled,
+            "web_search_provider": self.web_search.provider,
             "demo_mode": self.demo_mode,
             "disclaimer": self.disclaimer,
             "demo_badge": self.demo_badge,

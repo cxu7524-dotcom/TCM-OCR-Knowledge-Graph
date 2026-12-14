@@ -41,6 +41,8 @@ class Passage:
     embed_text: str               # 归一后的简体文本，仅用于向量化
     blocks: List[Block] = field(default_factory=list)
     page_no: Optional[int] = None
+    book_id: str = ""
+    source_kind: str = "ocr"      # ocr | formula | graph | curated
 
     @property
     def line_ids(self) -> List[str]:
@@ -63,6 +65,9 @@ class Passage:
             "pid": self.pid,
             "page_id": self.page_id,
             "book": self.book,
+            "book_id": self.book_id,
+            "page_no": self.page_no,
+            "source_kind": self.source_kind,
             "text": self.text,
             "blocks": [
                 {"line_id": b.line_id, "bbox": list(b.bbox), "text": b.text,
@@ -87,7 +92,7 @@ def book_of(page_id: str) -> str:
         return "示例页"
     if pid.upper().startswith("SYN"):
         return "合成示例"
-    if re.match(r"^P\d{8,}", pid):
+    if re.match(r"^(?:P\d{8,}|upload-[0-9a-f]{8,})", pid, re.I):
         return "本地上传"
     return pid
 
@@ -137,6 +142,20 @@ def _split_blocks(blocks: List[Block], target: int) -> List[List[Block]]:
     return groups
 
 
+def _book_title_map() -> Dict[str, str]:
+    """读取 books 表中的真实书名映射 book_id -> title。"""
+    try:
+        store.init_db()
+        conn = store.connect()
+        try:
+            rows = conn.execute("SELECT book_id, title FROM books").fetchall()
+        finally:
+            conn.close()
+        return {str(r[0]): str(r[1] or "").strip() for r in rows if r and r[0]}
+    except Exception:
+        return {}
+
+
 def build_passages(force: bool = False) -> List[Passage]:
     """加载全库语料并切成段落（带缓存）。任何异常都返回空列表，不抛。"""
     sig = corpus_signature()
@@ -144,6 +163,7 @@ def build_passages(force: bool = False) -> List[Passage]:
         return _cache["passages"]  # type: ignore[return-value]
     try:
         target = max(40, int(CONFIG.rag.passage_chars))
+        book_titles = _book_title_map()
         passages: List[Passage] = []
         for p in store.list_pages() or []:
             pid_page = str(p.get("page_id") or "")
@@ -151,6 +171,12 @@ def build_passages(force: bool = False) -> List[Passage]:
                 continue
             if p.get("is_demo"):
                 continue  # 示例页不进语义知识库：全库检索不该把演示页当"头号出处"
+            raw_book_id = str(p.get("book_id") or "").strip()
+            real_book_id = "" if raw_book_id in ("", "__unassigned__") else raw_book_id
+            book_name = book_titles.get(real_book_id) or book_of(pid_page)
+            page_no = p.get("page_no")
+            if isinstance(page_no, int) and page_no <= 0:
+                page_no = None
             blocks = store.get_blocks(pid_page) or []
             blocks = sorted(blocks, key=lambda b: (getattr(b, "reading_order", 0) or 0,
                                                    getattr(b, "line_id", "") or ""))
@@ -161,8 +187,10 @@ def build_passages(force: bool = False) -> List[Passage]:
                     continue
                 passages.append(Passage(
                     pid=f"{pid_page}#c{i:03d}", page_id=pid_page,
-                    book=book_of(pid_page), text=text,
+                    book=book_name, text=text,
                     embed_text=embed_text or text, blocks=group,
+                    page_no=page_no if isinstance(page_no, int) else None,
+                    book_id=real_book_id,
                 ))
         _cache["sig"], _cache["passages"] = sig, passages
         return passages

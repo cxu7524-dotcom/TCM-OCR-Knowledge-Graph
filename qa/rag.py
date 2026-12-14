@@ -31,6 +31,7 @@ from typing import Dict, List, Optional, Tuple
 from app.config import CONFIG
 from app.schemas import Answer, Block, Evidence, norm_for_match
 
+from . import corpus_search
 from . import kb
 from . import llm_client, translation
 from . import prompt as prompt_mod
@@ -267,36 +268,47 @@ def _flat(text: str) -> str:
     return re.sub(r"\s*\n\s*", " ", str(text or "")).strip()
 
 
-def _passage_payload(ps, score: float, index: int, cited: bool) -> Dict[str, object]:
-    """把段落整理成前端可直接渲染的出处对象。"""
+def _passage_payload(ps, score: float, index: int, cited: bool, *, query: str = "") -> Dict[str, object]:
+    """把段落整理成前端可直接渲染的出处对象（优先以最命中行锚定 bbox）。"""
     blocks = list(getattr(ps, "blocks", []) or [])
     first = blocks[0] if blocks else None
     last = blocks[-1] if blocks else None
+    anchor = corpus_search._best_matching_block(ps, query) if query and blocks else first
+    if anchor is None:
+        anchor = first
     line_span = ""
     if first is not None:
         line_span = first.line_id if (last is None or last.line_id == first.line_id) \
             else f"{first.line_id}–{last.line_id}"
-    return {
+    payload: Dict[str, object] = {
         "index": index,
         "book": getattr(ps, "book", ""),
+        "book_id": getattr(ps, "book_id", "") or "",
+        "page_no": getattr(ps, "page_no", None),
         "page_id": getattr(ps, "page_id", ""),
-        "line_id": getattr(first, "line_id", ""),
+        "line_id": getattr(anchor, "line_id", ""),
         "line_span": line_span,
         "quote": _flat(getattr(ps, "text", "")),
-        "bbox": list(getattr(first, "bbox", []) or []),
-        "source_hash": getattr(first, "source_hash", ""),
+        "bbox": list(getattr(anchor, "bbox", []) or []),
+        "source_hash": getattr(anchor, "source_hash", ""),
         "score": round(float(score), 4),
         "cited": bool(cited),
         "blocks": len(blocks),
+        "source_kind": getattr(ps, "source_kind", "ocr") or "ocr",
     }
+    if hasattr(ps, "cite_label"):
+        payload["label"] = ps.cite_label()
+    return payload
 
 
-def _evidence_of(ps, score: float, is_demo: bool) -> Optional[Evidence]:
-    """取段落首块作为可溯源证据（quote 必须是原文片段，能回原文命中）。"""
+def _evidence_of(ps, score: float, is_demo: bool, *, query: str = "") -> Optional[Evidence]:
+    """取段落中最直接命中的原文块作为可溯源证据（quote 必须是原文片段，能回原文命中）。"""
     blocks = [b for b in (getattr(ps, "blocks", []) or []) if getattr(b, "text", "")]
     if not blocks:
         return None
-    b = blocks[0]
+    b = corpus_search._best_matching_block(ps, query) if query else blocks[0]
+    if b is None:
+        b = blocks[0]
     return Evidence(
         page_id=getattr(b, "page_id", getattr(ps, "page_id", "")),
         bbox=list(getattr(b, "bbox", []) or []),
@@ -514,16 +526,29 @@ def _extractive_fallback(hits: List[Tuple[object, float]]) -> str:
     for i, (ps, _) in enumerate(hits[:CONFIG.rag.max_citations], start=1):
         label = ps.cite_label() if hasattr(ps, "cite_label") else getattr(ps, "page_id", "")
         lines.append(f"[{i}] {label}：{_flat(getattr(ps, 'text', ''))}")
-    lines.append("（本机生成模型当前不可用，以上仅为原文摘录，未做解释。）")
+    lines.append("（大模型当前不可用，以上仅为原文摘录，未做解释。）")
     return "\n".join(lines)
 
 
-def _norm_refusal(query: str, is_demo: bool, reason: str, trace: List[str], *, search_query: str = "") -> Answer:
+def _norm_refusal(query: str, is_demo: bool, reason: str, trace: List[str], *,
+                  search_query: str = "", allow_web: bool = True,
+                  extra_retrieval: Optional[Dict[str, object]] = None) -> Answer:
+    ret: Dict[str, object] = {
+        "mode": "semantic-rag",
+        "refused": True,
+        "reason": reason,
+        "grounding_status": "none",
+        "evidence_status": "insufficient",
+        "allow_web_supplement": bool(allow_web),
+    }
+    if search_query:
+        ret["search_query"] = search_query
+    if extra_retrieval:
+        ret.update(extra_retrieval)
     return Answer(
         text=wrap(reason, "refusal"), evidences=[], refused=True, refuse_reason=reason,
         disclaimer=DISCLAIMER, trace=trace, backend="rag", is_demo=is_demo,
-        sources=[], retrieval={"mode": "semantic-rag", "refused": True, "reason": reason,
-                               **({"grounding_status": "none", "search_query": search_query} if search_query else {})},
+        sources=[], retrieval=ret,
     )
 
 
@@ -549,13 +574,13 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
     if is_demo is None:
         is_demo = bool(CONFIG.demo_mode)
 
-    # ① 输出边界：个人诊疗 / 剂量 / 疗效类，一律拒答（不进入检索，也不交给模型）
+    # ① 输出边界：个人诊疗 / 剂量 / 疗效类，一律拒答（不进入检索，也不交给模型，也不允许联网）
     if q and is_out_of_scope(q):
         trace.append("命中越界规则（个人诊疗 / 疗效 / 用药剂量）→ 拒答")
-        return _norm_refusal(q, is_demo, out_of_scope_note(), trace)
+        return _norm_refusal(q, is_demo, out_of_scope_note(), trace, allow_web=False)
 
     try:
-        # ② 语义检索
+        # ② 语义检索 + 结构化方剂卡 / 多行段落混合检索
         search_question = q if exact_search else _search_question(q, history)
         kwargs = {}
         if allowed_page_ids is not None:
@@ -572,11 +597,51 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
             trace.append(str(meta["note"]))
 
         method = "vector"
+        target_k = int(cfg["top_k"] or CONFIG.rag.top_k)
         if not hits and blocks:
-            hits, method = _fallback_passages(search_question, blocks, graph_evidences or [],
-                                              cfg["top_k"] or CONFIG.rag.top_k, is_demo)
-            label = "图谱" if method == "graph" else "关键词"
-            trace.append(f"{label}补检：命中 {len(hits)} 条可回到原文的证据")
+            local_hits, local_method, local_notes = corpus_search.search_local_passages(
+                search_question,
+                blocks=blocks,
+                graph_evidences=graph_evidences or [],
+                allowed_page_ids=set(allowed_page_ids) if allowed_page_ids is not None else None,
+                snapshot_blocks=snapshot_blocks,
+                top_k=target_k,
+                is_demo=is_demo,
+            )
+            if local_hits:
+                hits, method = local_hits, local_method
+                trace.extend(local_notes or [f"{local_method}补检：命中 {len(hits)} 条可回到原文的证据"])
+            else:
+                hits, method = _fallback_passages(search_question, blocks, graph_evidences or [],
+                                                  target_k, is_demo)
+                if hits:
+                    label = "图谱" if method == "graph" else "关键词"
+                    trace.append(f"{label}补检：命中 {len(hits)} 条可回到原文的证据")
+        elif hits and blocks and len(hits) < target_k:
+            # 语义命中但条数偏少时，补充高置信结构化方剂卡避免遗漏完整方剂组成
+            extra_hits, _, extra_notes = corpus_search.search_local_passages(
+                search_question,
+                blocks=blocks,
+                graph_evidences=graph_evidences or [],
+                allowed_page_ids=set(allowed_page_ids) if allowed_page_ids is not None else None,
+                snapshot_blocks=snapshot_blocks,
+                top_k=max(2, target_k - len(hits)),
+                is_demo=is_demo,
+            )
+            seen_pages = {(getattr(ps, "page_id", ""), getattr(ps, "text", "")[:40]) for ps, _ in hits}
+            added = 0
+            for ps, sc in extra_hits:
+                if getattr(ps, "source_kind", "") not in {"formula", "graph"}:
+                    continue
+                k_seen = (getattr(ps, "page_id", ""), getattr(ps, "text", "")[:40])
+                if k_seen not in seen_pages:
+                    seen_pages.add(k_seen)
+                    hits.append((ps, sc))
+                    added += 1
+            if added:
+                method = "hybrid"
+                trace.extend(extra_notes)
+                trace.append(f"多路融合：补充 {added} 条结构化方剂/图谱证据")
         if page_labels is not None:
             hits = [(replace(ps, book=page_labels[ps.page_id][0],
                              page_no=page_labels[ps.page_id][1]), score)
@@ -584,28 +649,40 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
         meta.update({"retrieval_method": method if hits else "none",
                      "has_evidence": bool(hits), "hits": len(hits), "search_query": search_question})
 
-        # ③ 无证据：按配置给「常识作答」或拒答
+        # ③ 无证据：严格拒答（仅当显式开启 answer_without_evidence 时才允许旧常识分支）
         if not hits:
+            allow_web = corpus_search.should_allow_web_supplement(q, "rag", scope)
             if allowed_page_ids is not None:
-                return _norm_refusal(q, is_demo, "原文未检索到相关内容", trace +
-                                     ["限定范围内无证据，转同范围兜底"], search_query=search_question)
+                return _norm_refusal(q, is_demo, "当前限定范围内未检索到相关原文依据，已拒答。", trace +
+                                     ["限定范围内无证据，转同范围兜底"], search_query=search_question,
+                                     allow_web=allow_web)
             if not cfg["llm"]:                    # 快速模式不调模型，也不做常识补充
                 return _norm_refusal(q, is_demo, "快速模式只做原文检索，本次未检索到依据",
-                                     trace + ["未调用模型，因此不作常识补充"], search_query=search_question)
+                                     trace + ["未调用模型，因此不作常识补充"], search_query=search_question,
+                                     allow_web=allow_web)
             if scope == "page":
-                return _norm_refusal(q, is_demo, "当前页未检索到足够的原文依据。可以换用原文里的关键词，或到智能问答选择全库检索。", trace, search_query=search_question)
+                return _norm_refusal(q, is_demo, "当前页未检索到足够的原文依据。可以换用原文里的关键词，或扩大到全书 / 全库检索。", trace,
+                                     search_query=search_question, allow_web=allow_web)
             if not CONFIG.rag.answer_without_evidence:
-                return _norm_refusal(q, is_demo, "原文未检索到依据", trace +
-                                     ["未开启常识作答，按约定拒答"], search_query=search_question)
+                summary = corpus_search.corpus_summary() if scope == "library" else {}
+                hint = (f"（当前已识别古籍库共收录 {summary.get('pages', 0)} 页、"
+                        f"{summary.get('formulas', 0)} 首结构化方剂）") if summary.get("pages") else ""
+                reason = f"当前已识别古籍库中未检索到与该问题直接相关的原文依据，已拒答。{hint}"
+                return _norm_refusal(q, is_demo, reason, trace +
+                                     ["本库无直接依据，按严格闭卷约定拒答"], search_query=search_question,
+                                     allow_web=allow_web,
+                                     extra_retrieval={"library_summary": summary} if summary else None)
             if re.search(r"《.+?》|原文|哪(?:一)?[页卷]|出处|第\s*\d+\s*[页卷]", q):
-                return _norm_refusal(q, is_demo, "古籍库未检索到能核对这项记载的原文。可以补充书名、方名或一小段原句。", trace, search_query=search_question)
+                return _norm_refusal(q, is_demo, "古籍库未检索到能核对这项记载的原文。可以补充书名、方名或一小段原句。", trace,
+                                     search_query=search_question, allow_web=allow_web)
             text = llm_client.chat_messages(
                 prompt_mod.build_open_messages(q, history),
                 temperature=0.3, max_tokens=700)
             if not text:
                 return _norm_refusal(q, is_demo,
-                                     "本机大模型不可用，且古籍库未检索到依据", trace +
-                                     ["无证据 + 模型不可用 → 拒答"], search_query=search_question)
+                                     "大模型不可用，且古籍库未检索到依据", trace +
+                                     ["无证据 + 模型不可用 → 拒答"], search_query=search_question,
+                                     allow_web=allow_web)
             text = _CITE_RE.sub("", text).strip()
             lead = "本古籍库未检索到直接依据。"
             if not text.startswith(lead):
@@ -615,13 +692,14 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
                 text=wrap(text, "generated_open"), evidences=[], refused=False, refuse_reason="",
                 disclaimer=DISCLAIMER, trace=trace, backend="rag-open", is_demo=is_demo,
                 sources=[],
-                retrieval={**meta, "answered_without_evidence": True, "grounding_status": "none"},
+                retrieval={**meta, "answered_without_evidence": True, "grounding_status": "none",
+                           "evidence_status": "insufficient", "allow_web_supplement": allow_web},
             )
 
         # ④ 有证据：按档位作答（快速只摘录 / 标准综合 / 专家分条对照）
         if not cfg["llm"]:
             text = _fast_extract(hits)
-            trace.append("快速模式：只摘原文，未调用本机模型")
+            trace.append("快速模式：只摘原文，未调用模型")
             backend = "rag-fast"
         else:
             text = llm_client.chat_messages(
@@ -632,14 +710,21 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
                 max_tokens=1200 if mode == "expert" else 900)
             if not text:
                 text = _extractive_fallback(hits)
-                trace.append("本机大模型不可用：降级为原文摘录（不编造解释）")
+                trace.append("大模型不可用：降级为原文摘录（不编造解释）")
                 backend = "rag-extractive"
             else:
-                trace.append(f"本机大模型已生成答案（{CONFIG.llm.model}·{cfg['label']}模式）")
+                model_kind = "云端大模型" if (CONFIG.llm.backend or "").lower() == "cloud" else "本机大模型"
+                trace.append(f"{model_kind}已生成答案（{CONFIG.llm.model}·{cfg['label']}模式）")
                 backend = "rag"
 
         insufficient = prompt_mod.INSUFFICIENT_EVIDENCE_MARK in text
-        text = _clean_citations(text.replace(prompt_mod.INSUFFICIENT_EVIDENCE_MARK, "").strip(), len(hits))
+        partial = prompt_mod.PARTIAL_EVIDENCE_MARK in text
+        cleaned_raw = (
+            text.replace(prompt_mod.INSUFFICIENT_EVIDENCE_MARK, "")
+                .replace(prompt_mod.PARTIAL_EVIDENCE_MARK, "")
+                .strip()
+        )
+        text = _clean_citations(cleaned_raw, len(hits))
         if not text:
             text = _clean_citations(_extractive_fallback(hits), len(hits))
             backend = "rag-extractive"
@@ -652,6 +737,13 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
             text, check = _self_check(q, hits, text)
             trace.append("专家自查：" + str(check.get("note") or ""))
 
+        # 程序侧轻量方药实体引用核验（不增调 LLM，防隐性脑补）
+        citation_check: Dict[str, object] = {}
+        if backend == "rag" and not language:
+            citation_check = corpus_search.verify_answer_citations(text, q, hits)
+            if citation_check.get("note"):
+                trace.append(str(citation_check["note"]))
+
         # ⑤ 出处：被引用的排前面，其余作为「备选出处」一并返回
         ordered = [i for i in cited] + [i for i in range(1, len(hits) + 1) if i not in cited]
         sources: List[Dict[str, object]] = []
@@ -659,17 +751,26 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
         cap = int(cfg["max_citations"] or CONFIG.rag.max_citations)
         for i in ordered[:max(1, cap)]:
             ps, score = hits[i - 1]
-            sources.append(_passage_payload(ps, score, i, cited and i in cited))
-            ev = _evidence_of(ps, score, is_demo)
+            sources.append(_passage_payload(ps, score, i, cited and i in cited, query=search_question))
+            ev = _evidence_of(ps, score, is_demo, query=search_question)
             if ev is not None and _verify(ev, [ps]):
                 if method != "vector":
-                    ev.channel = "graph" if method == "graph" else "sparse"
+                    ev.channel = "graph" if method == "graph" else (
+                        "formula" if method == "formula" else "sparse"
+                    )
                 evidences.append(ev)
 
         trace.append(f"出处回映射：{len(sources)} 条（其中 {len(cited)} 条被答案显式引用）")
         trace.append("输出边界：已附免责声明；不给诊断 / 剂量 / 疗效承诺")
 
-        grounding_status = ("related" if insufficient or (backend == "rag" and not cited) else "cited")
+        if insufficient or partial or (backend == "rag" and not cited):
+            grounding_status = "related"
+            evidence_status = "partial"
+        else:
+            grounding_status = "cited"
+            evidence_status = "sufficient"
+
+        allow_web = corpus_search.should_allow_web_supplement(q, backend, scope)
         localized = language and backend == "rag" and translation.is_localized(text, language)
         return Answer(
             text=(text + "\n\n" + language.disclaimer if localized
@@ -678,26 +779,36 @@ def rag_answer(query: str, *, history: Optional[List[dict]] = None,
             disclaimer=DISCLAIMER, trace=trace, backend=backend, is_demo=is_demo,
             sources=sources,
             retrieval={**meta, "cited": cited, "answered_without_evidence": False,
-                       "qa_mode": mode, "qa_mode_label": cfg["label"], "grounding_status": grounding_status,
+                       "qa_mode": mode, "qa_mode_label": cfg["label"],
+                       "grounding_status": grounding_status,
+                       "evidence_status": evidence_status,
+                       "allow_web_supplement": allow_web,
+                       **({"citation_check": citation_check} if citation_check else {}),
                        **({"self_check": check} if check else {})},
         )
     except Exception as exc:
         logger.warning("RAG 链路异常：%s", exc)
         return _norm_refusal(q, is_demo, "问答链路异常，未能给出可靠答案",
-                             trace + [f"异常：{type(exc).__name__}"])
+                             trace + [f"异常：{type(exc).__name__}"], allow_web=False)
 
 
 def rag_status() -> dict:
     """知识库与索引状态，供 /api/rag/status 与前端徽标使用。"""
     idx = get_index()
     stats = kb.library_stats()
+    summary = corpus_search.corpus_summary()
     return {
         "enabled": bool(CONFIG.rag.enabled),
         "embed": {"backend": CONFIG.embed.backend, "model": CONFIG.embed.model,
                   "enabled": CONFIG.embed.enabled},
         "llm": {"backend": CONFIG.llm.backend, "model": CONFIG.llm.model,
                 "enabled": CONFIG.llm.enabled},
-        "library": stats,
+        "web_search": {
+            "enabled": bool(CONFIG.web_search.enabled),
+            "provider": CONFIG.web_search.provider,
+        },
+        "library": {**stats, "formulas": summary.get("formulas", 0),
+                    "formula_entries": summary.get("formula_entries", 0)},
         "index": idx.status(),
         "params": {"top_k": CONFIG.rag.top_k, "min_score": CONFIG.rag.min_score,
                    "relative_keep": CONFIG.rag.relative_keep,

@@ -422,11 +422,17 @@ $("btnKgJson").onclick = () => {
 };
 
 const QA_MODES = {
-  fast: { label: "极速", note: "直接返回检索到的原文摘录。" },
-  standard: { label: "标准", note: "检索古籍原文，由本机模型用白话解释，并附出处。" },
-  expert: { label: "专家", note: "检索更多原文，由本机模型对照解释，并逐句自查。" }
+  fast: { label: "极速", note: "仅返回当前已识别库中的原文摘录，不经大模型改写。" },
+  standard: { label: "标准", note: "严格依据已识别古籍库（OCR + 方剂卡 + 图谱）作答，无依据即拒答。" },
+  expert: { label: "专家", note: "扩大本库检索面、分条对照异文，并执行逐句原文自查。" }
+};
+const WEB_POLICIES = {
+  off: { label: "仅本库", note: "严格闭卷：只使用当前已识别古籍库回答，不触发外部联网检索。" },
+  smart: { label: "智能补充", note: "本库部分有据或拒答时，自动异步检索外部权威古籍原文分区补充。" },
+  compare: { label: "联网对照", note: "无论本库是否命中，均异步检索外部权威古籍原文同屏对照。" }
 };
 const SESSION_KEY = "tcm.workbench.sessions";
+const WEB_POLICY_KEY = "tcm.workbench.webPolicy";
 let sessions = [];
 try {
   const saved = localStorage.getItem(SESSION_KEY);
@@ -443,8 +449,13 @@ try {
 } catch {}
 let session = sessions[0] || newSession();
 let qaMode = "standard";
-const drawerQA = { id: "drawer-" + crypto.randomUUID(), turns: [] };
+let webPolicy = "smart";
+try {
+  const savedPolicy = localStorage.getItem(WEB_POLICY_KEY);
+  if (savedPolicy && Object.hasOwn(WEB_POLICIES, savedPolicy)) webPolicy = savedPolicy;
+} catch {}
 const pendingQA = new Set();
+const pendingWeb = new WeakSet();
 let pendingQAPage;
 let smartQaPageError = "";
 
@@ -467,6 +478,7 @@ function answerSources(answer) {
 
 function renderSmartSources(sources, citationNumbers) {
   const cited = [], related = [];
+  const kindLabel = { formula: "方剂卡", graph: "图谱关系", curated: "人工核定" };
   sources.forEach((source, i) => {
     const number = Number(source.index) || i + 1;
     const used = typeof source.cited === "boolean" ? source.cited : citationNumbers.has(number);
@@ -477,22 +489,26 @@ function renderSmartSources(sources, citationNumbers) {
       source.label || [book, source.page_id].filter(Boolean).join(" · ") || "原文资料";
     const line = source.line_span || source.line_id || source.line;
     const quote = String(source.quote || "");
+    const kTag = kindLabel[source.source_kind];
+    const collateHref = source.page_id ? "/collate?page=" + encodeURIComponent(source.page_id) : "";
     const card = '<article class="sq-source' + (used ? " sq-source-cited" : "") + '"><div class="sq-source-content">' +
-      '<span class="sq-source-index">[' + number + ']</span>' +
+      '<span class="sq-source-index">[L' + number + ']</span>' +
       '<div class="sq-source-title">' + esc(place) +
       (line ? ' <span class="sq-source-line">' + esc(line) + "</span>" : "") +
+      (kTag ? ' <span class="sq-kind-badge">' + esc(kTag) + "</span>" : "") +
       (used ? ' <span class="sq-citation-badge">正文已引用</span>' : "") + "</div>" +
       (quote.trim() ? '<div class="sq-source-quote">' + esc(quote) + "</div>" : "") + "</div>" +
       (source.page_id ? '<div class="sq-source-actions">' +
         '<button type="button" class="btn xs sq-source-jump" data-source="' + i + '">核对原图</button>' +
+        '<a class="btn xs" href="' + collateHref + '" target="_blank" rel="noopener">去人工校勘</a>' +
         (quote.trim() ? '<button type="button" class="btn xs" data-capture-source="' + i + '">加入收藏</button>' : "") +
         "</div>" : "") + "</article>";
     (used ? cited : related).push(card);
   });
-  const visible = cited.length ? '<h3>原文出处</h3><div class="sq-source-grid">' + cited.join("") + "</div>" : "";
-  const additional = related.length ? '<details class="sq-related-sources"><summary>相关原文 <span class="sq-related-count">' +
+  const visible = cited.length ? '<h3>本库原文出处</h3><div class="sq-source-grid">' + cited.join("") + "</div>" : "";
+  const additional = related.length ? '<details class="sq-related-sources"><summary>本库相关原文 <span class="sq-related-count">' +
     related.length + ' 条</span></summary><div class="sq-source-grid">' + related.join("") + "</div></details>" : "";
-  return '<section class="sq-sources" aria-label="答复的原文资料">' + visible + additional + "</section>";
+  return '<section class="sq-sources" aria-label="本库答复的原文资料">' + visible + additional + "</section>";
 }
 
 const LOCAL_QA_LANGUAGES = {
@@ -530,7 +546,62 @@ function renderQaSearchTools(answer, busy, index) {
     (actions ? '<div class="sq-broaden-actions">' + actions + "</div>" : "") + "</div>" + query + "</div>";
 }
 
-function renderAnswer(answer, smart = false, busy = false, index = 0) {
+function renderWebSupplement(turn, index) {
+  const answer = turn.answer;
+  if (!answer || answer.scope === "chat" || ["about", "boundary"].includes(answer.backend)) return "";
+  const allowWeb = answer.allow_web_supplement !== false && answer.retrieval?.allow_web_supplement !== false;
+  if (!allowWeb) return "";
+  const loading = pendingWeb.has(turn);
+  const web = turn.web;
+  if (!loading && !web) {
+    if (webPolicy === "off") return "";
+    return '<div class="sq-web-trigger">' +
+      '<button type="button" class="btn xs qing" data-qa-web-fetch>🔎 联网检索权威古籍原文对照</button>' +
+      '<span class="local-note">从中文维基文库等权威古籍源检索原文作为外部参考（独立于本库）</span></div>';
+  }
+  if (loading) {
+    return '<section class="sq-web-card sq-web-loading" aria-label="外部权威古籍补充">' +
+      '<div class="sq-web-hd"><span class="sq-zone-pill web">全网权威古籍补充 · 外部文献</span>' +
+      '<span class="local-note">正在检索并抓取权威古籍原文…</span></div></section>';
+  }
+  const statusLabel = {
+    ok: "已检索到外部古籍原文",
+    no_source: "外部古籍源未检索到可核验原文",
+    blocked: "已拦截",
+    error: "联网检索受限",
+    disabled: "未启用"
+  }[web.status] || "";
+  const sources = Array.isArray(web.sources) ? web.sources : [];
+  const webText = esc(web.text || "").replace(/\[W(\d{1,2})\]/g, (raw, value) => {
+    const idx = Number(value);
+    const hit = sources.find(s => Number(s.index) === idx);
+    if (!hit) return raw;
+    return '<a class="loc-link web-link" href="' + esc(hit.url || "#") + '" target="_blank" rel="noopener" title="' +
+      esc((hit.site || "") + " · " + (hit.title || "")) + '">' + raw + "</a>";
+  });
+  const sourceCards = sources.length ? '<div class="sq-web-sources"><h3>外部古籍原文出处</h3><div class="sq-source-grid">' +
+    sources.map((s, i) => '<article class="sq-source sq-web-source' + (s.cited ? " sq-source-cited" : "") + '">' +
+      '<div class="sq-source-content"><span class="sq-source-index web">[W' + (s.index || i + 1) + ']</span>' +
+      '<div class="sq-source-title">' + esc(s.title || "外部古籍文献") +
+      ' <span class="sq-source-line">' + esc(s.site || "") + (s.fetched_at ? " · " + esc(s.fetched_at) : "") + "</span>" +
+      (s.cited ? ' <span class="sq-citation-badge web">正文已引用</span>' : "") + "</div>" +
+      (s.quote ? '<div class="sq-source-quote">' + esc(s.quote) + "</div>" : "") + "</div>" +
+      (s.url ? '<div class="sq-source-actions"><a class="btn xs" href="' + esc(s.url) + '" target="_blank" rel="noopener">查看外部原文 ↗</a></div>' : "") +
+      "</article>").join("") + "</div></div>" : "";
+  const metaParts = [
+    statusLabel,
+    web.cached ? "已复用独立文献缓存" : "",
+    Number.isFinite(web.elapsed) ? web.elapsed + " 秒" : "",
+    web.note || ""
+  ].filter(Boolean);
+  return '<section class="sq-web-card" data-web-status="' + esc(web.status || "") + '" aria-label="外部权威古籍补充">' +
+    '<div class="sq-web-hd"><span class="sq-zone-pill web">全网权威古籍补充 · 非本库识别内容</span>' +
+    '<button type="button" class="btn xs" data-qa-web-refresh title="忽略缓存重新检索外部古籍原文">重新检索</button></div>' +
+    (metaParts.length ? '<div class="local-note">' + esc(metaParts.join(" · ")) + "</div>" : "") +
+    '<div class="answer-text">' + webText + "</div>" + sourceCards + "</section>";
+}
+
+function renderAnswer(answer, smart = true, busy = false, index = 0, turn = null) {
   const sources = answerSources(answer);
   const indices = new Map(sources.map((s, i) => [Number(s.index) || i + 1, i]));
   const citationNumbers = new Set();
@@ -538,76 +609,92 @@ function renderAnswer(answer, smart = false, busy = false, index = 0) {
     const number = +value;
     if (!indices.has(number)) return raw;
     citationNumbers.add(number);
-    return '<button type="button" class="loc-link" data-source="' + indices.get(number) + '">' + raw + "</button>";
+    return '<button type="button" class="loc-link" data-source="' + indices.get(number) + '">[L' + number + "]</button>";
   });
   const check = answer.retrieval?.self_check;
-  const retrievalLabel = { vector: "语义向量检索", keyword: "关键词检索", graph: "图谱检索" }[answer.retrieval?.retrieval_method];
+  const citeCheck = answer.retrieval?.citation_check;
+  const retrievalLabel = {
+    vector: "语义向量检索", keyword: "段落词频检索", graph: "图谱检索",
+    formula: "方剂卡检索", hybrid: "多路融合检索", structured: "确定性数据库统计"
+  }[answer.retrieval?.retrieval_method];
   const answerType = {
     about: "助手说明", stub: "原文摘录", boundary: "诊疗安全边界", graph: "图谱检索",
-    rag: (retrievalLabel || "语义检索") + " · 本机模型解释",
-    "rag-fast": (retrievalLabel || "语义检索") + " · 原文摘录",
-    "rag-extractive": (retrievalLabel || "语义检索") + " · 原文摘录",
+    structured: "确定性结构化统计",
+    rag: (retrievalLabel || "本库多路检索") + " · 大模型闭卷解释",
+    "rag-fast": (retrievalLabel || "本库多路检索") + " · 原文摘录",
+    "rag-extractive": (retrievalLabel || "本库多路检索") + " · 原文摘录",
     "rag-open": "常识补充 · 无原文出处",
-    "direct-chat": "本机模型对话 · 未检索古籍"
+    "direct-chat": "大模型直接对话 · 未检索古籍"
   }[answer.backend];
+  const evStatus = answer.evidence_status || answer.retrieval?.evidence_status ||
+    (answer.refused ? "insufficient" : answer.grounding_status === "related" ? "partial" : "sufficient");
+  const statusPill = answer.backend === "boundary"
+    ? '<span class="sq-zone-pill danger">诊疗安全边界 · 已拒答</span>'
+    : answer.scope === "chat"
+      ? '<span class="sq-zone-pill neutral">直接与 AI 对话 · 未检索古籍</span>'
+      : answer.backend === "about"
+        ? '<span class="sq-zone-pill neutral">助手说明</span>'
+        : evStatus === "sufficient"
+          ? '<span class="sq-zone-pill ok">已识别古籍库回答 · 依据充分</span>'
+          : evStatus === "partial"
+            ? '<span class="sq-zone-pill warn">已识别古籍库回答 · 部分有据</span>'
+            : '<span class="sq-zone-pill danger">已识别古籍库 · 未检索到依据（已拒答）</span>';
   const stats = [
-    answer.refused ? "已拒答" : "",
     Object.values(LOCAL_QA_LANGUAGES).find(item => item.code === answer.answer_language)?.label,
     answer.translation_notice,
-    answer.refused ? (answer.backend === "boundary" ? answerType : "") : answerType || answer.backend,
+    answer.refused ? "" : answerType || answer.backend,
     Number.isFinite(answer.elapsed) ? answer.elapsed + " 秒" : "",
     check?.marked ? "自查标出 " + check.marked + " 句未获原文支持"
       : check?.ran ? "已执行自查 · " + (check.cited || 0) + " 句有原文依据" : ""
   ].filter(Boolean);
-  return (stats.length ? '<div class="local-note">' + esc(stats.join(" · ")) + "</div>" : "") +
-    '<div class="answer-text">' + text + "</div>" +
-    (smart ? renderQaSearchTools(answer, busy, index) : "") +
-    (sources.length && smart ? renderSmartSources(sources, citationNumbers) : sources.length ? '<div class="src-list">' + sources.map((source, i) =>
-      '<div class="src-entry"><button type="button" class="src-card" data-source="' + i + '"' + (source.page_id ? "" : " disabled") +
-      "><b>[" + esc(source.index || i + 1) + "] " + esc([source.label || [source.book, source.page_id].filter(Boolean).join(" · "),
-        source.line_span || source.line_id || source.line].filter(Boolean).join(" · ")) +
-      '</b><span class="src-card-quote">' + esc(source.quote) + "</span></button>" +
-      (source.page_id && String(source.quote || "").trim()
-        ? '<button type="button" class="btn xs src-capture" data-capture-source="' + i + '">加入收藏</button>' : "") +
-      "</div>").join("") +
-      "</div>" : "");
+  const verifyBanner = citeCheck && citeCheck.note
+    ? '<div class="sq-verify-note' + (citeCheck.verified ? "" : " warn") + '">' + esc(citeCheck.note) + "</div>"
+    : "";
+  return '<section class="sq-local-card" data-evidence-status="' + esc(evStatus) + '">' +
+    '<div class="sq-local-hd">' + statusPill +
+    (stats.length ? '<span class="local-note">' + esc(stats.join(" · ")) + "</span>" : "") + "</div>" +
+    '<div class="answer-text">' + text + "</div>" + verifyBanner +
+    renderQaSearchTools(answer, busy, index) +
+    (sources.length ? renderSmartSources(sources, citationNumbers) : "") +
+    "</section>" + (turn ? renderWebSupplement(turn, index) : "");
 }
 
 function renderConversation(stream, item, directChat = false, focusIndex = -1) {
-  const smart = stream.id === "sqStream";
+  if (!stream) return;
   const saved = excerptStarKeys();
   const busy = pendingQA.has(item);
   const html = item.turns.map((turn, i) => '<div class="msg user"><div class="avatar">問</div>' +
     '<div class="bubble">' + esc(turn.question) + "</div></div>" + (turn.answer
     ? '<div class="msg ai" data-turn="' + i + '"><div class="avatar">醫</div><div class="bubble ' +
-      (turn.answer.refused ? "refused" : "") + '">' + excerptStarButton("qa:" + item.id + ":" + i, "本条问答", saved.has("qa:" + item.id + ":" + i), "data-qa-star") + renderAnswer(turn.answer, smart, busy, i) + "</div></div>"
+      (turn.answer.refused ? "refused" : "") + '">' + excerptStarButton("qa:" + item.id + ":" + i, "本条问答", saved.has("qa:" + item.id + ":" + i), "data-qa-star") + renderAnswer(turn.answer, true, busy, i, turn) + "</div></div>"
     : '<div class="msg ai" data-turn="' + i + '"><div class="avatar">醫</div><div class="bubble">' +
-      esc(turn.error || (turn.scope === "chat" ? "本机模型正在回复…" : "正在检索古籍…")) +
-      (smart && turn.error && turn.failedRequest ? '<div class="sq-retry-actions"><button type="button" class="btn xs" data-qa-retry' +
+      esc(turn.error || (turn.scope === "chat" ? "大模型正在回复…" : "正在检索已识别古籍库…")) +
+      (turn.error && turn.failedRequest ? '<div class="sq-retry-actions"><button type="button" class="btn xs" data-qa-retry' +
         (busy ? " disabled" : "") + '>重试</button></div>' : "") + "</div></div>")).join("");
-  const hint = directChat ? "可以闲聊，也可以问古籍术语和背景。" : "提问后，可点击引用编号核对原文。";
-  stream.innerHTML = html || (smart
-    ? '<div class="sq-empty"><span class="layout-bookmark" aria-hidden="true"></span><strong>' +
-      (directChat ? "和 AI 聊聊" : "你想查哪一段古籍？") + "</strong><p>" + hint + "</p></div>"
-    : '<p class="local-note">提问后可点击引用或出处卡片核对原文。</p>');
-  const questions = smart ? Array.from(stream.querySelectorAll(".msg.user")) : [];
+  const hint = directChat ? "可以闲聊，也可以问古籍术语和背景。" : "优先基于当前已识别古籍库严格作答，点击 [L1] 可直达古籍原图，找不到自动拒答并可按策略联网检索权威古籍原文补充。";
+  stream.innerHTML = html ||
+    '<div class="sq-empty"><span class="layout-bookmark" aria-hidden="true"></span><strong>' +
+    (directChat ? "和 AI 聊聊" : "你想查哪一段古籍？") + "</strong><p>" + hint + "</p></div>";
+  const questions = Array.from(stream.querySelectorAll(".msg.user"));
   const latest = questions[focusIndex] || questions.at(-1);
   stream.scrollTop = latest
     ? latest.getBoundingClientRect().top - stream.getBoundingClientRect().top + stream.scrollTop - 15
     : stream.scrollHeight;
   stream.onclick = e => {
-    const button = e.target.closest("[data-source], [data-capture-source], [data-qa-broaden], [data-qa-star], [data-qa-retry]");
+    const button = e.target.closest("[data-source], [data-capture-source], [data-qa-broaden], [data-qa-star], [data-qa-retry], [data-qa-web-fetch], [data-qa-web-refresh]");
     if (!button) return;
     const index = Number(button.closest("[data-turn]")?.dataset.turn);
     const turn = item.turns[index];
     if (button.hasAttribute("data-qa-retry")) {
       if (item === session && turn?.error && turn.failedRequest && !pendingQA.has(item)) {
-        sendQuestionTurn(item, turn, turn.failedRequest, true);
+        sendQuestionTurn(item, turn, turn.failedRequest);
       }
       return;
     }
     if (!turn?.answer) return;
-    if (button.hasAttribute("data-qa-star")) {
+    if (button.hasAttribute("data-qa-web-fetch") || button.hasAttribute("data-qa-web-refresh")) {
+      fetchWebSupplement(item, turn, button.hasAttribute("data-qa-web-refresh"));
+    } else if (button.hasAttribute("data-qa-star")) {
       captureQaAnswer(turn.question, turn.answer, button.dataset.excerptStar);
     } else if (button.hasAttribute("data-qa-broaden")) {
       const target = turn.answer.broader_scopes[Number(button.dataset.qaBroaden)];
@@ -682,20 +769,49 @@ function renderSmartQA(focusIndex = -1) {
   }
   $("sqIndexBadge").hidden = directChat;
   $("sqPresets").hidden = directChat;
-  $("sqInput").placeholder = directChat ? "输入你想和 AI 聊的问题…" : "向古籍知识库提问…";
+  if ($("sqWebSection")) $("sqWebSection").hidden = directChat;
+  $("sqInput").placeholder = directChat ? "输入你想和 AI 聊的问题…" : "向古籍知识库提问（支持方剂、药材、主治、本库统计）…";
   const language = LOCAL_QA_LANGUAGES[$("sqVoiceLang").value];
   if (language) $("sqInput").placeholder = directChat ? language.chat : language.search;
   setMode(qaMode);
+  setWebPolicy(webPolicy);
   renderConversation($("sqStream"), session, directChat, focusIndex);
+}
+
+function setWebPolicy(policy) {
+  if (!Object.hasOwn(WEB_POLICIES, policy)) policy = "smart";
+  webPolicy = policy;
+  try { localStorage.setItem(WEB_POLICY_KEY, policy); } catch {}
+  const note = $("sqWebNote");
+  if (note) note.textContent = WEB_POLICIES[policy].note;
+  const wrap = $("sqWebModes");
+  if (wrap) {
+    wrap.querySelectorAll("button[data-web]").forEach(b => {
+      const active = b.dataset.web === policy;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-pressed", String(active));
+    });
+  }
+}
+if ($("sqWebModes")) {
+  $("sqWebModes").onclick = e => {
+    const button = e.target.closest("button[data-web]");
+    if (button) {
+      setWebPolicy(button.dataset.web);
+      renderSmartQA();
+    }
+  };
 }
 
 function setMode(mode) {
   qaMode = mode;
   const directChat = $("sqScope").value === "chat";
-  $("sqModeTitle").textContent = directChat ? "本机模型" : "回答模式";
+  $("sqModeTitle").textContent = directChat ? "大模型" : "回答模式";
   $("sqModes").hidden = directChat;
-  $("sqCurModeChip").textContent = directChat ? "直接与 AI 对话" : "当前：" + QA_MODES[mode].label;
-  $("sqModeNote").textContent = directChat ? "直接由本机模型回答，未检索古籍库。" : QA_MODES[mode].note;
+  $("sqCurModeChip").textContent = directChat
+    ? "直接与 AI 对话"
+    : "当前：" + QA_MODES[mode].label + " · " + WEB_POLICIES[webPolicy].label;
+  $("sqModeNote").textContent = directChat ? "直接由大模型回答，未检索古籍库。" : QA_MODES[mode].note;
   $("sqModes").querySelectorAll("button").forEach(b => {
     const active = b.dataset.mode === mode;
     b.classList.toggle("active", active);
@@ -766,12 +882,17 @@ $("sqPagePick").onchange = async () => {
   }
 };
 $("btnSqExport").onclick = () => {
-  const text = session.turns.filter(t => t.answer).map(t =>
-    "## " + t.question + "\n\n" + t.answer.text + "\n\n" +
-    answerSources(t.answer).map((s, i) => "- [" + (s.index || i + 1) + "] " + [
-      s.book, s.page_id, s.line_span || s.line_id, s.quote
-    ].filter(Boolean).join(" · ")).join("\n")).join("\n\n");
-  downloadFile("古籍问答.md", "# 古籍问答\n\n" + text, "text/markdown;charset=utf-8");
+  const text = session.turns.filter(t => t.answer).map(t => {
+    const localRefs = answerSources(t.answer).map((s, i) => "- [L" + (s.index || i + 1) + "] " + [
+      s.book, s.page_no ? "第 " + s.page_no + " 页" : s.page_id, s.line_span || s.line_id, s.quote
+    ].filter(Boolean).join(" · ")).join("\n");
+    const webPart = t.web?.text
+      ? "\n\n### 外部权威古籍补充（非当前识别库）\n\n" + t.web.text + "\n\n" +
+        (t.web.sources || []).map((s, i) => "- [W" + (s.index || i + 1) + "] " + [s.site, s.title, s.url, s.quote].filter(Boolean).join(" · ")).join("\n")
+      : "";
+    return "## " + t.question + "\n\n### 已识别古籍库回答\n\n" + t.answer.text + (localRefs ? "\n\n" + localRefs : "") + webPart;
+  }).join("\n\n---\n\n");
+  downloadFile("古籍可溯源问答.md", "# 古籍可溯源问答\n\n" + text, "text/markdown;charset=utf-8");
 };
 
 function retrySmartQuestion(item, index, options) {
@@ -781,7 +902,7 @@ function retrySmartQuestion(item, index, options) {
   const scope = options.scope || answer.scope;
   const language = turn.language || answer.requested_answer_language ||
     (answer.search_question && answer.answer_language !== "zh" ? answer.answer_language : "");
-  return askQuestion(turn.question, true, {
+  return askQuestion(turn.question, {
     index, scope, language,
     pageId: scope === "page" ? answer.page_id : "",
     bookId: scope === "book" ? options.bookId || answer.book_id || turn.bookId : "",
@@ -790,15 +911,42 @@ function retrySmartQuestion(item, index, options) {
   });
 }
 
-async function askQuestion(question, smart, retry = null) {
+async function fetchWebSupplement(item, turn, forceRefresh = false) {
+  if (!turn?.answer || pendingWeb.has(turn)) return;
+  const answer = turn.answer;
+  const allowWeb = answer.allow_web_supplement !== false && answer.retrieval?.allow_web_supplement !== false;
+  if (!allowWeb || answer.scope === "chat" || ["about", "boundary"].includes(answer.backend)) return;
+  pendingWeb.add(turn);
+  if (session === item) renderSmartQA(item.turns.indexOf(turn));
+  try {
+    turn.web = await post("/api/qa/web-supplement", {
+      question: turn.question,
+      search_query: answer.search_question || turn.question,
+      local_status: answer.evidence_status || answer.retrieval?.evidence_status || (answer.refused ? "insufficient" : "sufficient"),
+      force_refresh: Boolean(forceRefresh)
+    });
+  } catch (error) {
+    turn.web = {
+      status: "error",
+      text: "外部古籍检索补充暂时不可用：" + error.message,
+      sources: [],
+      cached: false
+    };
+  } finally {
+    pendingWeb.delete(turn);
+    rememberSession(item);
+    if (session === item) renderSmartQA(item.turns.indexOf(turn));
+  }
+}
+
+async function askQuestion(question, retry = null) {
   question = question.trim();
   if (!question) return;
-  const item = smart ? session : drawerQA;
+  const item = session;
   const pageId = retry ? retry.pageId : curPage().id;
   const bookId = retry ? retry.bookId : S.bookId;
-  // 智能问答按「检索范围」；右侧可溯源问答抽屉保持原来的当前页语义。
-  const choice = smart ? $("sqScope").value : (pageId ? "current" : "library");
-  if (pendingQA.has(item) || (!retry && smart && (choice === "current" || choice === "book") && pendingQAPage)) return;
+  const choice = $("sqScope").value;
+  if (pendingQA.has(item) || (!retry && (choice === "current" || choice === "book") && pendingQAPage)) return;
   const scope = retry?.scope || (choice === "current" ? "page" : choice);
   if (scope === "page" && !pageId) return toast("请先选择古籍页。");
   if (scope === "book" && !bookId) return toast("请先选择书籍。");
@@ -806,90 +954,99 @@ async function askQuestion(question, smart, retry = null) {
   const history = priorTurns.filter(t => t.answer && ((t.answer.scope === "chat") === (scope === "chat"))).slice(-3).flatMap(t => [
     { role: "user", content: t.answer.search_question || t.question }, { role: "assistant", content: t.answer.text }
   ]);
-  const language = retry ? retry.language : LOCAL_QA_LANGUAGES[$(smart ? "sqVoiceLang" : "voiceLang").value]?.code;
-  const mode = retry?.mode || (smart ? qaMode : "standard");
-  const turn = { question, scope, language, mode, bookId };
+  const language = retry ? retry.language : LOCAL_QA_LANGUAGES[$("sqVoiceLang").value]?.code;
+  const mode = retry?.mode || qaMode;
+  const turn = { question, scope, language, mode, bookId, webPolicy };
   item.turns.push(turn);
-  if (!retry) $(smart ? "sqInput" : "qaInput").value = "";
+  if (!retry) $("sqInput").value = "";
   return sendQuestionTurn(item, turn, {
     question, history, mode, scope,
     ...(language ? { answer_language: language } : {}),
     ...(retry?.search ? { search_override: retry.search } : {}),
     ...(scope === "book" ? { book_id: bookId } : scope === "page" ? { page_id: pageId } : {})
-  }, smart);
+  });
 }
 
-async function sendQuestionTurn(item, turn, request, smart) {
+async function sendQuestionTurn(item, turn, request) {
   delete turn.error;
+  delete turn.web;
   pendingQA.add(item);
-  if (smart) {
-    turn.failedRequest = request;
-    rememberSession(item);
-  }
-  const refresh = () => {
-    if (smart) renderSmartQA(session === item ? item.turns.indexOf(turn) : -1);
-    else {
-      $("btnSendQA").disabled = pendingQA.has(item);
-      renderConversation($("qaStream"), item);
-    }
-  };
+  turn.failedRequest = request;
+  rememberSession(item);
+  const refresh = () => renderSmartQA(session === item ? item.turns.indexOf(turn) : -1);
   refresh();
+  let answer = null;
   try {
-    turn.answer = await post("/api/qa", request);
+    answer = await post("/api/qa", request);
+    turn.answer = answer;
     delete turn.failedRequest;
   } catch (error) {
     turn.error = "问答失败：" + error.message;
   } finally {
     pendingQA.delete(item);
-    if (smart) rememberSession(item);
+    rememberSession(item);
     refresh();
+  }
+  // 两阶段异步补充：主回答已立即渲染，再按联网策略在后台拉取权威古籍原文
+  if (answer && answer.allow_web_supplement !== false && answer.scope !== "chat" &&
+      !["about", "boundary"].includes(answer.backend)) {
+    const evStatus = answer.evidence_status || answer.retrieval?.evidence_status ||
+      (answer.refused ? "insufficient" : "sufficient");
+    const policy = turn.webPolicy || webPolicy;
+    const shouldAutoWeb = policy === "compare" || (policy === "smart" && (evStatus !== "sufficient" || answer.refused));
+    if (shouldAutoWeb) fetchWebSupplement(item, turn, false);
   }
 }
 
 function bindSend(input, button, action) {
-  $(button).onclick = () => action($(input).value);
-  $(input).onkeydown = e => {
+  const elIn = $(input), elBtn = $(button);
+  if (!elIn || !elBtn) return;
+  elBtn.onclick = () => action(elIn.value);
+  elIn.onkeydown = e => {
     if (e.key === "Enter" && !e.isComposing) {
       e.preventDefault();
-      $(button).click();
+      elBtn.click();
     }
   };
 }
-bindSend("qaInput", "btnSendQA", question => askQuestion(question, false));
-bindSend("sqInput", "btnSqSend", question => askQuestion(question, true));
+bindSend("sqInput", "btnSqSend", question => askQuestion(question));
 
 function initQuestions() {
-  renderConversation($("qaStream"), drawerQA);
   setMode(qaMode);
+  setWebPolicy(webPolicy);
   renderSmartQA();
   api("/api/meta").then(data => {
-    for (const [id, smart] of [["qaPresetList", false], ["sqPresetList", true]]) {
-      const questions = (data.questions || []).filter(item => item.q);
-      $(id).innerHTML = questions.slice(0, 6).map(({ q, expect }, i) =>
-        '<button type="button" title="' + esc(q) + '" class="qchip ' + (expect === "refuse" ? "refuse" : "") +
-        '" data-question="' + i + '">' + esc(q) + "</button>").join("");
-      $(id).onclick = e => {
-        const button = e.target.closest("[data-question]");
-        if (button) askQuestion(questions[+button.dataset.question].q, smart);
-      };
-    }
+    const box = $("sqPresetList");
+    if (!box) return;
+    const questions = (data.questions || []).filter(item => item.q);
+    box.innerHTML = questions.slice(0, 6).map(({ q, expect }, i) =>
+      '<button type="button" title="' + esc(q) + '" class="qchip ' + (expect === "refuse" ? "refuse" : "") +
+      '" data-question="' + i + '">' + esc(q) + "</button>").join("");
+    box.onclick = e => {
+      const button = e.target.closest("[data-question]");
+      if (button) askQuestion(questions[+button.dataset.question].q);
+    };
   }).catch(() => {
-    for (const id of ["qaPresetList", "sqPresetList"]) $(id).textContent = "示例问题暂不可用。";
+    if ($("sqPresetList")) $("sqPresetList").textContent = "示例问题暂不可用。";
   });
   api("/api/llm").then(data => {
-    $("sqModelBadge").textContent = data.ready ? data.model : "模型未就绪";
+    const tag = data.is_cloud ? "云端 · " : "";
+    $("sqModelBadge").textContent = data.ready ? tag + data.model : "模型未就绪";
     $("sqModelBadge").title = data.note || "";
   }).catch(() => { $("sqModelBadge").textContent = "模型状态未知"; });
   api("/api/rag/status").then(data => {
     const badge = $("sqIndexBadge");
     const index = data.index || {};
     const library = data.library || {};
-    badge.textContent = !data.enabled ? "语义检索未启用" : index.stale ? "索引有待更新" :
-      index.available ? "语义索引 · " + index.vectors + " 段" : "语义索引未就绪";
-    badge.title = index.available && !index.stale
-      ? (library.pages || 0) + " 页 · " + (index.model || "本机向量模型")
-      : index.health || "";
-  }).catch(() => { $("sqIndexBadge").textContent = "索引状态未知"; });
+    const pages = library.pages || 0;
+    const formulas = library.formulas || 0;
+    badge.textContent = !data.enabled ? "检索未启用"
+      : index.available && !index.stale ? pages + " 页 · " + formulas + " 方 · 语义+结构化"
+      : pages ? "已识别 " + pages + " 页 · " + formulas + " 首方剂"
+      : "知识库暂无识别页";
+    badge.title = "已识别 " + pages + " 页、" + (library.passages || 0) + " 段原文、" + formulas + " 首结构化方剂" +
+      (index.available ? "（已启用语义向量）" : "（当前启用方剂卡+词频多路检索）");
+  }).catch(() => { $("sqIndexBadge").textContent = "知识库状态未知"; });
 }
 
 function bindVoice({ button, input, language, bar, note, cancel }) {
@@ -990,7 +1147,6 @@ function bindVoice({ button, input, language, bar, note, cancel }) {
   };
 }
 
-bindVoice({ button: "btnMic", input: "qaInput", language: "voiceLang", bar: "voiceBar", note: "voiceStatusTxt", cancel: "btnCancelVoice" });
 bindVoice({ button: "btnSqMic", input: "sqInput", language: "sqVoiceLang", bar: "sqVoiceBar", note: "sqVoiceTxt", cancel: "btnSqCancelVoice" });
 
 
@@ -1305,10 +1461,9 @@ $("demoBar").onclick = e => {
     switchStructTab(demo);
     $("viewRecognize").querySelector(".col-struct").scrollIntoView({ block: "nearest" });
   } else if (demo === "citation" || demo === "refusal") {
-    switchView("recognize");
-    setQAOpen(true);
-    $("qaInput").value = demo === "citation" ? question : "这个方子能治好我的失眠吗？该吃多少？";
-    $("qaInput").focus();
+    switchView("smartqa");
+    $("sqInput").value = demo === "citation" ? question : "这个方子能治好我的失眠吗？该吃多少？";
+    $("sqInput").focus();
   } else if (demo === "expert") {
     switchView("smartqa");
     setMode("expert");

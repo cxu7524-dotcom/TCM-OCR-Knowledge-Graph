@@ -2335,11 +2335,15 @@ def list_pages(book_id: Optional[str] = None) -> List[Dict[str, Any]]:
             rows = conn.execute(sql + " WHERE p.book_id=? ORDER BY p.page_no,p.created_at,p.page_id",
                                 (book_id,)).fetchall()
         result = []
+        protection_map = _pages_protection_map(conn, [r["page_id"] for r in rows])
         for r in rows:
             page = dict(r)
             page.pop('extraction_meta')
             page.pop('extraction_deps')
             page['needs_recompute'], page['recompute_reason'] = _evaluate_page_dependency_state(conn, r)
+            reasons = protection_map.get(page['page_id'], [])
+            page['delete_protected'] = bool(reasons)
+            page['protection_reasons'] = reasons
             result.append(page)
         return result
     finally:
@@ -2844,19 +2848,51 @@ def _upload_path(image_path: str) -> Optional[Path]:
     return _within_root(PATHS.uploads_dir, str(candidate.resolve()))
 
 
-def _delete_page_sql(conn: sqlite3.Connection, page_id: str) -> Optional[Dict[str, Any]]:
+_PROTECTION_TABLES = (
+    ("collation_drafts", "校勘草稿"),
+    ("collation_revisions", "校勘修订记录"),
+    ("collation_reviews", "校勘审核记录"),
+    ("vlm_review_items", "大模型复核记录"),
+)
+
+
+def _page_protection_reasons(conn: sqlite3.Connection, page_id: str) -> List[str]:
+    reasons: List[str] = []
+    for table, label in _PROTECTION_TABLES:
+        if conn.execute(f"SELECT 1 FROM {table} WHERE page_id=? LIMIT 1", (page_id,)).fetchone():
+            reasons.append(label)
+    return reasons
+
+
+def _pages_protection_map(conn: sqlite3.Connection, page_ids: Sequence[str]) -> Dict[str, List[str]]:
+    reasons_map: Dict[str, List[str]] = {}
+    if not page_ids:
+        return reasons_map
+    wanted = set(page_ids)
+    for table, label in _PROTECTION_TABLES:
+        for row in conn.execute(f"SELECT DISTINCT page_id FROM {table}"):
+            pid = row[0]
+            if pid in wanted:
+                reasons_map.setdefault(pid, []).append(label)
+    return reasons_map
+
+
+def _delete_page_sql(conn: sqlite3.Connection, page_id: str, *, force: bool = False) -> Optional[Dict[str, Any]]:
     """仅执行 SQL；事务由调用者负责。"""
     row = conn.execute("SELECT book_id,image_path FROM pages WHERE page_id=?", (page_id,)).fetchone()
     if row is None:
         return None
     _persist_legacy_reviews(conn, page_id)
-    for table in ("collation_drafts", "collation_revisions", "collation_reviews", "vlm_review_items"):
-        if conn.execute(f"SELECT 1 FROM {table} WHERE page_id=? LIMIT 1", (page_id,)).fetchone():
-            raise BookValidationError("collation_protected", "页面有校勘草稿、审核或修订记录，无法永久删除")
+    reasons = _page_protection_reasons(conn, page_id)
+    if reasons and not force:
+        raise BookValidationError("collation_protected", "页面有校勘草稿、审核或修订记录，无法永久删除")
     conn.execute("UPDATE upload_requests SET deleted=1 WHERE page_id=?", (page_id,))
     result: Dict[str, Any] = {"page_id": page_id, "book_id": row["book_id"] or "",
                               "deleted": True, "db": {}, "snapshot": False,
                               "image": "", "cleanup_errors": []}
+    if force:
+        for table in ("collation_drafts", "collation_revisions", "collation_reviews", "vlm_review_items", "page_layouts"):
+            conn.execute(f"DELETE FROM {table} WHERE page_id=?", (page_id,))
     for table in ("blocks", "entities", "triples", "unresolved", "formula_extractions"):
         result["db"][table] = conn.execute(f"DELETE FROM {table} WHERE page_id=?", (page_id,)).rowcount
     conn.execute("DELETE FROM vlm_review_events WHERE page_id=?", (page_id,))
@@ -2904,13 +2940,13 @@ def _cleanup_page(result: Dict[str, Any], conn: sqlite3.Connection) -> None:
 
 
 @_page_locked
-def delete_page(page_id: str) -> Dict[str, Any]:
+def delete_page(page_id: str, *, force: bool = False) -> Dict[str, Any]:
     """原子删除页面及明细，提交后清理不再引用的受管文件。"""
     init_db()
     conn = connect()
     try:
         conn.execute("BEGIN IMMEDIATE")
-        result = _delete_page_sql(conn, page_id)
+        result = _delete_page_sql(conn, page_id, force=force)
         if result is None:
             conn.rollback()
             return {"page_id": page_id, "book_id": "", "deleted": False,
@@ -2928,7 +2964,74 @@ def delete_page(page_id: str) -> Dict[str, Any]:
 
 
 @_page_locked
-def delete_book(book_id: str, *, delete_pages: bool = False) -> Dict[str, Any]:
+def delete_pages(page_ids: Sequence[str], *, force: bool = False) -> Dict[str, Any]:
+    """批量删除多页及明细。force=False 时跳过受保护页面并返回跳过原因。"""
+    init_db()
+    ordered: List[str] = []
+    seen = set()
+    for raw in page_ids:
+        pid = str(raw or "")
+        if pid and pid not in seen:
+            seen.add(pid)
+            ordered.append(pid)
+    summary: Dict[str, Any] = {
+        "deleted": [],
+        "deleted_count": 0,
+        "protected": [],
+        "protected_count": 0,
+        "missing": [],
+        "book_ids": [],
+        "cleanup_errors": [],
+    }
+    if not ordered:
+        return summary
+    deleted_results: List[Dict[str, Any]] = []
+    affected_books: List[str] = []
+    affected_seen = set()
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for page_id in ordered:
+            row = conn.execute("SELECT book_id FROM pages WHERE page_id=?", (page_id,)).fetchone()
+            if row is None:
+                summary["missing"].append(page_id)
+                continue
+            _persist_legacy_reviews(conn, page_id)
+            if not force:
+                reasons = _page_protection_reasons(conn, page_id)
+                if reasons:
+                    summary["protected"].append({"page_id": page_id, "reasons": reasons})
+                    continue
+            page_result = _delete_page_sql(conn, page_id, force=force)
+            if page_result is None:
+                summary["missing"].append(page_id)
+                continue
+            deleted_results.append(page_result)
+            book_id = page_result["book_id"]
+            if book_id and book_id not in affected_seen:
+                affected_seen.add(book_id)
+                affected_books.append(book_id)
+        for book_id in affected_books:
+            _stale_invalid_curations(conn, book_id)
+            _touch_books(conn, book_id)
+        conn.commit()
+        for page_result in deleted_results:
+            _cleanup_page(page_result, conn)
+            summary["cleanup_errors"].extend(page_result["cleanup_errors"])
+        summary["deleted"] = [item["page_id"] for item in deleted_results]
+        summary["deleted_count"] = len(summary["deleted"])
+        summary["protected_count"] = len(summary["protected"])
+        summary["book_ids"] = affected_books
+        return summary
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@_page_locked
+def delete_book(book_id: str, *, delete_pages: bool = False, force: bool = False) -> Dict[str, Any]:
     """删除书；默认保留页面为散页，也可在同一事务删除全部页面。"""
     init_db()
     result: Dict[str, Any] = {"book_id": book_id, "deleted": False,
@@ -2943,7 +3046,7 @@ def delete_book(book_id: str, *, delete_pages: bool = False) -> Dict[str, Any]:
         if delete_pages:
             ids = [row[0] for row in conn.execute("SELECT page_id FROM pages WHERE book_id=? ORDER BY page_id", (book_id,))]
             for page_id in ids:
-                result["pages"].append(_delete_page_sql(conn, page_id))
+                result["pages"].append(_delete_page_sql(conn, page_id, force=force))
         else:
             result["detached_pages"] = conn.execute(
                 "UPDATE pages SET book_id='',page_no=0 WHERE book_id=?", (book_id,)).rowcount
