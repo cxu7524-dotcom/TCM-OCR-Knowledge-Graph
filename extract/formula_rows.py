@@ -24,9 +24,9 @@ _PROCESSING = re.compile(r'[\s，。、；：,;:()（）]*(' + _PROCESSING_PATTE
 _ALLOWED_GAP = re.compile(r'^[\s，。、；:：,;()（）_\-·•]*(?:' + _PROCESSING_PATTERN + r'[\s，。、；:：,;()（）_\-·•]*)*$')
 
 
-def _herbs(text: str) -> list[dict[str, Any]]:
+def _herbs(text: str, *, composition=False, stream=None, offset=0) -> list[dict[str, Any]]:
     raw = [(p, p + len(term), '原书写法' if term in _ALIASES else '词典')
-           for p, term in _herb_hits(text)]
+           for p, term in _herb_hits(text, composition=composition, stream=stream, offset=offset)]
     # 复用既有药量规则的词典外候选，但明确标待核，不悄然当作确认药名。
     dose_ranges = [(m.start(), m.end()) for m in _DOSE.finditer(text)]
     for m in _DOSE_TAIL_R.finditer(text):
@@ -268,7 +268,7 @@ def extract_formula_rows(blocks: Iterable[Block], candidates: Sequence[dict] | N
         if not (0 <= a <= b <= len(stream.norm)) or stream.norm[a:b] != comp['text_norm']:
             raise ValueError('候选配伍范围与当前 OCR 文本不匹配')
         text = stream.norm[a:b]
-        herbs = _segment_herb_slots(text, a, spans, _herbs(text))
+        herbs = _segment_herb_slots(text, a, spans, _herbs(text, composition=True, stream=stream, offset=a))
         auto_absence = _auto_absence_proof(stream, blocks, candidate, herbs, uncertain_ranges, low_confidence)
         if auto_absence:
             marker = _AUTO_END.match(stream.norm, b)
@@ -285,10 +285,13 @@ def extract_formula_rows(blocks: Iterable[Block], candidates: Sequence[dict] | N
             rows.append({'herb': {'value': '待核' if unsure else source['text'],
                                   'status': '待核' if unsure else '已识别', 'source': source},
                          'dose': None, 'processing': None, 'herb_method': h['method']})
+        from .herb_slots import local_limits
+        local, fragments = local_limits(stream, a, b, herbs)
         unassigned = []
         for idx, h in enumerate(herbs):
             unassigned.append(idx)
             boundary = herbs[idx + 1]['start'] if idx + 1 < len(herbs) else len(text)
+            boundary = min(boundary, local.get(h['end'], boundary))
             segment = text[h['end']:boundary]
             split = _split_dose(segment, a + h['end'], spans, stream)
             match = _DOSE.search(segment)
@@ -297,7 +300,13 @@ def extract_formula_rows(blocks: Iterable[Block], candidates: Sequence[dict] | N
                 proc = _PROCESSING.match(segment, match.end())
             if proc:
                 ps = _attach_segment_meta(stream.source(a + h['end'] + proc.start(1), a + h['end'] + proc.end(1)), block_map)
-                rows[idx]['processing'] = {'value': ps['text'].strip(), 'source': ps}
+                if (match and proc.start(1) == match.end() and proc.end(1) == len(segment)
+                        and proc.group(1) in ('制','炒','炙') and idx+1 < len(herbs)
+                        and ps['normalized_range'][0] not in stream.segment_index[1]
+                        and a+boundary not in stream.segment_index[1]):
+                    rows[idx]['ambiguous_processing'] = ps
+                else:
+                    rows[idx]['processing'] = {'value': ps['text'].strip(), 'source': ps}
             if split:
                 src, proc_range, dose_ranges, gaps = split
                 ps = _attach_segment_meta(stream.source(*proc_range), block_map)
@@ -328,6 +337,8 @@ def extract_formula_rows(blocks: Iterable[Block], candidates: Sequence[dict] | N
             raw_dose = src['text'].strip()
             shown = _SHARED.sub('', raw_dose, count=1) if _SHARED.match(matched) else raw_dose
             for target in assigned:
+                if herbs[target]['end'] in fragments:
+                    continue
                 rows[target]['dose'] = {'value': '待核' if is_unsure else shown,
                                         'status': '待核' if is_unsure else '已识别',
                                         'source': src, 'shared': shared}

@@ -560,7 +560,7 @@ def _derive_page_structure(ocr: OCRResult, selected: str, *, preceding_half_leav
         add_local_suspects(ocr.blocks, formula_extraction, extraction)
         if extraction["mode"] == "rules":
             extraction["status"] = "success_with_relations" if triples else "success_no_relations"
-        extraction["rule_version"] = "formula-scope-2"
+        extraction["rule_version"] = "formula-scope-3"
     # 保存原书表结构以便 JSON 快照不可读时从 SQLite 恢复。
     formula_extraction['_printed_tables'] = [t.to_dict() for t in ocr.tables]
     return {"entities": entities, "triples": triples, "unresolved": unresolved,

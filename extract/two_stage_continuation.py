@@ -13,7 +13,7 @@ from app.schemas import Block
 from extract.formula_segments import extract_entry_scopes
 from extract.llm_extraction import extract_candidates, parse_output
 from extract.llm_validate import ValidationResult, validate_candidates, is_pronoun_formula_name
-from extract.schema import HERBS
+from extract.schema import HAN, HERBS, is_valid_formula
 from ocr.normalize import normalize_text
 
 
@@ -38,11 +38,9 @@ class ActiveFormulaAnchor:
     closed_in_prior: bool = False
 
 
-_FORMULA_TITLE_RE = re.compile(r'^(?P<name>[\u4e00-\u9fff]{2,7}?[湯汤丸散丹飲饮膏煎錠锭酒圓圆法茶餅饼露栓線线藥药油醋炙])')
+_FORMULA_TITLE_RE = re.compile(r'^(?P<name>' + HAN + r'{2,7}?[湯汤丸散丹飲饮膏煎錠锭酒圓圆法茶餅饼露栓線线藥药油醋炙])')
 _TITLE_PREFIX = re.compile(r'^[此前本原上其該该是右又凡若如或用以服入加去減减即卽每共先再更]')
 _TITLE_VERBS = re.compile(r'[\d]|水煎|煮|服|研|為末|为末|灌|送下')
-_NON_LEADING_NUMERAL = re.compile(r'[一二三四五六七八九十百千半]')
-_TITLE_DOSE_UNIT = re.compile(r'[两兩钱錢分厘釐枚片升合斤勺盏盞钟鍾盅铢銖]')
 _WEAK_SUFFIX = set('油醋藥药茶餅饼露栓線线炙')
 _INGREDIENT_PREFIX = re.compile(r'^(?:真|生|熟|無灰|无灰|好|溫|温|熱|热|米|白|醇|清|麻|薑|姜)')
 _CLOSURE = re.compile(
@@ -58,8 +56,7 @@ _DISCUSSION_START = re.compile(r'^(?:[\u4e00-\u9fff]{1,4}(?:氏|內翰|内翰|�
 
 
 def _invalid_title_body(name):
-    return bool(_TITLE_VERBS.search(name) or _NON_LEADING_NUMERAL.search(name[1:])
-                or _TITLE_DOSE_UNIT.search(name))
+    return bool(_TITLE_VERBS.search(name) or not is_valid_formula(normalize_text(name)))
 
 
 def _extended_title(blocks, index):
@@ -130,7 +127,7 @@ def resolve_active_prior_anchor(preceding_half_leaves: Iterable[HalfLeafContext]
         entries = [e for e in scopes['entries'] if not is_pronoun_formula_name(e.get('text', '')) and e.get('sources') and
                    all(s.get('block_ref') in indices for s in e['sources'])]
         if use_extended_formula_titles:
-            entries = [e for e in entries if not _TITLE_PREFIX.match(e.get('text', ''))
+            entries = [e for e in entries if (not _TITLE_PREFIX.match(e.get('text', '')) or e['text'].startswith('如'))
                        and not _invalid_title_body(e.get('text', ''))
                        and len(e.get('text', '')) >= 3]
             for i, b in enumerate(blocks):
@@ -140,6 +137,12 @@ def resolve_active_prior_anchor(preceding_half_leaves: Iterable[HalfLeafContext]
                                     'block_raw_range': [0, b.text.find(name) + len(name)]}]})
         def entry_position(e):
             return max((indices[s['block_ref']], s['block_raw_range'][1]) for s in e['sources'])
+        stops = [x['source'] for x in scopes.get('barriers', [])]
+        if stops:
+            barrier = max(map(entry_position, stops))
+            entries = [e for e in entries if entry_position(e) > barrier]
+            if not entries:
+                anchor = _inactive('unresolved_or_anonymous_entry')
         if entries:
             closure_pending = ''
             entry = max(entries, key=entry_position)
@@ -198,10 +201,13 @@ def detect_page_top_continuation(target_blocks: Iterable[Block], stage1_result: 
                   if s.get('block_ref') in indices]
     if use_extended_formula_titles:
         candidates = [(indices[s['block_ref']], 'explicit_title')
-                      for e in scopes['entries'] if not _TITLE_PREFIX.match(e.get('text', ''))
+                      for e in scopes['entries'] if (not _TITLE_PREFIX.match(e.get('text', '')) or e['text'].startswith('如'))
                       and not _invalid_title_body(e.get('text', '')) and len(e.get('text', '')) >= 3
                       for s in e.get('sources', []) if s.get('block_ref') in indices]
         candidates.extend((i, 'explicit_title') for i in range(len(ordered)) if _extended_title(ordered, i))
+    candidates.extend((indices[s['block_ref']], 'entry_barrier')
+                      for barrier in scopes.get('barriers', []) for s in barrier['source']['sources']
+                      if s['block_ref'] in indices)
     # Validated entities are useful only when the block itself looks like a title;
     # mentions embedded in prose or generic references are not boundaries.
     for entity in (stage1_result.entities if stage1_result else []):

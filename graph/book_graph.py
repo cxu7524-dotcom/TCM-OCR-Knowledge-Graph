@@ -81,6 +81,7 @@ def aggregate_graph(snapshot: dict, formulas=None, resolver: ProvenanceResolver 
     pages = {item['page'].get('page_id', ''): item for item in snapshot.get('pages', [])}
     nodes, links, conflicts = {}, {}, []
     triple_doses = {}
+    book_entries = set()
 
     def node(name, typ, scope):
         key = (typ, align_norm(name), scope if typ == '剂量' else 'vocabulary')
@@ -172,6 +173,9 @@ def aggregate_graph(snapshot: dict, formulas=None, resolver: ProvenanceResolver 
             scope = _identifier(pid, 'formula', [item['page'].get('book_id'), eid])
             if item.get("book_scope"):
                 blocks = resolver.blocks
+            scoped = item.get('book_scope') and entry.get('entry_status') == '已确认'
+            if scoped:
+                book_entries.add((item['page'].get('book_id'), eid))
             name = entry.get('name', {})
             if not _trusted(name, blocks):
                 continue
@@ -187,6 +191,10 @@ def aggregate_graph(snapshot: dict, formulas=None, resolver: ProvenanceResolver 
                     continue
                 qualifier = row.get('qualifier', '')
                 qev = row.get('qualifier_evidences', [])
+                qfield = row.get('qualifier_field') or dict(value=qualifier, status='已识别',
+                                                           source={'sources': qev}, evidences=qev)
+                if scoped and qualifier and not _trusted(qfield, blocks):
+                    continue
                 ev = name.get('evidences', []) + herb.get('evidences', []) + qev
                 add(name['value'], '方剂', herb['value'], '药材', '组成', qualifier, scope, row_pid, ev, row, eid,
                     processing.get('value', '') if _trusted(processing, blocks) else '',
@@ -201,7 +209,6 @@ def aggregate_graph(snapshot: dict, formulas=None, resolver: ProvenanceResolver 
                         processing.get('value', '') if _trusted(processing, blocks) else '',
                         fields=(herb, dose, processing, row.get('qualifier_field', {})), head_fields=(herb,), tail_fields=(dose,))
                     # 有条件或炮制时，也必须有可核验的直接字段证据。
-                    qfield = row.get('qualifier_field') or {'value': qualifier, 'status': '已识别', 'source': {'sources': qev}, 'evidences': qev}
                     if ((not qualifier or _trusted(qfield, blocks)) and
                             (not processing.get('value') or _trusted(processing, blocks))):
                         key = (align_norm(herb['value']), align_norm(processing.get('value', '')), align_norm(qualifier))
@@ -209,10 +216,11 @@ def aggregate_graph(snapshot: dict, formulas=None, resolver: ProvenanceResolver 
             for fact in entry.get('facts', []):
                 evidence = fact.get('evidences', [])
                 fact_pid = next((e.get('page_id') for e in evidence if e.get('page_id') in pages), pid)
-                if evidence and (fact_pid != pid or name.get('curated')):
+                if evidence and (scoped or fact_pid != pid or name.get('curated')):
                     add(name['value'], '方剂', fact['value'], fact['relation'], fact['relation'],
                         fact.get('qualifier', ''), scope, fact_pid,
-                        name.get('evidences', []) + fact.get('subject_evidences', []) + evidence + fact.get('condition_evidences', []), fact, eid,
+                        name.get('evidences', []) + fact.get('subject_evidences', []) + evidence + fact.get('condition_evidences', []),
+                        fact.get('raw_record', fact) if scoped else fact, eid,
                         fields=(name,), head_fields=(name,))
             for (herb, processing, qualifier), rows in doses.items():
                 if len({align_norm(r['dose']['value']) for r in rows}) > 1:
@@ -230,8 +238,10 @@ def aggregate_graph(snapshot: dict, formulas=None, resolver: ProvenanceResolver 
             if not head or not tail or not relation:
                 continue
             eid = rec.get('entry_id', '')
-            if item.get("book_scope") and eid and relation in ("组成", "剂量"):
-                # 已在整书方表中按字段证据生成，避免几何位置不同导致重复边。
+            if item.get('book_scope') and eid and (
+                    relation in ('组成', '剂量') or
+                    (relation in ('主治', '功效', '禁忌') and (item['page'].get('book_id'), eid) in book_entries)):
+                # 整书已按方题和逐段证据生成，不能从客体所在页再次生成另一条边。
                 continue
             ev = []
             for field in ('subject_evidence', 'relation_evidence', 'condition_evidence'):

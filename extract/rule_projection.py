@@ -8,8 +8,11 @@ from dataclasses import replace
 from app.schemas import Entity, Triple, source_hash_of
 from ocr.normalize import find_normalized_spans, normalize_text
 from .formula_card_adapter import build_formula_extraction_from_records, derive_graph_from_records
-from .formula_segments import _Stream
-from .formula_rows import _SHARED
+from .formula_segments import _Stream, _starts
+from .entry_regions import annotate
+from .herb_match import describe
+from .herb_slots import unknown_candidates
+from .formula_rows import _SHARED, _PROCESSING
 from .rule_scope import entry_id, equivalent, evidence
 
 
@@ -65,6 +68,46 @@ def _audit(t, reason):
     return dict(reason=reason, page_id=t.page_id, line_id=t.line_id, quote=t.quote,
                 bbox=t.bbox, entry_id=t.entry_id, source_hash=t.source_hash,
                 relation=t.relation, tail=t.tail, evidence=t.relation_evidence)
+
+
+def _addition_processing(stream, row):
+    # 条件加味投影只有组成/剂量边，炮制不在三元组内。仅取末味紧邻的同列原文。
+    if row.get('processing') or row.get('role') != 'addition':
+        return
+    dose = row.get('dose') or {}
+    if dose.get('status') != '已识别' or not dose.get('source'):
+        return
+    a,b = dose['source']['normalized_range']
+    h = row['herb']['source']['normalized_range'][1]
+    if h > a or stream.norm[h:a] not in ('', '各', '俱'):
+        return
+    part = next((p for p in stream.parts if p['start'] <= h < b < p['end']), None)
+    if not part:
+        return
+    proc = _PROCESSING.match(stream.norm, b, part['end'])
+    if proc and (proc.end() == part['end'] or stream.norm[proc.end()] in '，。、；若如'):
+        src = stream.source(*proc.span(1))
+        row['processing'] = dict(value=src['text'], source=src)
+
+
+def _sync_addition_flags(stream, rows):
+    # 加味边只传量值。仅回填已绑定同一量、同一条件、同一方的共用标志。
+    # 不改变任何药名、量值或分组成员。
+    by_source = defaultdict(list)
+    for row in rows:
+        dose = row.get('dose') or {}
+        condition = (row.get('condition') or {}).get('source')
+        if (row.get('role') != 'addition' or dose.get('status') != '已识别'
+                or not condition or not dose.get('source')):
+            continue
+        by_source[tuple(condition['normalized_range']), tuple(dose['source']['normalized_range'])].append(row)
+    for (_, (a,b)), linked in by_source.items():
+        if len(linked) < 2:
+            continue
+        last = max(r['herb']['source']['normalized_range'][1] for r in linked)
+        if last < a and _SHARED.fullmatch(stream.norm[last:a]):
+            for r in linked:
+                r['dose'].update(shared=True, shared_evidence=stream.source(last,b))
 
 
 def _project_current(blocks, extraction, triples, unresolved):
@@ -161,6 +204,7 @@ def _project_current(blocks, extraction, triples, unresolved):
                 row["dose"] = current if current.get("status") == "待核" else _pending(herb, "剂量文字待核")
         elif current.get("status") not in {"原文未载", "待核"}:
             row["dose"] = _pending(herb, "缺少可确认的剂量关系")
+        _addition_processing(stream, row)
         f["rows"].append(row)
         keep.append(t)
 
@@ -171,6 +215,7 @@ def _project_current(blocks, extraction, triples, unresolved):
     for (eid, pos), row in seeds.items():
         if row["herb"]["status"] == "待核" and (eid, pos) not in blocked:
             row["occurrence_id"] = "occ-" + source_hash_of(eid, *pos)
+            row.setdefault("role", "base")
             groups[eid]["rows"].append(row)
 
     result = list(anonymous)
@@ -178,6 +223,7 @@ def _project_current(blocks, extraction, triples, unresolved):
         if not f["rows"]:
             continue
         f["rows"].sort(key=lambda r: r["herb"]["source"]["normalized_range"][0])
+        _sync_addition_flags(stream, f["rows"])
         sources = [r[k]["source"] for r in f["rows"] for k in ("herb", "dose", "processing", "condition")
                    if (r.get(k) or {}).get("source")]
         a = min(s["normalized_range"][0] for s in sources)
@@ -190,10 +236,93 @@ def _project_current(blocks, extraction, triples, unresolved):
     return keep
 
 
+def _retain_entries(ocr, formulas, entities, triples, unresolved):
+    """可靠题名独立成条。没有药味时只提供原文和解析状态，不产生药材事实。"""
+    stream = _Stream(ocr.blocks)
+    by_line = {b.line_id: b for b in ocr.blocks}
+    indexed = {f.get("entry_id"): f for f in formulas}
+    for start in _starts(stream):
+        title = stream.source(start["start"], start["end"])
+        if not start["name_norm"]:
+            for f in formulas:
+                if not f.get("name") and _position(f["start_cue"]) == _position(title):
+                    eid = entry_id("", evidence(title, by_line))
+                    f.update(entry_id=eid, entry_status="无名方")
+                    for row in f["rows"]:
+                        row["occurrence_id"] = "occ-" + source_hash_of(eid, *_position(row["herb"]["source"]))
+            continue
+        proof = evidence(title, by_line)
+        eid = entry_id(title["text"], proof)
+        f = indexed.get(eid)
+        b = by_line[proof[0]["line_id"]]
+        uncertain = any(0 < by_line[x["line_id"]].conf < .7 or
+                        x["mapping_precision"] not in ("exact", "aligned") for x in title["sources"])
+        if uncertain or f and f["name_field"]["status"] == "待核":
+            if f:
+                f["entry_status"] = "待核"
+            continue
+        if not f:
+            f = dict(entry_id=eid, page_id=ocr.page_id, name_status="有名方", name=title,
+                     name_field=_field(title), start_cue=title, context=title, rows=[],
+                     composition=stream.source(start["end"], start["end"]), continuation="未见续页迹象")
+            formulas.append(f)
+        f["entry_status"] = "已确认"
+        f["title_decision"] = dict(kind="已确认新方题", reason=start["reason"],
+                                   dictionary=start["dictionary"], source=title)
+        f["attributes"] = [dict(kind=t.relation, value=t.tail, evidence=t.relation_evidence)
+                           for t in triples if t.entry_id == eid and t.relation in ("主治", "功效")]
+        if not any(e.type == "方剂" and e.entry_id == eid for e in entities):
+            name = title["text_norm"]
+            entities[:] = [e for e in entities if not (
+                e.type == "方剂" and not e.entry_id and e.line_id == b.line_id and
+                equivalent(e.name) == equivalent(name))]
+            entities.append(Entity(page_id=b.page_id, line_id=b.line_id, block_ref=b.block_ref,
+                bbox=b.bbox, source_hash=b.source_hash, quote=b.text, evidence=proof,
+                name=name, value=name, type="方剂", entry_id=eid, is_demo=ocr.is_demo, extractor="rules"))
+    formulas.sort(key=lambda f: f["start_cue"]["normalized_range"][0])
+    for f in formulas:
+        for row in f["rows"]:
+            row["herb"]["match"] = describe(row["herb"])
+    annotate(stream, formulas)
+    for f in formulas:
+        if f.get("entry_status") != "已确认":
+            continue
+        pending = list(unknown_candidates(stream, f))
+        for row in f['rows']:
+            src = row.pop('ambiguous_processing', None)
+            if src:
+                loc = src['sources'][0]
+                pending.append(dict(kind='炮制归属待核', entry_id=f['entry_id'], source=src,
+                                    line_id=loc['line_id'], block_ref=loc['block_ref'], page_id=ocr.page_id,
+                                    quote=src['text'], reason='缺少轨道，量后炮制与后味前缀均可能'))
+        unresolved.extend(pending)
+        if f["rows"]:
+            f["parse_status"] = ("药味部分待核" if pending or f.get("unparsed_composition") or any(
+                r["herb"]["status"] == "待核" or r["dose"]["status"] == "待核" for r in f["rows"])
+                else "药味解析完成")
+            continue
+        passage = f["entry_source"]
+        f["context"] = passage
+        if f.get("unparsed_composition"):
+            f.update(parse_status="配伍原文待解析", composition=f["unparsed_composition"],
+                     parse_reason="原文有配伍结构，未识别到可靠药味")
+        elif passage["normalized_range"][1] == len(stream.norm) and not any(
+                r["kind"] in ("服法", "制法", "条件加减", "医家评注") for r in f["semantic_regions"]):
+            f.update(parse_status="疑似续页", continuation="可能续页", parse_reason="页尾尚无可靠配伍")
+        else:
+            f.update(parse_status="未发现可靠配伍", parse_reason="本条没有可确认的药味行")
+        src = f["start_cue"]["sources"][0]
+        unresolved.append(dict(kind="配伍待核", entry_id=f["entry_id"], line_id=src["line_id"],
+                               block_ref=src["block_ref"], page_id=ocr.page_id, quote=src["text"],
+                               source=f["start_cue"], passage=passage, reason=f["parse_reason"]))
+
+
 def reconcile_formulas(ocr, extraction, meta, entities, triples, unresolved, prior):
     """在当前页二审之后才加入前页锚点，不把前页原文发送给单页复核模型。"""
     from .rule_continuation import rule_continuation_records
     triples = _project_current(ocr.blocks, extraction, triples, unresolved)
+    if meta.get("mode") == "rules":
+        _retain_entries(ocr, extraction["formulas"], entities, triples, unresolved)
     formulas, herbs, audit = rule_continuation_records(ocr.blocks, prior)
     unresolved.extend(audit)
     if herbs:

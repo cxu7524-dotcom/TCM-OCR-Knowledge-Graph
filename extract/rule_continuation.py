@@ -13,7 +13,8 @@ from app.schemas import Block, Entity, Triple, source_hash_of
 from extract.formula_card_adapter import derive_graph_from_records
 from extract.formula_card_extraction import EvidenceSpan, FormulaInstanceRecord, SharedHerbRecord
 from extract.formula_rows import _DOSE, _PROCESSING, _SHARED
-from extract.formula_segments import _herb_hits, extract_entry_scopes, addition_start, _ADD
+from extract.entry_regions import body_start, PREP, content_end
+from extract.formula_segments import _Stream, _herb_hits, extract_entry_scopes, addition_start, _ADD
 from extract.llm_validate import is_administration_dose_context, is_corrupted_dose_text
 from extract.two_stage_continuation import (
     HalfLeafContext, detect_page_top_continuation, resolve_active_prior_anchor,
@@ -25,7 +26,7 @@ from ocr.normalize import find_normalized_spans, normalize_text
 # or an explicit reference to the preceding recipe before treating it as a cue.
 _SEPARATOR = re.compile(r'[\s，,、：:（）()]+')
 _LENGTH = re.compile(r'[一二三四五六七八九十半\d]+寸半?')
-_STOP = re.compile(r'卷|又方|又一方|右(?:作|为|細|细|用|以)|上为|共为|每服|每用|水煎|酒煎|引加|研末|[。；;]')
+_STOP = re.compile(r'卷|又方|又一方|右(?:作|为|細|细|用|以)|上为|共为|每服|每用|[。；;]|' + PREP.pattern)
 _NEGATED = re.compile(r'(?:不|勿|禁|忌|不可|不宜|不得|不须|不須|莫)$')
 
 
@@ -52,8 +53,10 @@ def _span(block, start, end):
 def _leading(blocks, anchor):
     """Preserve the prefix when the last continuation and a new title share a block."""
     positions = {b.block_ref: i for i, b in enumerate(blocks)}
+    scopes = extract_entry_scopes(blocks)
+    starts = scopes['entries'] + [b['source'] for b in scopes['barriers']]
     boundaries = [(positions[s['block_ref']], s['block_raw_range'][0])
-                  for e in extract_entry_scopes(blocks)['entries'] for s in e['sources']
+                  for e in starts for s in e['sources']
                   if s['block_ref'] in positions]
     if boundaries:
         i, start = min(boundaries)
@@ -81,7 +84,7 @@ def _read_list(blocks, formula, closed, *, offset=0):
         text = normalize_text(block.text)
         if len(text) != len(block.text):
             break  # do not guess character offsets
-        hits = {p: p + len(h) for p, h in _herb_hits(text)}
+        hits = {p: p + len(h) for p, h in _herb_hits(text, composition=True, stream=_Stream([block]))}
         pos = offset if i == 0 else 0
         while pos < len(text):
             if sep := _SEPARATOR.match(text, pos):
@@ -136,9 +139,6 @@ def _read_list(blocks, formula, closed, *, offset=0):
             if end is None and text[pos] in '正真' and pos + 1 in hits:
                 end = hits[pos + 1]
             if end is not None:
-                # Keep explicit plant parts, never consume the next herb.
-                if end < len(text) and text[end] in '叶肉仁' and end not in hits:
-                    end += 1
                 span = _span(block, pos, end)
                 qualifier = condition.quote if condition else ''
                 herb = SharedHerbRecord(
@@ -189,7 +189,8 @@ def local_addition_edges(stream, entries, is_demo):
         if len(title['sources']) != 1:
             continue
         limit = entries[i+1]['normalized_range'][0] if i+1 < len(entries) else len(stream.norm)
-        begin = title['normalized_range'][1]
+        begin = body_start(stream, title['normalized_range'][1])
+        limit = content_end(stream, begin, limit)
         start = addition_start(stream, begin, limit)
         fixed = _ADD.match(stream.norm, begin, limit)
         if fixed and fixed.group('fixed'):

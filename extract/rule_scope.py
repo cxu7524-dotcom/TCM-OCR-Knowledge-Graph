@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import replace
 
 from app.schemas import Entity, Triple, source_hash_of
 from ocr.normalize import find_normalized_spans, normalize_text
-from .formula_segments import EQUIV, _FOLD
-from .schema import DISEASES, EFFECT_WORDS
+from .formula_segments import EQUIV, _FOLD, addition_start
+from .entry_regions import PREP, body_start, content_end, unparsed_start
+from .schema import DISEASES, EFFECT_WORDS, PROCESSING_TERMS
 
 _EQ = str.maketrans(EQUIV)
 
@@ -85,8 +87,11 @@ def _attributes(stream, entries, groups, block_map, is_demo):
                   for g in groups if g.get("name")}
     for n, title in enumerate(entries):
         a, b = title["normalized_range"]
+        b = body_start(stream, b)
         end = entries[n+1]["normalized_range"][0] if n+1 < len(entries) else len(stream.norm)
-        end = min(end, first_herb.get(a, end), b+240)
+        limit = min(content_end(stream, b, end), first_herb.get(a, end), b+240)
+        prep = PREP.search(stream.norm, b, limit)
+        end = unparsed_start(stream, b, prep.start() if prep else limit)
         if b >= end:
             continue
         text = stream.norm[b:end]
@@ -134,11 +139,26 @@ def bind_page(stream, entries, groups, triples, is_demo):
         return triples
     blocks = {p["block"].line_id: p["block"] for p in stream.parts}
     raw_start = {p["block"].line_id: p["raw_start"] for p in stream.parts}
-    anchors = []
+    anchors, limits = [], []
     for title in entries:
         proof = evidence(title, blocks)
         anchors.append((title["sources"][0]["raw_range"][0], equivalent(title["text"]),
                         entry_id(title["text"], proof), proof))
+        begin = body_start(stream, title["normalized_range"][1])
+        stop = content_end(stream, begin, len(stream.norm))
+        addition = addition_start(stream, begin, stop)
+        base_end = stop if addition is None else addition
+        prep = PREP.search(stream.norm, begin, base_end)
+        limits.append((stream.raw_pos(begin), stream.raw_pos(stop),
+                       stream.raw_pos(prep.start() if prep else base_end)))
+    positions = [a[0] for a in anchors]
+    names = {a[1] for a in anchors}
+
+    def inside(proof, a, z):
+        return bool(proof) and all(e["line_id"] in raw_start and
+            a <= raw_start[e["line_id"]] + e["start"] < raw_start[e["line_id"]] + e["end"] <= z
+            for e in proof)
+
     extra = list(_attributes(stream, entries, groups, blocks, is_demo))
     replaced = {(t.entry_id, t.relation) for t in extra}
     result = []
@@ -163,9 +183,19 @@ def bind_page(stream, entries, groups, triples, is_demo):
         else:
             result.append(t)
             continue
-        anchor = next((item for item in reversed(anchors) if item[0] <= pos), None)
-        if t.relation in {"主治", "功效"} and any(equivalent(t.head) == item[1] for item in anchors):
-            if not anchor:
+        index = bisect_right(positions, pos) - 1
+        anchor = anchors[index] if index >= 0 else None
+        if anchor:
+            begin, stop, base_end = limits[index]
+        if t.relation in {"组成", "剂量"} and target:
+            if (not anchor or not inside(target, begin, base_end)
+                    or t.relation == "剂量" and not inside(t.relation_evidence, begin, base_end)
+                    or t.relation == "组成" and (not t.subject_evidence or equivalent(t.head) != anchor[1] or
+                       t.subject_evidence[0]["block_ref"] != anchor[3][0]["block_ref"] or
+                       t.subject_evidence[0]["start"] != anchor[3][0]["start"])):
+                continue
+        if t.relation in {"主治", "功效", "禁忌"} and equivalent(t.head) in names:
+            if not anchor or not inside(target, begin, stop):
                 continue
             if target and anchor[3][0]["block_ref"] == target[0]["block_ref"] and pos < anchor[0] + len(anchor[1]):
                 continue
@@ -185,6 +215,7 @@ def bind_entities(items, triples, blocks):
     """补齐已定位的关系端点，保留未参与关系的候选实体。"""
     by_line = {(b.page_id, b.line_id): b for b in blocks if hasattr(b, "line_id")}
     endpoints = defaultdict(list)
+    verified_herbs = defaultdict(list)
     for t in triples:
         if not t.entry_id:
             continue
@@ -195,6 +226,9 @@ def bind_entities(items, triples, blocks):
         for kind, name, locs in zip(kinds[t.relation], (t.head, t.tail), (t.subject_evidence, t.relation_evidence)):
             if not locs:
                 continue
+            if kind == "药材":
+                for e in locs:
+                    verified_herbs[e["block_ref"]].append((e["start"], e["end"]))
             key = (t.page_id, locs[0]["line_id"], kind, equivalent(name))
             def coordinates(proof):
                 return [(s["block_ref"], s["start"], s["end"]) for s in proof]
@@ -219,6 +253,24 @@ def bind_entities(items, triples, blocks):
             continue
         if item.type == "方剂" and any(item.name.endswith(name) for name in known):
             continue
+        # 独立药材在同一列的方题、方歌中可重复出现。逐处保留，不借用方条身份。
+        if not item.evidence and item.type in {"药材", "剂量", "方剂"}:
+            block = by_line[item.page_id, item.line_id]
+            spans = find_normalized_spans(block.text, item.name)
+            if spans:
+                for raw, a, z in spans:
+                    # 同一个物理位置服从已有关系端点。完整词中的较短片段、炮制残片不再单列。
+                    if item.type == "药材" and any(
+                        (x <= a and z <= y)
+                        or (a < x and z == y and normalize_text(block.text[a:x]) in PROCESSING_TERMS)
+                        or (item.extractor == "rules_dose_ctx"
+                         and x < z and a < y)
+                        for x, y in verified_herbs[block.block_ref]):
+                        continue
+                    proof = dict(page_id=item.page_id, line_id=item.line_id, block_ref=block.block_ref,
+                                 quote=raw, start=a, end=z, source_hash=block.source_hash, bbox=list(block.bbox))
+                    result.append(replace(item, evidence=[proof]))
+                continue
         result.append(item)
     for (pid, lid, kind, _), refs in endpoints.items():
         b = by_line[(pid, lid)]

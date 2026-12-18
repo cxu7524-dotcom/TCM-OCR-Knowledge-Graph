@@ -25,18 +25,9 @@ from ocr.normalize import normalize_text
 
 _TRANS = str.maketrans(EQUIV)
 
-# 通用制法/服法边界（比 formula_segments._STOP 多认无剂量的「水搗碎温服」「共爲細末」等）
-PREP = re.compile(
-    r"(?:"
-    # 引药边界：与 extract/formula_segments.py::_STOP 同义（不加引 / 引加），
-    # 语义是「基本配伍到此结束，后面是引药与服法」。必须排在剂型/煎法之前，
-    # 否则「引加生薑二錢…水煎熱服」会一路读到「水煎」才截断，把引药并进基本组成。
-    r"不加引|引加"
-    r"|(?:米湯|米汤|薑湯|姜汤|童便|井水|甘瀾水|甘澜水|東流水|东流水|長流水|长流水|水|酒)(?:[一二三四五六七八九十\d]+[钟鍾盏盞升合碗杯]?)?[^钱錢。，]{0,4}(?:搗|捣|研|磨|煎|煮|熬|調|调)"
-    r"|(?:搗|捣)碎|(?:研|磨)(?:[为為爲])?末|(?:[为為爲])末"
-    r"|每服|空心服|食[前后]服|(?:温|溫|熱|热|冷|凉|涼)服|煎服|(?:水|酒)煎[^钱錢]{0,4}服"
-    r"|(?:右|上)[为為爲]|(?:右|上)(?:件|味)|共[为為爲捣搗]|共.{0,1}(?:細|细)末"
-    r")")
+from .entry_regions import PREP, content_end
+from .herb_match import excluded
+
 
 def _prep_boundary(stream: _Stream, begin: int, limit: int) -> Dict[str, Any] | None:
     """在 [begin, limit) 内找最早的制法/服法位置（字符级）。"""
@@ -67,10 +58,12 @@ def _evidence(source: dict) -> List[Dict[str, Any]]:
             for s in source["sources"]]
 
 
-def _scan_herbs(stream: _Stream, begin: int, end: int) -> List[Dict[str, Any]]:
+def _scan_herbs(stream: _Stream, begin: int, end: int, *, composition=False) -> List[Dict[str, Any]]:
     """与表格在同一规范化文本上扫描，不因药名跨列而改变匹配结果。"""
     out = []
-    for pos, name in _herb_hits(stream.norm[begin:end]):
+    for pos, name in _herb_hits(stream.norm[begin:end], composition=composition, stream=stream, offset=begin):
+        if excluded(stream, begin+pos, fallback=not composition):
+            continue
         source = stream.source(begin + pos, begin + pos + len(name))
         out.append({"herb": normalize_text(name).translate(_TRANS), "evidence": _evidence(source)})
     return out
@@ -82,15 +75,17 @@ def extract_composition(blocks: Iterable[Block], is_demo: bool = False) -> Dict[
     if not items:
         return {"page_id": "", "segments": [], "relations": [], "pending": []}
     stream = _Stream(items)
-    starts = [s for s in _starts(stream) if s["name_norm"]
-              and not s["name_norm"].startswith(('论曰', '論曰'))]
+    starts = _starts(stream)
     segments: List[Dict[str, Any]] = []
     relations: List[Triple] = []
     pending: List[Dict[str, Any]] = []
 
     for idx, s in enumerate(starts):
-        begin = s["end"]
+        if not s["name_norm"]:
+            continue
+        begin = s["body_start"]
         limit = starts[idx + 1]["start"] if idx + 1 < len(starts) else len(stream.norm)
+        limit = content_end(stream, begin, limit)
         if _DERIVATIVE.match(stream.norm[begin:limit]):
             continue
         derivative = False
@@ -119,7 +114,7 @@ def extract_composition(blocks: Iterable[Block], is_demo: bool = False) -> Dict[
             end = addition
         name_src = stream.source(s["start"], s["end"])
         title = name_src["text"]
-        herbs = _scan_herbs(stream, begin, end) if end > begin else []
+        herbs = _scan_herbs(stream, begin, end, composition=bool(span)) if end > begin else []
         seg_blocks = sorted({s["line_id"] for h in herbs for s in h["evidence"]})
         segments.append({"index": idx, "title": title, "title_source": name_src,
                          "title_start": s["start"], "title_end": s["end"],

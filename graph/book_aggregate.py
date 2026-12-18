@@ -834,6 +834,44 @@ def _apply_continuations(groups, hints, curations, resolver, snapshot):
             break
 
 
+def _book_entry_facts(entry, original_name, facts, resolver):
+    """整书方题按出现位置确认。主治等客体可能跨列、跨半叶。"""
+    from app.schemas import align_norm
+    pid = entry['page_id']
+    title = [(e['page_id'], e['block_ref'], e.get('block_raw_range'))
+             for e in entry['name']['evidences'] if e.get('scope') == 'field']
+    bounds = {(s.get('page_id'), s.get('block_ref')): s['block_raw_range']
+              for s in (entry.get('entry_source') or {}).get('sources', []) if s.get('block_raw_range')}
+
+    def verified(value, proof):
+        parts = resolver.resolve(pid, proof, scope='field')
+        if not proof or len(parts) != len(proof):
+            return []
+        for part in parts:
+            left, right = part.get('start'), part.get('end')
+            if type(left) is not int or type(right) is not int:
+                return []
+            key = (part['page_id'], part['block_ref'])
+            if bounds and (key not in bounds or left < bounds[key][0] or right > bounds[key][1]):
+                return []
+            part['block_raw_range'] = [left, right]
+        field = dict(value=value, status='已识别', source=parts, evidences=parts)
+        return parts if _trusted(field, resolver.blocks) else []
+
+    for fact in facts:
+        if align_norm(fact.get('head')) != align_norm(original_name):
+            continue
+        subject = verified(original_name, fact.get('subject_evidence'))
+        if not subject or [(s['page_id'], s['block_ref'], s['block_raw_range']) for s in subject] != title:
+            continue
+        ev = verified(fact.get('tail'), fact.get('relation_evidence'))
+        qualifier = fact.get('qualifier', '')
+        condition = verified(qualifier, fact.get('condition_evidence')) if qualifier else []
+        if ev and (not qualifier or condition):
+            yield dict(relation=fact['relation'], value=fact['tail'], qualifier=qualifier, evidences=ev,
+                       subject_evidences=subject, condition_evidences=condition, raw_record=deepcopy(fact))
+
+
 def aggregate_formulas(snapshot: dict, resolver: ProvenanceResolver | None = None, curations: list[dict] | None = None, hints: list[dict] | None = None) -> list[dict]:
     """汇总范围快照中的原书表与正文方条，保留独立配伍及可核验来源。"""
     from app.schemas import align_norm
@@ -841,6 +879,15 @@ def aggregate_formulas(snapshot: dict, resolver: ProvenanceResolver | None = Non
     resolver = resolver or ProvenanceResolver(snapshot)
     if curations is None:
         curations = prepare_curations(snapshot)
+    # 整书快照按关系来源页存放三元组，按方题来源页存放方条。
+    book_facts = {}
+    for item in snapshot.get('pages', []):
+        if item.get('book_scope'):
+            for obj in item.get('triples', []):
+                fact = _record(obj)
+                if fact.get('entry_id') and fact.get('relation') in ('主治', '功效', '禁忌'):
+                    key = (item['page'].get('book_id'), fact['entry_id'])
+                    book_facts.setdefault(key, []).append(fact)
     groups = {}
     page_indexes = {}
     for item in snapshot.get('pages', []):
@@ -859,16 +906,24 @@ def aggregate_formulas(snapshot: dict, resolver: ProvenanceResolver | None = Non
         entries = _printed_entries(item, tables, resolver)
         extraction = item.get('formula_extraction') or {}
         for index, formula in enumerate(extraction.get('formulas') or []):
-            if not formula.get('rows'):
+            # 整书规则已独立确认方题。可回查的条目不依赖药味解析成功。
+            named = (item.get('book_scope') and formula.get('entry_status') == '已确认'
+                     and formula.get('entry_id'))
+            title = _field(formula.get('name_field'), pid, resolver)
+            if not formula.get('rows') and not (named and _trusted(title, resolver.blocks)):
                 continue
-            entry = {'name': _field(formula.get('name_field'), pid, resolver),
+            entry = {'name': title,
                      'composition': [{key: _field(row.get(key), pid, resolver)
                                       for key in ('herb', 'dose', 'processing')}
-                                     for row in formula['rows']],
+                                     for row in formula.get('rows') or []],
                      'raw_records': [{'source_type': '正文抽取', 'formula': deepcopy(formula)}],
                      '_identity': ['text', index, formula.get('start_cue'), formula.get('composition')],
                      'evidences': resolver.resolve(pid, formula.get('context') or formula.get('composition'), scope='context')}
-            for row, original in zip(entry['composition'], formula['rows']):
+            if named:
+                entry.update({k: deepcopy(formula[k]) for k in
+                              ('entry_id', 'entry_status', 'entry_source', 'parse_status', 'semantic_regions')
+                              if k in formula})
+            for row, original in zip(entry['composition'], formula.get('rows') or []):
                 if item.get("book_scope"):
                     row.update(source_page_id=original.get("source_page_id", pid),
                                source_page_no=original.get("source_page_no"), role=original.get("role", "base"),
@@ -878,6 +933,9 @@ def aggregate_formulas(snapshot: dict, resolver: ProvenanceResolver | None = Non
                     row['qualifier'] = qualifier
                     row['qualifier_evidences'] = evidence
                     row['_qualifier_field'] = field
+                    if named:
+                        # 图谱也需核验条件的原始状态，不能将待核条件默认成已确认。
+                        row['qualifier_field'] = field
             matches_printed = _same_as_printed(formula, tables, blocks)
             matches = [e for e in entries if matches_printed
                        and e['raw_records'][0]['source_type'] == '原书表格'
@@ -894,7 +952,7 @@ def aggregate_formulas(snapshot: dict, resolver: ProvenanceResolver | None = Non
                 entries.append(entry)
         for entry in entries:
             identity = entry.pop('_identity')
-            entry_id = _identifier(pid, 'entry', identity)
+            entry_id = entry.get('entry_id') or _identifier(pid, 'entry', identity)
             name = entry['name']
             original_name = name['value']
             _apply_formula_edits(entry, entry_id, pid, blocks, curations)
@@ -913,6 +971,11 @@ def aggregate_formulas(snapshot: dict, resolver: ProvenanceResolver | None = Non
             if trusted and name['value'] not in group['aliases']:
                 group['aliases'].append(name['value'])
             group['entries'].append(entry)
+            if item.get('book_scope') and entry.get('entry_status') == '已确认':
+                if trusted:
+                    facts = book_facts.get((page.get('book_id'), entry_id), ())
+                    entry['facts'] = list(_book_entry_facts(entry, original_name, facts, resolver))
+                continue
             # 实体锚点必须与该条方名的直接来源重合，再按锚点取事实。
             refs = {e.get('block_ref') for e in name['evidences'] if e.get('scope') == 'field' and e.get('block_ref')}
             anchors = set()

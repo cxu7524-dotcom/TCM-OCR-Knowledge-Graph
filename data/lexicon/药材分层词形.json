@@ -1,0 +1,1085 @@
+{
+  "version": "2.0.3",
+  "terms": [
+    {
+      "form": "曼陀罗子",
+      "canonical": "曼陀罗子",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，果实、种子类，第160项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "猪牙皂",
+      "canonical": "猪牙皂",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，果实、种子类，第166项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "楮实子",
+      "canonical": "楮实子",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，果实、种子类，第173项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "蓖麻子",
+      "canonical": "蓖麻子",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，果实、种子类，第180项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "马鞭草",
+      "canonical": "马鞭草",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第17项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "天仙藤",
+      "canonical": "天仙藤",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第18项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "天名精",
+      "canonical": "天名精",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第19项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "天胡荽",
+      "canonical": "天胡荽",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第21项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "乌蔹莓",
+      "canonical": "乌蔹莓",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第32项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "半枝莲",
+      "canonical": "半枝莲",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第46项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "地耳草",
+      "canonical": "地耳草",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第48项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "地锦草",
+      "canonical": "地锦草",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第49项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "百蕊草",
+      "canonical": "百蕊草",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第52项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "寻骨风",
+      "canonical": "寻骨风",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第57项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "连钱草",
+      "canonical": "连钱草",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第65项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "鸡骨草",
+      "canonical": "鸡骨草",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第69项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "虎耳草",
+      "canonical": "虎耳草",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第73项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "金沸草",
+      "canonical": "金沸草",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第78项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "肿节风",
+      "canonical": "肿节风",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第82项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "铁苋菜",
+      "canonical": "铁苋菜",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第102项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "积雪草",
+      "canonical": "积雪草",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第104项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "酢浆草",
+      "canonical": "酢浆草",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第122项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "筋骨草",
+      "canonical": "筋骨草",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第126项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "蜀羊泉",
+      "canonical": "蜀羊泉",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，全草类，第130项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "木芙蓉花",
+      "canonical": "木芙蓉花",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，花类，第5项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "闹羊花",
+      "canonical": "闹羊花",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，花类，第32项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "厚朴花",
+      "canonical": "厚朴花",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，花类，第33项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "木芙蓉叶",
+      "canonical": "木芙蓉叶",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，叶类，第3项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "石楠叶",
+      "canonical": "石楠叶",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，叶类，第8项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "关黄柏",
+      "canonical": "关黄柏",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，皮类，第9项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "丁公藤",
+      "canonical": "丁公藤",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，藤、木、茎枝类，第1项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "大血藤",
+      "canonical": "大血藤",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，藤、木、茎枝类，第4项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "川木通",
+      "canonical": "川木通",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，藤、木、茎枝类，第5项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "鸡矢藤",
+      "canonical": "鸡矢藤",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，藤、木、茎枝类，第25项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "鬼箭羽",
+      "canonical": "鬼箭羽",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，藤、木、茎枝类，第36项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "铁皮石斛",
+      "canonical": "铁皮石斛",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，藤、木、茎枝类，第40项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "透骨草",
+      "canonical": "透骨草",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，藤、木、茎枝类，第41项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "宽筋藤",
+      "canonical": "宽筋藤",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，藤、木、茎枝类，第43项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "槲寄生",
+      "canonical": "槲寄生",
+      "category": "植物",
+      "layer": "general",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，藤、木、茎枝类，第56项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "白螺蛳壳",
+      "canonical": "白螺蛳壳",
+      "category": "动物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，动物类，第16项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "虫白蜡",
+      "canonical": "虫白蜡",
+      "category": "动物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，动物类，第19项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "青娘虫",
+      "canonical": "青娘虫",
+      "category": "动物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，动物类，第29项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "金钱白花蛇",
+      "canonical": "金钱白花蛇",
+      "category": "动物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，动物类，第31项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "鱼脑石",
+      "canonical": "鱼脑石",
+      "category": "动物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，动物类，第32项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "蚕茧壳",
+      "canonical": "蚕茧壳",
+      "category": "动物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，动物类，第45项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "紫梢花",
+      "canonical": "紫梢花",
+      "category": "动物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，动物类，第67项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "蜂蜡",
+      "canonical": "蜂蜡",
+      "category": "动物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，动物类，第75项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "大青盐",
+      "canonical": "大青盐",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第1项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "无名异",
+      "canonical": "无名异",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第3项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "云母石",
+      "canonical": "云母石",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第4项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "白石脂",
+      "canonical": "白石脂",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第12项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "白砒石",
+      "canonical": "白砒石",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第14项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "白粉霜",
+      "canonical": "白粉霜",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第15项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "白硇砂",
+      "canonical": "白硇砂",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第16项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "玄精石",
+      "canonical": "玄精石",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第18项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "皮硝",
+      "canonical": "皮硝",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第19项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "红砒石",
+      "canonical": "红砒石",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第24项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "红粉",
+      "canonical": "红粉",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第25项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "红硇砂",
+      "canonical": "红硇砂",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第26项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "皂矾",
+      "canonical": "皂矾",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第31项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "软滑石",
+      "canonical": "软滑石",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第34项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "金精石",
+      "canonical": "金精石",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第35项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "铅粉",
+      "canonical": "铅粉",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第44项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "黄升",
+      "canonical": "黄升",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第45项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "铜绿",
+      "canonical": "铜绿",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第47项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "银朱",
+      "canonical": "银朱",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第48项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "密陀僧",
+      "canonical": "密陀僧",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，矿物类，第50项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "西瓜霜",
+      "canonical": "西瓜霜",
+      "category": "其他",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，其他类，第15项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "百草霜",
+      "canonical": "百草霜",
+      "category": "其他",
+      "layer": "composition",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，其他类，第16项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "当归头",
+      "canonical": "当归头",
+      "category": "饮片",
+      "layer": "boundary",
+      "source": "https://mpa.shaanxi.gov.cn/jgxx/rcjgxx/202011/t20201130_2420497.html",
+      "basis": "陕西省药监局《陕西省中药饮片标准》收录品种公告，按完整饮片名认定范围",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "当归身",
+      "canonical": "当归身",
+      "category": "饮片",
+      "layer": "boundary",
+      "source": "https://mpa.shaanxi.gov.cn/jgxx/rcjgxx/202011/t20201130_2420497.html",
+      "basis": "陕西省药监局《陕西省中药饮片标准》收录品种公告，按完整饮片名认定范围",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "当归尾",
+      "canonical": "当归尾",
+      "category": "饮片",
+      "layer": "boundary",
+      "source": "https://mpa.shaanxi.gov.cn/jgxx/rcjgxx/202011/t20201130_2420497.html",
+      "basis": "陕西省药监局《陕西省中药饮片标准》收录品种公告，按完整饮片名认定范围",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "远志肉",
+      "canonical": "远志肉",
+      "category": "饮片",
+      "layer": "boundary",
+      "source": "https://mpa.shaanxi.gov.cn/jgxx/rcjgxx/202011/t20201130_2420497.html",
+      "basis": "陕西省药监局《陕西省中药饮片标准》收录品种公告，按完整饮片名认定范围",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "茯苓皮",
+      "canonical": "茯苓皮",
+      "category": "饮片",
+      "layer": "boundary",
+      "source": "https://mpa.shaanxi.gov.cn/jgxx/rcjgxx/202011/t20201130_2420497.html",
+      "basis": "陕西省药监局《陕西省中药饮片标准》收录品种公告，按完整饮片名认定范围",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "绿豆衣",
+      "canonical": "绿豆衣",
+      "category": "饮片",
+      "layer": "boundary",
+      "source": "https://mpa.shaanxi.gov.cn/jgxx/rcjgxx/202011/t20201130_2420497.html",
+      "basis": "陕西省药监局《陕西省中药饮片标准》收录品种公告，按完整饮片名认定范围",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "当归炭",
+      "canonical": "当归炭",
+      "category": "饮片",
+      "layer": "boundary",
+      "source": "https://mpa.shaanxi.gov.cn/jgxx/rcjgxx/202011/t20201130_2420497.html",
+      "basis": "陕西省药监局《陕西省中药饮片标准》收录品种公告，按完整饮片名认定范围",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "人言",
+      "canonical": "砒石",
+      "category": "矿物古称",
+      "layer": "composition",
+      "source": "https://www.theqi.com/cmed/oldbook/book132/b132_13.html",
+      "basis": "《本草纲目》砒石释名，仅限药串",
+      "status": "异名候选",
+      "version": "2.0"
+    },
+    {
+      "form": "砒",
+      "canonical": "",
+      "category": "单字古称",
+      "layer": "composition",
+      "source": "https://www.theqi.com/cmed/oldbook/book132/b132_13.html",
+      "basis": "《本草纲目》砒石条释名、附方有单字用例，具体形态不定",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "鸎粟殻",
+      "canonical": "",
+      "category": "古籍词形",
+      "layer": "composition",
+      "source": "https://zh.wikisource.org/wiki/Page:文淵閣四庫全書_0757冊.djvu/420",
+      "basis": "《文淵閣四庫全書》0757册页420、422出现完整词形，未认定与罂粟壳统一",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "土鱉",
+      "canonical": "土鳖虫",
+      "category": "动物别名",
+      "layer": "composition",
+      "source": "https://www.nricm.edu.tw/htcm/catalog/tcm_herbal_details3f59.html?id=960",
+      "basis": "台湾国家中医药研究所 NHA-00068 土鱉蟲别名栏",
+      "status": "异名候选",
+      "version": "2.0"
+    },
+    {
+      "form": "山甲",
+      "canonical": "穿山甲",
+      "category": "动物别名",
+      "layer": "composition",
+      "source": "https://www.hnysfww.com/goods.php?id=8689",
+      "basis": "湖南药事服务网穿山甲条其他名称，仅供文献辨词",
+      "status": "异名候选",
+      "version": "2.0"
+    },
+    {
+      "form": "皂角針",
+      "canonical": "",
+      "category": "植物别名",
+      "layer": "composition",
+      "source": "https://www.hnysfww.com/mobile/goods.php?id=8857",
+      "basis": "湖南药事服务网皂角刺条其他名称。另见医药网山皂角条，存在异物同名，不归并",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "黄蠟",
+      "canonical": "",
+      "category": "外用材料",
+      "layer": "composition",
+      "source": "https://www.dayi.org.cn/cmedical/1118105",
+      "basis": "中国医药信息查询平台蜜蜡条别名及加工说明，黄蜡加工状态可能不同，不归并",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "青礬",
+      "canonical": "绿矾",
+      "category": "矿物别名",
+      "layer": "composition",
+      "source": "https://mlzy.ynucm.edu.cn/article/92653563173936642",
+      "basis": "云南中医药大学《解毒散瘀药》青矾、皂矾同列别名",
+      "status": "异名候选",
+      "version": "2.0"
+    },
+    {
+      "form": "黄礬",
+      "canonical": "黄矾",
+      "category": "矿物",
+      "layer": "composition",
+      "source": "https://m.dayi.org.cn/cmedical/301333",
+      "basis": "中国医药信息查询平台黄矾条",
+      "status": "同词异写",
+      "version": "2.0"
+    },
+    {
+      "form": "粉霜",
+      "canonical": "粉霜",
+      "category": "外科药名",
+      "layer": "composition",
+      "source": "https://mlzy.ynucm.edu.cn/article/92653563173936642",
+      "basis": "云南中医药大学《解毒散瘀药》粉霜独立条，不与轻粉合并",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "梔子仁",
+      "canonical": "栀子仁",
+      "category": "药用部位",
+      "layer": "boundary",
+      "source": "https://www.theqi.com/cmed/oldbook/book132/b132_40.html",
+      "basis": "《本草纲目》梔子条附方可见完整词形",
+      "status": "同词异写",
+      "version": "2.0"
+    },
+    {
+      "form": "草龍膽",
+      "canonical": "龙胆",
+      "category": "植物别名",
+      "layer": "composition",
+      "source": "https://tjzyzwy.tjutcm.edu.cn/info/1115/1303.htm",
+      "basis": "天津中医药大学中药植物园龙胆条别名栏列草龙胆、龙胆草",
+      "status": "异名候选",
+      "version": "2.0"
+    },
+    {
+      "form": "薄荷葉",
+      "canonical": "薄荷叶",
+      "category": "药用部位",
+      "layer": "boundary",
+      "source": "https://zh.wikisource.org/wiki/本草綱目/草之三",
+      "basis": "《本草纲目》草之三薄荷附方，完整词形可见",
+      "status": "同词异写",
+      "version": "2.0"
+    },
+    {
+      "form": "歸頭",
+      "canonical": "当归头",
+      "category": "部位简称",
+      "layer": "composition",
+      "source": "https://yjj.beijing.gov.cn/yjj/resource/cms/article/435858/436004/2017110815431627825.pdf#page=1",
+      "basis": "北京市药监局《当归》第1页对归头、归身、归尾的部位说明，保留部位",
+      "status": "异名候选",
+      "version": "2.0"
+    },
+    {
+      "form": "歸身",
+      "canonical": "当归身",
+      "category": "部位简称",
+      "layer": "composition",
+      "source": "https://yjj.beijing.gov.cn/yjj/resource/cms/article/435858/436004/2017110815431627825.pdf#page=1",
+      "basis": "北京市药监局《当归》第1页对归头、归身、归尾的部位说明，保留部位",
+      "status": "异名候选",
+      "version": "2.0"
+    },
+    {
+      "form": "歸尾",
+      "canonical": "当归尾",
+      "category": "部位简称",
+      "layer": "composition",
+      "source": "https://yjj.beijing.gov.cn/yjj/resource/cms/article/435858/436004/2017110815431627825.pdf#page=1",
+      "basis": "北京市药监局《当归》第1页对归头、归身、归尾的部位说明，保留部位",
+      "status": "异名候选",
+      "version": "2.0"
+    },
+    {
+      "form": "羊脛骨灰",
+      "canonical": "",
+      "category": "动物加工品",
+      "layer": "composition",
+      "source": "https://zh.wikisource.org/zh-hans/本草綱目/獸之一",
+      "basis": "《本草纲目》兽之一羊骨条内可检索羊胫骨灰四字，仅佐证原词形，不拆成羊骨加炮制或推断具体制法",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "盆硝",
+      "canonical": "芒硝",
+      "category": "矿物别名",
+      "layer": "composition",
+      "source": "https://zh.wikisource.org/wiki/湯液本草/卷六",
+      "basis": "《汤液本草》卷六盆硝条，别名所指限该书语境，不全局归并",
+      "status": "异名候选",
+      "version": "2.0"
+    },
+    {
+      "form": "紅豆",
+      "canonical": "",
+      "category": "同名歧义",
+      "layer": "composition",
+      "source": "https://m.dayi.org.cn/cmedical/1114262.html",
+      "basis": "中国医药信息查询平台红豆条，另见沙枣别名栏，不能一律认作赤小豆",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "清油",
+      "canonical": "",
+      "category": "方药材料",
+      "layer": "composition",
+      "source": "https://www.dayi.org.cn/cmedical/1114992",
+      "basis": "中国医药信息查询平台麻油条别名栏。亦可能只作制剂辅料，需有独立配伍证据，不直接归并",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "黄芪皮",
+      "canonical": "黄芪皮",
+      "category": "药用部位",
+      "layer": "boundary",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，目前少用品种，根、根茎类第6项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "川楝肉",
+      "canonical": "川楝肉",
+      "category": "药用部位",
+      "layer": "boundary",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，目前少用品种，果实、种子类第1项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "南芡实",
+      "canonical": "南芡实",
+      "category": "完整词形",
+      "layer": "boundary",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，目前少用品种，果实、种子类第4项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "三七花",
+      "canonical": "三七花",
+      "category": "药用部位",
+      "layer": "boundary",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，目前少用品种，花类第1项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "砂仁花",
+      "canonical": "砂仁花",
+      "category": "药用部位",
+      "layer": "boundary",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，目前少用品种，花类第2项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "三七叶",
+      "canonical": "三七叶",
+      "category": "药用部位",
+      "layer": "boundary",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，目前少用品种，叶类第1项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "枸杞叶",
+      "canonical": "枸杞叶",
+      "category": "药用部位",
+      "layer": "boundary",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，目前少用品种，叶类第2项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "荷叶边",
+      "canonical": "荷叶边",
+      "category": "药用部位",
+      "layer": "boundary",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，目前少用品种，叶类第3项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "荷叶络",
+      "canonical": "荷叶络",
+      "category": "药用部位",
+      "layer": "boundary",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，目前少用品种，叶类第4项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "桑叶络",
+      "canonical": "桑叶络",
+      "category": "药用部位",
+      "layer": "boundary",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，目前少用品种，叶类第5项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "菊花叶",
+      "canonical": "菊花叶",
+      "category": "药用部位",
+      "layer": "boundary",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，目前少用品种，叶类第6项",
+      "status": "原名已核",
+      "version": "2.0"
+    },
+    {
+      "form": "银花叶",
+      "canonical": "银花叶",
+      "category": "药用部位",
+      "layer": "boundary",
+      "source": "https://www.shanghai.gov.cn/nw12344/20200813/0001-12344_59505.html",
+      "basis": "上海市药监局《上海市中药饮片炮制规范》2018年版目录，目前少用品种，叶类第7项",
+      "status": "原名已核",
+      "version": "2.0"
+    }
+  ]
+}

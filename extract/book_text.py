@@ -9,7 +9,7 @@ from extract.formula_segments import _Stream, _starts
 from ocr.normalize import normalize_text
 
 VOLUME = re.compile(r'^\s*卷(?:之)?[〇零一二三四五六七八九十百千\d]+')
-VERSION = 'book-text-1'
+VERSION = 'book-text-2'
 
 
 def body(item):

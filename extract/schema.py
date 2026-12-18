@@ -144,6 +144,7 @@ DOSE_RE = (r"[一二三四五六七八九十百半\d]+"
            r"(?:[一二三四五六七八九十百\d]+(?:钱|分|厘))?\s*半?")
 
 PROCESSING_TERMS = tuple(sorted(_norm_set([
+    '炒末','去筋膜','蜜炒','煆','煅','枯','水飛淨','水飛净','水飛','水飞','飛净','飛淨','飞净',
     '酒洗','酒炒','酒製','酒制','酒拌','土炒','黃土拌炒','黄土拌炒','拌炒','薑製','姜制',
     '薑汁炒','姜汁炒','醋炒','醋製','醋制','鹽水炒','盐水炒','蜜炙','麩炒','麸炒',
     '去皮尖','去皮核','去皮','去心','去核','去尖','去蘆','去芦','去梗','去毛','去油',
@@ -165,12 +166,13 @@ FORMULA_STOP: Set[str] = _norm_set((_RAW.get("停用") or {}).get("方名")) | {
     "汤", "丸", "散", "丹", "饮", "膏", "煎", "锭",
 }
 
-# 方名模式（不依赖词典）：2-4 个汉字 + 剂型字
-FORMULA_RE = r"[\u4e00-\u9fa5]{2,4}(?:汤|汤|丸|散|丹|饮|飲|膏|煎|锭|錠)"
+# 按 Unicode 码点匹配，扩展汉字不替换为占位符。长题另需结构证据。
+HAN = r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002ee5f\U00030000-\U0003347f]"
+FORMULA_SUFFIX = r"(?:汤|湯|丸|散|丹|饮|飲|膏|煎|锭|錠)"
+FORMULA_RE = HAN + r"{2,4}?" + FORMULA_SUFFIX
 
 # 方名里不允许出现的字：剂量单位与阿拉伯数字（否则「三钟煎」会被当成方名）。
-# 汉字数字**允许出现在首位**——三化汤 / 六君子汤 / 八珍汤 / 十全大补汤 都是真方名。
-_FORMULA_BAD_CHARS = set("两钱分厘枚片升合斤勺盏钟盅铢0123456789")
+_FORMULA_BAD_CHARS = set("两兩钱錢分厘釐枚片升合斤勺盏盞钟鍾盅铢銖0123456789")
 _NUMERAL_CHARS = set("一二三四五六七八九十百千半")
 # 剂型字后面紧跟这些字时，说明它是普通词语而不是方名：
 # 「饮食」「丸子」「丹田」「散布」「煎用」——真实页实测的 FP 主要来自这里。
@@ -183,14 +185,18 @@ def is_valid_formula(name: str, next_char: str = "") -> bool:
     纯函数、不读 GT、不含随机，保证跨进程一致。
     next_char：模式命中后紧跟的那个字（用于排除「饮食 / 丸子 / 丹田」这类普通词）。
     """
-    if not name or len(name) < 3 or len(name) > 5:
+    if not name or not 3 <= len(name) <= 8:
         return False
     if name in FORMULA_STOP or name in DISEASES:
         return False
     if any(ch in _FORMULA_BAD_CHARS for ch in name):
         return False
-    # 数字只允许在首位（「三化汤」合法，「化三汤」不是方名）
-    if any(ch in _NUMERAL_CHARS for ch in name[1:]):
+    # 千金、六乙等内部数词须有实字作后缀，拒绝量词残片、纯数字串和制法。
+    if name[-2] in _NUMERAL_CHARS or any(
+            c in _NUMERAL_CHARS and (name[i+1] in _NUMERAL_CHARS or c == '半')
+            for i, c in enumerate(name[1:-1], 1)):
+        return False
+    if any(x in name for x in ('水煎', '每服', '煎服', '搗碎', '捣碎', '研末', '爲末', '为末')):
         return False
     if next_char and next_char in _FORMULA_CONT_CHARS:
         return False

@@ -39,7 +39,7 @@ from app.schemas import Block, Entity, Triple
 
 from .schema import (
     CONTRA_WORDS, DISEASES, DOSE_RE, DOSE_UNITS, EFFECT_WORDS, FORMULA_RE, FORMULAS,
-    HERBS, MERIDIAN_WORDS, NATURE_PATTERNS, ZHUZHI_RE,
+    HERBS, MERIDIAN_WORDS, NATURE_PATTERNS, ZHUZHI_RE, PROCESSING_TERMS,
     is_valid_formula, is_valid_indication,
 )
 
@@ -84,7 +84,6 @@ def _index(terms: Iterable[str]) -> Dict[str, List[str]]:
     return idx
 
 
-_HERB_IDX = _index(HERBS)
 _FORMULA_IDX = _index(FORMULAS)
 _EFFECT_IDX = _index(EFFECT_WORDS)
 _MERIDIAN_IDX = _index(MERIDIAN_WORDS)
@@ -239,11 +238,20 @@ def _resolve_herb(prefix: str) -> Tuple[str, str]:
     「川大黄洛三錢」→ 命中 `川大黄`，而不是 `大黄` 或整段乱码。
     词典没命中时按尾部汉字兜底（标记 rules_dose_ctx，便于人工复核时区分）。
     """
-    hits = _scan(prefix, _HERB_IDX)
+    from .herb_match import matches, excluded_context
+    if excluded_context(prefix) or re.match('^(?:[专專主]?治|每服|每用)', prefix):
+        return '', ''
+    hits = matches(prefix)
     if hits:
         best = max(hits, key=lambda p: (p[0] + len(p[1]), len(p[1]), p[1]))
         return best[1], "rules"
+    # 上下文兜底不得吞掉已经可分离的单味炮制。只返回原前缀中的子串。
     tail = prefix
+    while tail:
+        proc = next((p for p in PROCESSING_TERMS if tail.endswith(p)), None)
+        if not proc:
+            break
+        tail = tail[:-len(proc)]
     while tail and tail[-1] in _TAIL_STOP:
         tail = tail[:-1]
     while tail and tail[0] in _HEAD_STOP:
@@ -339,10 +347,11 @@ def extract_entities(blocks: Iterable[Block], is_demo: bool = True) -> List[Enti
     """
     out: List[Entity] = []
     blocks = list(blocks)
-    from .formula_rows import _ALIASES, extract_formula_rows
+    from .formula_rows import extract_formula_rows
+    from .herb_match import matches
     from .formula_segments import extract_formula_candidates
     from ocr.normalize import normalize_text
-    herb_idx = _index(HERBS | set(_ALIASES))
+
     row_entities = {}
     # 预计算：每页若判定为三列表格，记录其剂量列的块 id（见 _table_dose_blocks）
     dose_cols: dict = {}
@@ -387,7 +396,7 @@ def extract_entities(blocks: Iterable[Block], is_demo: bool = True) -> List[Enti
             # 禁忌行里的「海藻 / 菘菜」是忌口对象，不再当独立药材入图
             contra_ctx = "忌" in text
 
-            herb_hits = _scan(text, herb_idx)
+            herb_hits = matches(text)
             extras = row_entities.get((b.page_id, b.line_id), [])
             for value, typ in extras:
                 if typ == '药材':
@@ -503,8 +512,9 @@ def _candidate_triples_audited(blocks: Iterable[Block],
                                is_demo: bool = True
                                ) -> Tuple[List[Triple], List[Dict[str, Any]]]:
     # These modules import rules: keep imports here to avoid an import cycle.
-    from .formula_segments import _Stream, extract_entry_scopes, extract_formula_candidates
-    from .formula_rows import extract_formula_rows, _ALIASES
+    from .formula_segments import _Stream, _herb_hits, extract_entry_scopes
+    from .formula_rows import extract_formula_rows
+    from .herb_match import matches
     from .segment_composition import extract_composition, EQUIV
     from .rule_scope import bind_page
     from ocr.normalize import normalize_text
@@ -515,7 +525,6 @@ def _candidate_triples_audited(blocks: Iterable[Block],
             pages.setdefault(block.page_id, []).append(block)
     out: List[Triple] = []
     skipped: List[Dict[str, Any]] = []
-    idx = _index(HERBS | set(_ALIASES))
     trans = str.maketrans(EQUIV)
 
     def norm(value: str) -> str:
@@ -536,7 +545,7 @@ def _candidate_triples_audited(blocks: Iterable[Block],
         page_start = len(out)
         page = sorted(pages[page_id], key=lambda b: (b.reading_order, b.line_id, b.block_ref))
         scopes = extract_entry_scopes(page)
-        seg_res = extract_formula_candidates(page)
+        seg_res = scopes['segmentation_hints']
         comp_res = extract_composition(page, is_demo=is_demo)
         rows_res = extract_formula_rows(page, seg_res['candidates'], low_confidence=0)
         stream = _Stream(page)
@@ -545,6 +554,17 @@ def _candidate_triples_audited(blocks: Iterable[Block],
         entries = sorted((e for e in scopes['entries']
                           if not norm(e['text']).startswith(('论曰', '論曰'))),
                          key=lambda e: (e['normalized_range'][0], e['normalized_range'][1]))
+        for barrier in scopes['barriers']:
+            if barrier['kind'] == '疑似新方题':
+                src = barrier['source']['sources'][0]
+                b = block_map[src['line_id']]
+                begin = barrier['source']['normalized_range'][1]
+                limit = barrier['passage']['normalized_range'][1]
+                pending = [stream.source(begin+p, begin+p+len(h))
+                           for p, h in _herb_hits(stream.norm[begin:limit])]
+                skipped.append(dict(**barrier, pending_herbs=pending, page_id=page_id, line_id=b.line_id, block_ref=b.block_ref,
+                                    quote=b.text, bbox=b.bbox, source_hash=b.source_hash,
+                                    relation='归属待核', tail=barrier['source']['text']))
         first_title = entries[0]['normalized_range'][0] if entries else None
         continuations = [c['normalized_range'] for c in scopes['continuation']]
         if page and re.match(r'^\s*(?:' + '|'.join(map(re.escape, sorted(HERBS, key=lambda x: (-len(x), x)))) +
@@ -665,7 +685,7 @@ def _candidate_triples_audited(blocks: Iterable[Block],
             in_continuation = any(start < z and a < end for a, z in continuations)
             before_title = first_title is not None and start < first_title and not title_here
             in_comp = any(start < z and a < end for a, z in ranges)
-            herbs = [h for _, h in _scan(text, idx) if h not in CONTRA_WORDS]
+            herbs = [h for _, h in matches(text) if h not in CONTRA_WORDS]
             line_herb = herbs[0] if herbs else ''
             # A bare herb in a formula passage is a component, not a new entry.
             explicit_herb = bool(line_herb and re.match(r'^\s*' + re.escape(line_herb) +
