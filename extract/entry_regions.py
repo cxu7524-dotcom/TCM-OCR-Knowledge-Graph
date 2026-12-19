@@ -17,8 +17,12 @@ PREP = re.compile(
     + _LIQUID + r'[一二三四五六七八九十\d]*[钟鍾盏盞升合碗杯]*[煎煮]|'
     r'(?:米湯|米汤|薑湯|姜汤|童便|井水|甘瀾水|甘澜水|東流水|东流水|長流水|长流水|水|酒(?!炒|洗|[製制]|浸|[蒸拌]))'
     r'(?:[一二三四五六七八九十\d]+[钟鍾盏盞升合碗杯]?)?[^钱錢。，]{0,4}[搗捣研磨煎煮熬調调]')
-_COMMENT = re.compile(r'(?=' + HAN + r'{1,4}(?:氏|先生)曰|[徐又論论]曰|[謹谨愚]按|余[謂谓]|按(?!摩|之|揉|其|住|压|壓))')
-_REFERENCE = re.compile(r'(?:宜用|或用|方[見见]|[引見见]用|服(?=' + HAN + r'{2,6}[汤丸散丹膏]))')
+_COMMENT = re.compile(
+    r'(?=(?:' + HAN + r'{1,4}(?:氏|先生)曰|[師师或又論论]曰|[謹谨愚]按|余[謂谓]|按(?!摩|之|揉|其|住|压|壓)))')
+_SPEAKER = re.compile(r'(' + HAN + r')曰')
+_VIEW = re.compile(r'^(?:此|本方|方中|其|夫|凡|蓋|盖|宜|不|當|当|換|换|治|用|若|余|予)|[也矣]|之[方藥药劑剂]|[宜當当][加用去]')
+_REFERENCE = re.compile(r'(?:[宜或另改]用|方[見见]|[引見见]用|服(?=' + HAN + r'{2,6}[汤丸散丹膏]))')
+_QUOTATION = re.compile(r'(?:[經经書书傳传]|古人|(?:內|内)[經经]|本草|古方)曰')
 _CLOSURE = re.compile(r'(?:[。；;矣耳也]|[凉涼温溫热熱冷煎远遠前後后]服|服之|' + DOSE_RE + r')\s*$')
 
 
@@ -36,12 +40,21 @@ def aliases(stream, start):
 
 def boundary(stream, begin, end):
     """评论或引方落在列首、句界、剂量或服法之后时，停止继承正文关系。"""
-    for pattern, kind in ((_COMMENT, '医家评注'), (_REFERENCE, '正文引用')):
+    def at_boundary(i):
+        return i == begin or i in stream.leads or _CLOSURE.search(stream.norm[max(begin, i-24):i])
+
+    for pattern, kind in ((_COMMENT, '医家评注'), (_REFERENCE, '正文引用'), (_QUOTATION, '正文引用')):
         for m in pattern.finditer(stream.norm, begin, end):
-            i = m.start()
-            if i == begin or i in stream.leads or _CLOSURE.search(stream.norm[max(begin, i-24):i]):
-                yield i, kind
+            if pattern is _QUOTATION or at_boundary(m.start()):
+                yield m.start(), kind
                 break
+    # 单字署名缺少称谓，必须有边界和后文论断双重支持。命名及经典引述另判。
+    for m in _SPEAKER.finditer(stream.norm, begin, end):
+        if m[1] in '名號号方經经書书傳传人之謂谓所' or not at_boundary(m.start()):
+            continue
+        if _VIEW.search(stream.norm[m.end():min(end,m.end()+28)].lstrip('：:「“')):
+            yield m.start(), '医家评注'
+            break
 
 
 def content_end(stream, begin, end):
@@ -135,6 +148,9 @@ def annotate(stream, formulas):
         add(prefix, c, '配伍原文待解析', '药量结构先于可靠药名命中')
         if prefix < c:
             f['unparsed_composition'] = stream.source(prefix, c)
+        from .attribute_regions import regions as attribute_regions
+        f['attribute_regions'] = [area.source(stream, f['entry_id']) for area in
+                                  attribute_regions(stream, begin, stop, c if comp else None)]
         cursor = c
         for row in f['rows']:
             source = (row.get('processing') or {}).get('source')

@@ -509,7 +509,7 @@ def candidate_triples_audited(blocks: Iterable[Block],
 
 
 def _candidate_triples_audited(blocks: Iterable[Block],
-                               is_demo: bool = True
+                               is_demo: bool = True, *, attribute_lines=None
                                ) -> Tuple[List[Triple], List[Dict[str, Any]]]:
     # These modules import rules: keep imports here to avoid an import cycle.
     from .formula_segments import _Stream, _herb_hits, extract_entry_scopes
@@ -566,6 +566,8 @@ def _candidate_triples_audited(blocks: Iterable[Block],
                                     quote=b.text, bbox=b.bbox, source_hash=b.source_hash,
                                     relation='归属待核', tail=barrier['source']['text']))
         first_title = entries[0]['normalized_range'][0] if entries else None
+        if attribute_lines is not None and first_title is not None:
+            attribute_lines.update((page_id, line) for line, part in parts.items() if part['end'] > first_title)
         continuations = [c['normalized_range'] for c in scopes['continuation']]
         if page and re.match(r'^\s*(?:' + '|'.join(map(re.escape, sorted(HERBS, key=lambda x: (-len(x), x)))) +
                              r')\s*(?:味|性|归)', page[0].text_norm or page[0].text):
@@ -763,6 +765,8 @@ def _candidate_triples_audited(blocks: Iterable[Block],
     for triple in out:
         key = (triple.page_id, triple.entry_id, triple.line_id, triple.head, triple.relation, triple.tail,
                triple.qualifier, triple.ingredient_position())
+        if triple.entry_id and triple.relation in ("主治","功效"):
+            key += (tuple((e['block_ref'],e['start'],e['end']) for e in triple.relation_evidence),)
         unique.setdefault(key, triple)
     return list(unique.values()), skipped
 
@@ -783,7 +787,8 @@ def extract_all_audited(blocks: Iterable[Block],
     多出来的第三项只用于审计，不参与图谱构建、不进问答检索。
     """
     items = list(blocks)
-    triples, skipped = _candidate_triples_audited(items, is_demo)
+    attribute_lines = set()
+    triples, skipped = _candidate_triples_audited(items, is_demo, attribute_lines=attribute_lines)
     from .rule_scope import bind_entities
-    entities = bind_entities(extract_entities(items, is_demo=is_demo), triples, items)
+    entities = bind_entities(extract_entities(items, is_demo=is_demo), triples, items, attribute_lines)
     return entities, triples, skipped

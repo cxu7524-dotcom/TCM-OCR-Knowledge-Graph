@@ -13,7 +13,7 @@ from .entry_regions import annotate
 from .herb_match import describe
 from .herb_slots import unknown_candidates
 from .formula_rows import _SHARED, _PROCESSING
-from .rule_scope import entry_id, equivalent, evidence
+from .rule_scope import entry_id, equivalent, evidence, attribute_reviews
 
 
 def _position(source):
@@ -287,6 +287,7 @@ def _retain_entries(ocr, formulas, entities, triples, unresolved):
     for f in formulas:
         if f.get("entry_status") != "已确认":
             continue
+        unresolved.extend(dict(item, page_id=ocr.page_id) for item in attribute_reviews(stream, f))
         pending = list(unknown_candidates(stream, f))
         for row in f['rows']:
             src = row.pop('ambiguous_processing', None)

@@ -246,14 +246,14 @@ def _starts(stream: _Stream) -> list[dict[str, Any]]:
         # _formula_hits 优先词典，短窗口允许题名在相邻 OCR 块间被切开。
         prefix = text[pos:pos + 10]
         if (_PREPARATION.match(prefix) or _MENTION_START.match(prefix) or _STOP.match(prefix)
-                or prefix.startswith(('前方', '本方', '即', '卽', '若', '或用', '如有'))):
+                or prefix.startswith(('前方', '本方', '即', '卽', '若', '或用', '改用', '另用', '如有'))):
             continue
         name = next((v for i, v in _formula_hits(prefix) if i == 0), '')
         line = text[pos:part['end']].strip(' \t\n，。:：')
         following = text[part['end']:part['end'] + 120]
         # 只在独立列、题名残缺且后有主治或实配伍时暂停归属。
         # 普通短列、药名、药量、别名及紧邻前列引述不拦截。
-        if pos in block_leads and re.search(r'(?:宜用|方[見见]|一名|又名|或用|名曰)$', text[max(pos-3, 0):pos]):
+        if pos in block_leads and re.search(r'(?:[宜或另改]用|方[見见]|一名|又名|名曰)$', text[max(pos-3, 0):pos]):
             continue
         if (pos in block_leads and 2 <= len(line) <= 8 and not _CONDITIONAL.match(line)
                 and line not in HERBS and not re.search(r'治|服|曰|加|各|[錢钱兩两]|^又一?方', line)
