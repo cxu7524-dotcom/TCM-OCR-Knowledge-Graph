@@ -1,45 +1,36 @@
-// 原图与识别结果（以及可选问答抽屉）共享一套动态布局，支持拖动换位、调宽与选页区上下调高。
+// 识别工作台。宽度只决定分栏，工具密度和书架高度独立调整。
 (() => {
   const root = document.getElementById("viewRecognize");
   if (!root) return;
-  const allPanels = {
-    scan: root.querySelector(".col-scan"),
-    results: root.querySelector(".col-struct"),
-    qa: root.querySelector(".qa-drawer")
-  };
-  const panels = Object.fromEntries(Object.entries(allPanels).filter(([, el]) => Boolean(el)));
-  const names = { scan: "古籍原图", results: "识别结果", qa: "可溯源问答" };
+  const shell = root.closest(".app-shell");
+  const panels = { scan: $("scanPane"), results: $("resultsPane") };
   const keys = Object.keys(panels);
-  if (!keys.length) return;
-  const hasQA = Boolean(panels.qa);
-  const qaHandle = document.getElementById("qaHandle");
-  const wide = matchMedia("(min-width: 1051px)");
-  const storageKey = "tcm.recognize.layout.v1";
+  const names = { scan: "古籍原图", results: "识别结果"};
+  const wide = matchMedia("(width > 760px)");
+  const optional = matchMedia("(760px < width <= 1050px)");
+  const large = matchMedia("(width >= 1800px)");
+  const ordinary = matchMedia("(width >= 1440px)");
+  const state = () => large.matches ? "large" : ordinary.matches ? "standard" :
+    optional.matches ? "split" : wide.matches ? "compact" : "single";
+  const storageKey = "tcm.recognize.layout.v2";
   let order = [...keys], sizes = {}, deckAbove = false, stripRatio = null;
+  let splitPair = false, single = "scan", focus = false, autoShare = null;
   try {
-    const saved = JSON.parse(localStorage.getItem(storageKey));
-    const savedOrder = Array.isArray(saved?.order)
-      ? saved.order.filter(k => keys.includes(k))
-      : [];
-    if (savedOrder.length === keys.length && new Set(savedOrder).size === keys.length) {
-      order = savedOrder;
+    const saved = JSON.parse(localStorage.getItem(storageKey) || localStorage.getItem("tcm.recognize.layout.v1"));
+    if (Array.isArray(saved?.order) && saved.order.length === 2 && keys.every(k => saved.order.includes(k))) {
+      order = saved.order;
       deckAbove = saved.deckAbove === true;
+      splitPair = saved.splitPair === true;
       if (Number.isFinite(saved.stripRatio) && saved.stripRatio >= 0 && saved.stripRatio <= .55) stripRatio = saved.stripRatio;
-      for (const mode of (hasQA ? ["full", "pair"] : ["pair"])) {
-        const widths = saved.sizes?.[mode];
-        if (keys.every(k => (mode === "pair" && k === "qa") ||
-          (Number.isFinite(widths?.[k]) && widths[k] > 0 && widths[k] < 100000))) {
-          sizes[mode] = Object.fromEntries(
-            keys.filter(k => !(mode === "pair" && k === "qa")).map(k => [k, widths[k]])
-          );
-        }
+      for (const mode of ["split", "compact", "standard", "large"]) {
+        const widths = saved.sizes?.[mode] || saved.sizes?.pair;
+        if (keys.every(k => Number.isFinite(widths?.[k]) && widths[k] > 0 && widths[k] < 100000))
+          sizes[mode] = {scan: widths.scan, results: widths.results};
       }
     }
   } catch {}
-  const state = () => (hasQA && !panels.qa.classList.contains("collapsed")) ? "full" : "pair";
-  const visible = () => order.filter(k => k !== "qa" || state() === "full");
   function save() {
-    try { localStorage.setItem(storageKey, JSON.stringify({ order, sizes, deckAbove, stripRatio })); } catch {}
+    try { localStorage.setItem(storageKey, JSON.stringify({order, sizes, deckAbove, stripRatio, splitPair})); } catch {}
   }
 
   const splitters = Array.from({ length: Math.max(0, keys.length - 1) }, (_, index) => {
@@ -63,13 +54,16 @@
   });
 
   function measure(index) {
-    const shown = visible();
+    const shown = order;
     const left = shown[index], right = shown[index + 1];
     const widths = Object.fromEntries(shown.map(k => [k, panels[k].getBoundingClientRect().width]));
     const min = k => parseFloat(getComputedStyle(panels[k]).minWidth) || 0;
     return { left, right, widths, lower: min(left) - widths[left], upper: widths[right] - min(right) };
   }
   function applyWidths(widths = sizes[state()]) {
+    const share = ordinary.matches ? (autoShare ?? 50) : 50;
+    root.style.setProperty("--scan-weight", share);
+    root.style.setProperty("--result-weight", 100 - share);
     for (const k of keys) {
       panels[k].classList.toggle("pane-sized", !!widths?.[k]);
       panels[k].style.setProperty("--pane-weight", widths?.[k] || "");
@@ -83,11 +77,13 @@
   }
   function resetWidths() {
     delete sizes[state()];
+    autoShare = null;
+    adaptToPage();
     applyWidths();
     save();
   }
   function layout() {
-    const shown = visible();
+    const shown = order;
     splitters.forEach((bar, i) => {
       bar.hidden = !shown[i + 1];
       if (!bar.hidden) {
@@ -100,10 +96,7 @@
   }
   function arrange() {
     // 同步 DOM 顺序，使键盘焦点也按新的阅读顺序移动。
-    for (const k of order) {
-      if (qaHandle && qaHandle.parentNode === root) root.insertBefore(panels[k], qaHandle);
-      else root.append(panels[k]);
-    }
+    for (const k of order) root.append(panels[k]);
     layout();
   }
   function swap(a, b) {
@@ -111,10 +104,9 @@
     arrange();
     save();
     panels[a].querySelector(".pane-grip")?.focus({ preventScroll: true });
-    if (!wide.matches) panels[a].scrollIntoView({ block: "nearest" });
   }
   function describeWidths() {
-    if (!wide.matches || !root.clientWidth) return;
+    if (!wide.matches || shell.dataset.pane || !root.clientWidth) return;
     splitters.forEach((bar, i) => {
       if (bar.hidden) return;
       const { left, right, widths, lower, upper } = measure(i);
@@ -134,7 +126,7 @@
   const hasScanDeck = Boolean(reader && deck && divider && shelf);
   const card = reader?.parentElement;
   const fixedRows = hasScanDeck
-    ? [...reader.children, ...deck.children, divider].filter(el => el.id !== "scanViewport" && el !== shelf)
+    ? [...reader.children, ...deck.children, divider].filter(el => !el.classList.contains("scan-canvas") && el !== shelf)
     : [];
   const rowSpace = () => card.clientHeight - fixedRows.reduce((h, el) => h + el.offsetHeight, 0);
   const maxStrip = space => Math.max(0, Math.floor(Math.min(space * .55, space - 205)));
@@ -143,7 +135,8 @@
     const space = rowSpace();
     const limit = maxStrip(space);
     // 缩略图只占可分配空间，短屏优先保留原图和所有操作按钮。
-    const auto = card.clientHeight <= 620 ? 0 : card.clientHeight >= 840 ? 99 : 50;
+    const auto = card.clientHeight < 850 || document.documentElement.dataset.density === "compact" ? 0 :
+      card.clientHeight >= 1150 ? 99 : 50;
     const wanted = stripRatio === null ? auto : Math.round(stripRatio * space);
     const height = limit < 50 || wanted < 25 ? 0 : Math.max(50, Math.min(limit, wanted));
     shelf.style.setProperty("--strip-height", height + "px");
@@ -219,18 +212,12 @@
       action("恢复自动高度", resetHeight);
     }
     if (key !== "deck") {
-      for (const other of visible()) {
+      for (const other of order) {
         if (other !== key) action("与「" + names[other] + "」交换位置", () => swap(key, other));
       }
     }
     action("恢复默认布局", () => {
-      order = [...keys];
-      sizes = {};
-      deckAbove = false;
-      stripRatio = null;
-      placeRows();
-      arrange();
-      save();
+      restore();
       (key === "deck" ? deck?.querySelector(".deck-grip") : panels[key]?.querySelector(".pane-grip"))?.focus();
     });
     options.showModal();
@@ -265,7 +252,7 @@
     drag.swapRows = Boolean(rowTarget) && (fromDeck || drag.key === "scan") && rowTarget.contains(hit);
     if (rowTarget) rowTarget.classList.toggle("row-target", drag.swapRows);
     if (!fromDeck) panels[drag.key].classList.toggle("pane-origin", !drag.swapRows);
-    drag.target = !fromDeck && visible().find(k => k !== drag.key && panels[k].contains(hit));
+    drag.target = !fromDeck && order.find(k => k !== drag.key && panels[k].contains(hit));
     for (const k of keys) panels[k].classList.toggle("pane-drop", k === drag.target);
     preview.textContent = drag.target ? "松开与「" + names[drag.target] + "」交换" : "拖至其他区域交换位置";
     if (drag.swapRows) preview.textContent = "松开交换上下位置";
@@ -321,16 +308,144 @@
   window.addEventListener("blur", () => finish(false));
   window.addEventListener("resize", () => finish(false));
   document.addEventListener("keydown", e => { if (e.key === "Escape") finish(false); });
-  if (hasQA) {
-    let lastState = state();
-    new MutationObserver(() => {
-      if (lastState === state()) return;
-      lastState = state();
-      layout();
-    }).observe(panels.qa, { attributes: true, attributeFilter: ["class"] });
+  // Only the first usable page determines automatic proportions. Consecutive pages stay steady.
+  function adaptToPage() {
+    const p = curPage();
+    if (autoShare !== null || !p.id) return;
+    const ratio = p.width / p.height;
+    autoShare = ratio <= .8 ? 42 : ratio > 1.1 ? 60 : 50;
+    applyWidths();
   }
+  function refreshPanes() {
+    const active = focus || !wide.matches || (optional.matches && !splitPair) ? single : "pair";
+    const before = shell.dataset.pane || "pair";
+    if (active === "pair") delete shell.dataset.pane;
+    else shell.dataset.pane = active;
+    shell.toggleAttribute("data-focus", focus);
+    shell.toggleAttribute("data-optional-pair", optional.matches);
+    for (const button of $("paneSwitcher").querySelectorAll("[data-pane]"))
+      button.setAttribute("aria-pressed", String(button.dataset.pane === active));
+    for (const button of document.querySelectorAll("[data-layout]"))
+      button.disabled = button.dataset.layout !== "auto" && !wide.matches;
+    if (active === "results") setScanShelf(false);
+    applyWidths();
+    fitRows();
+    if (before !== active) {
+      // A hidden panel cannot receive scrollIntoView until it has a layout box.
+      requestAnimationFrame(() => {
+        if (before === "results") root.querySelector("#bboxLayer .sel, #bboxLayer .chosen, #citationBbox")?.scrollIntoView({block:"nearest",inline:"nearest"});
+        if (before === "scan") root.querySelector("#lineList .sel, #lineList .chosen")?.scrollIntoView({block:"nearest"});
+      });
+    }
+  }
+  function restore() {
+    order = [...keys];
+    sizes = {};
+    deckAbove = splitPair = focus = false;
+    stripRatio = autoShare = null;
+    single = "scan";
+    adaptToPage();
+    placeRows();
+    arrange();
+    refreshPanes();
+    save();
+  }
+  function showPane(key, immersive = false) {
+    if (key === "pair" && !wide.matches) return;
+    if (key !== "pair") single = key;
+    if (optional.matches && !immersive) splitPair = key === "pair";
+    focus = immersive;
+    refreshPanes();
+    if (!focus) save();
+  }
+  $("resetPanes").onclick = restore;
+  $("leaveFocus").onclick = () => { focus = false; refreshPanes(); };
+  $("paneSwitcher").addEventListener("click", event => {
+    const key = event.target.dataset.pane;
+    if (key) showPane(key, key !== "pair" && focus);
+  });
+  $("paneLayout").addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    const choice = button.dataset.layout;
+    if (button.dataset.focus) showPane(button.dataset.focus, true);
+    if (choice === "auto") {
+      if (optional.matches) splitPair = false;
+      focus = false;
+      resetWidths();
+      refreshPanes();
+    } else if (choice) {
+      sizes[state()] = {scan: Number(choice), results: 100 - Number(choice)};
+      showPane("pair");
+    }
+  });
+  for (const breakpoint of [wide, optional, ordinary, large]) breakpoint.addEventListener("change", refreshPanes);
+  new MutationObserver(() => {
+    if (!root.classList.contains("active") && focus) { focus = false; refreshPanes(); }
+  }).observe(root, {attributes: true, attributeFilter: ["class"]});
+  new MutationObserver(fitRows).observe(document.documentElement, {attributes:true,attributeFilter:["data-density"]});
+
+  // Page numbers in bound books may have gaps. Loose scans use their library order.
+  const index = () => S.pages.findIndex(page => page.page_id === S.pageId);
+  function syncPages() {
+    adaptToPage();
+    const i = index(), total = S.pages.length;
+    const number = S.bookId && S.pages[i]?.page_no || i + 1;
+    $("pagePosition").textContent = i < 0 ? "未选页" : S.bookId ? "第 " + number + " 页" : number + " / " + total;
+    $("switchPage").textContent = $("pagePosition").textContent;
+    $("pagePosition").title = S.bookId ? "跳到书中页号，共 " + total + " 页" : "按散页顺序跳转";
+    $("pagePosition").disabled = !total;
+    $("switchPrev").disabled = $("pagePrev").disabled = i <= 0;
+    $("switchNext").disabled = $("pageNext").disabled = i < 0 || i >= total - 1;
+    $("jumpNumber").value = i < 0 ? "" : number;
+    $("jumpLabel").textContent = S.bookId ? "书中页号" : "散页序号";
+  }
+  function navigate(page) {
+    if (!page || page.page_id === S.pageId) return;
+    S.returnOrigin = null;
+    setScanShelf(false);
+    selectPage(page.page_id);
+  }
+  $("pagePrev").onclick = $("switchPrev").onclick = () => navigate(S.pages[index() - 1]);
+  $("pageNext").onclick = $("switchNext").onclick = () => navigate(S.pages[index() + 1]);
+  $("jumpNumber").oninput = e => e.target.setCustomValidity("");
+  $("pagePosition").onclick = () => { syncPages(); $("jumpNumber").setCustomValidity(""); $("jumpNumber").select(); };
+  $("pageForm").onsubmit = event => {
+    event.preventDefault();
+    const input = $("jumpNumber");
+    const value = input.value.replace(/^0+(?=\d)/, "");
+    const page = S.bookId ? S.pages.find(p => String(p.page_no) === value) : S.pages[Number(value) - 1];
+    if (!page) {
+      input.setCustomValidity("当前书架没有这一页");
+      input.reportValidity();
+      return;
+    }
+    $("pageJump").hidePopover();
+    navigate(page);
+  };
+  document.addEventListener("keydown", event => {
+    if (S.view !== "recognize" || event.defaultPrevented || document.querySelector("dialog[open], :popover-open")) return;
+    if (event.key === "Escape" && focus) { $("leaveFocus").click(); return; }
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.target.closest("input,textarea,select,[contenteditable]")) return;
+    if (event.key === "1" || event.key === "2") showPane(event.key === "1" ? "scan" : "results", true);
+    else if (event.key === "ArrowUp") $("pagePrev").click();
+    else if (event.key === "ArrowDown") $("pageNext").click();
+    else return;
+    event.preventDefault();
+  });
+  window.recognitionLayout = {
+    syncPages,
+    reveal(key) {
+      if (key !== "results" && key !== "scan") return;
+      // Remember the active side when a two-pane window becomes narrow.
+      single = key;
+      if (shell.dataset.pane && shell.dataset.pane !== key) refreshPanes();
+    }
+  };
   root.classList.add("panes-ready");
   arrange();
+  syncPages();
+  refreshPanes();
   const observer = new ResizeObserver(describeWidths);
   for (const pane of Object.values(panels)) observer.observe(pane);
 })();

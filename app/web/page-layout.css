@@ -13,7 +13,7 @@
   align-self: flex-start;
   width: min(100%, 1240px);
   min-width: 0;
-  margin: clamp(4px, 1vw, 14px) auto 26px;
+  margin: 0 auto 12px;
   border: 1px solid var(--layout-edge);
   border-radius: 12px;
   background: var(--layout-sheet);
@@ -143,6 +143,106 @@
 }
 .layout-masthead button:focus-visible, .layout-dialog header button:focus-visible { outline-color: #edd29c; }
 
+/* These workspaces share a light, single-row toolbar under the global navigation.
+   Dialog headers and the chat workspace keep their own visual treatment. */
+:is(#viewPageLayout, #viewPlainReading, #viewSmartQA, #viewExcerpts) {
+  --desk-pad: clamp(12px, 1.5vw, 22px);
+  --desk-inset: 6px;
+  --desk-control: 32px;
+}
+html[data-density="compact"] :is(#viewPageLayout, #viewPlainReading, #viewSmartQA, #viewExcerpts) {
+  --desk-pad: clamp(8px, 1vw, 14px);
+  --desk-inset: 4px;
+  --desk-control: 30px;
+}
+html[data-density="spacious"] :is(#viewPageLayout, #viewPlainReading, #viewSmartQA, #viewExcerpts) {
+  --desk-inset: 8px;
+  --desk-control: 36px;
+}
+:is(#viewPageLayout, #viewPlainReading, #viewSmartQA, #viewExcerpts) .layout-masthead {
+  flex: none;
+  gap: 6px 12px;
+  padding: var(--desk-inset) var(--desk-pad);
+  border-color: var(--line);
+  background: linear-gradient(110deg, #fcf8ed, #f7efdc);
+  color: var(--ink);
+}
+:is(#viewPageLayout, #viewPlainReading, #viewSmartQA, #viewExcerpts) .layout-masthead-title { gap: 7px; }
+:is(#viewPageLayout, #viewPlainReading, #viewSmartQA, #viewExcerpts) .layout-masthead h1 {
+  font-size: 17px;
+  color: var(--ink);
+}
+:is(#viewPageLayout, #viewPlainReading, #viewSmartQA, #viewExcerpts) .layout-masthead .layout-bookmark {
+  flex-basis: 19px;
+  width: 19px;
+  height: 22px;
+  border-radius: 3px;
+  box-shadow: var(--shadow-sm);
+}
+:is(#viewPageLayout, #viewPlainReading, #viewSmartQA, #viewExcerpts) .layout-masthead .btn {
+  min-height: var(--desk-control);
+  padding: 4px 9px;
+  font-size: 13px;
+  border-radius: 5px;
+  margin: 0;
+}
+:is(#viewPageLayout, #viewPlainReading, #viewSmartQA, #viewExcerpts) .layout-masthead .btn:not(.primary) {
+  color: var(--ink-soft);
+  background: var(--paper-2);
+  border-color: var(--line);
+}
+:is(#viewPageLayout, #viewPlainReading, #viewSmartQA, #viewExcerpts) .layout-masthead .btn:not(.primary):hover:not(:disabled) {
+  color: var(--qing-dark);
+  background: var(--qing-soft);
+  border-color: var(--qing);
+}
+:is(#viewPageLayout, #viewPlainReading, #viewSmartQA, #viewExcerpts) .layout-masthead button:focus-visible {
+  outline: 2px solid var(--qing);
+  outline-offset: 1px;
+}
+
+#viewPageLayout .layout-masthead .layout-nav {
+  flex: 1;
+  gap: 5px;
+  background: none;
+  padding: 0;
+  border: none;
+}
+#viewPageLayout .layout-nav-item {
+  min-height: var(--desk-control);
+  padding: 4px 10px;
+  font-size: 13px;
+}
+#viewPageLayout .layout-masthead #btnLayoutReadingGuide { margin-inline-start: auto; }
+#viewPageLayout .layout-page-selector { gap: 8px; }
+#viewPageLayout [data-stage="ready"] .layout-page-identity { flex: 1 1 220px; }
+#viewPageLayout .layout-page-bar h2, #viewPageLayout .layout-document-head h2 { font-size: 17px; }
+#viewPageLayout .layout-document-head, #viewPageLayout .layout-document-foot {
+  gap: 6px;
+  padding-block: var(--desk-inset);
+}
+html[data-density="compact"] #viewPageLayout .layout-workspace { --layout-pad: var(--desk-pad); }
+html[data-density="compact"] #viewPageLayout .layout-workspace :is(.layout-actions, .layout-document-foot) .btn {
+  min-height: 30px;
+  padding: 4px 8px;
+}
+html[data-density="compact"] #viewPageLayout .layout-context-option { min-height: 35px; padding-block: 3px; }
+html[data-density="compact"] #viewPageLayout .layout-document-body { padding-block: 7px; }
+html[data-density="compact"] #viewPageLayout .layout-preview { padding-block: 9px; }
+html[data-density="compact"] #viewPageLayout .layout-preview p { line-height: 1.7; }
+@media (max-width: 720px) {
+  #viewPageLayout .layout-masthead .layout-nav { order: 1; flex: 1 1 100%; }
+  #viewPageLayout .layout-nav-item { padding-inline: 6px; }
+  #viewPageLayout .layout-page-selector .layout-actions { gap: 6px; }
+  #viewPageLayout .layout-masthead #btnLayoutReadingGuide { padding-inline: 6px; }
+  #viewPageLayout .layout-button-set { max-width: 100%; flex-wrap: wrap; }
+  #viewPageLayout .layout-button-set .btn { padding-inline: 7px; }
+  #viewPageLayout .layout-draft-bar { flex-wrap: wrap; }
+  #viewPageLayout .layout-dialog { max-height: calc(100dvh - 22px); overflow: auto; }
+  #viewPageLayout .layout-dialog header { gap: 6px; }
+  #viewPageLayout .layout-sentence-evidence { overflow-wrap: anywhere; }
+}
+
 .layout-desk, .layout-archive { min-width: 0; }
 .layout-page-bar {
   padding: 19px var(--layout-pad);
@@ -238,6 +338,7 @@
   color: var(--ink-soft);
   font-size: 12px;
 }
+.layout-status:empty { display: none; }
 .layout-status[data-saved="true"] {
   border-color: #b8cdc4;
   background: #edf4ef;
@@ -286,7 +387,7 @@
   overflow-wrap: anywhere;
 }
 .layout-preview p:last-child { margin-bottom: 0; }
-.layout-preview[data-raw="true"] p { font-size: clamp(16px, 1.3vw, 18px); color: var(--ink-soft); }
+.layout-preview[data-raw="true"] p { font-size: max(var(--ocr-size, 16px), min(1.3vw, 18px)); color: var(--ink-soft); }
 .layout-document-foot {
   padding: 11px var(--layout-pad);
   justify-content: flex-end;

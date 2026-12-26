@@ -103,7 +103,17 @@ class BookExtractTests(unittest.TestCase):
     def test_frontend(self):
         html = Path('app/web/index.html').read_text(encoding='utf-8')
         js = Path('app/web/workbench-views.js').read_text(encoding='utf-8')
-        for value in ('btnBookExtractAll', 'btnBookRetryFailed', 'bookExtractSummary', '一键生成 / 更新方剂表与图谱', '仅重试失败页'):
+        for value in ('semGenerate', 'btnBookRetryFailed', 'bookExtractSummary', '生成全书知识库', '仅重试失败页'):
             self.assertIn(value, html)
-        self.assertIn("'/extract'", js)
+        semantic = Path('app/web/semantic-workbench.js').read_text(encoding='utf-8')
+        self.assertNotIn("btnBookExtractAll", html)
+        self.assertNotIn("bookEngine", html)
+        self.assertNotIn("规则抽取", html)
+        self.assertNotIn("post(url + '/extract', {whole_book: true})", js)
+        self.assertIn('url("/extract",', semantic)
+        self.assertIn('engine:"deepseek_primary"', semantic)
+        self.assertIn('needs_consent', semantic)
+        self.assertIn('public_text:live', semantic)
+        self.assertIn('allow_cloud:live', semantic)
+        self.assertIn('semantic-tables.js', html)
         self.assertIn('page_ids: state.failedIds', js)

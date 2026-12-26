@@ -86,8 +86,10 @@ class CacheIntegrationTests(unittest.TestCase):
 
     def test_replace_permission_error_recovers_on_retry(self):
         original_replace = book_knowledge.os.replace
+        # A global time.sleep patch also catches the chat-room saver thread.
+        sleep = mock.Mock()
         with mock.patch.object(book_knowledge.os, 'replace') as replace, \
-             mock.patch.object(book_knowledge.time, 'sleep') as sleep:
+             mock.patch.object(book_knowledge, 'time', SimpleNamespace(sleep=sleep)):
             def replace_then_publish(source, destination):
                 if replace.call_count == 1:
                     raise PermissionError('busy')
@@ -101,8 +103,9 @@ class CacheIntegrationTests(unittest.TestCase):
         self.assertEqual(list(self.path.parent.glob('.knowledge-*.tmp')), [])
 
     def test_replace_persistent_permission_error_falls_back_and_cleans_temp(self):
+        sleep = mock.Mock()
         with mock.patch.object(book_knowledge.os, 'replace', side_effect=PermissionError('busy')) as replace, \
-             mock.patch.object(book_knowledge.time, 'sleep') as sleep, \
+             mock.patch.object(book_knowledge, 'time', SimpleNamespace(sleep=sleep)), \
              self.assertLogs('app.book_knowledge', level='WARNING'):
             result = book_knowledge.refresh_book_knowledge(self.book_id)
         expected = build_book_knowledge(store.read_knowledge_snapshot(self.book_id))
@@ -124,8 +127,9 @@ class CacheIntegrationTests(unittest.TestCase):
             return original_replace(source, destination)
         def advance_revision(delay):
             store.update_book(self.book_id, title='Updated title')
+        sleep = mock.Mock(side_effect=advance_revision)
         with mock.patch.object(book_knowledge.os, 'replace', side_effect=replace) as replace_mock, \
-             mock.patch.object(book_knowledge.time, 'sleep', side_effect=advance_revision) as sleep:
+             mock.patch.object(book_knowledge, 'time', SimpleNamespace(sleep=sleep)):
             result = book_knowledge.refresh_book_knowledge(self.book_id)
         sleep.assert_called_once_with(book_knowledge._REPLACE_RETRY_DELAYS[0])
         self.assertEqual(replace_mock.call_count, 2)

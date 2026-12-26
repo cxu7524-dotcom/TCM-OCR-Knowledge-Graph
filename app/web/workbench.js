@@ -55,6 +55,7 @@ function isStalePage(page) {
 function resolveEvidenceLocation(page, ref, oldQuote, oldRange) {
   const blocks = page.blocks || [], key = String(ref || "");
   let matches = blocks.map((block, index) => ({block, index})).filter(x => key && x.block.block_ref === key);
+  if (page.engine === "h1_v2" && key.includes(":") && !matches.length) return {found:false, reason:"原文引用版本或页面不匹配"};
   if (!matches.length && key) {
     const line = key.split(":").pop();
     matches = blocks.map((block, index) => ({block, index})).filter(x => x.block.line_id === key || x.block.line_id === line);
@@ -62,6 +63,9 @@ function resolveEvidenceLocation(page, ref, oldQuote, oldRange) {
   if (matches.length !== 1) return {found: false, reason: "该证据对应的原文块已不存在，请重新生成方剂表与图谱"};
   const {block, index} = matches[0], chars = Array.from(String(block.text || "")), quote = String(oldQuote || "");
   const valid = Array.isArray(oldRange) && oldRange.length === 2 && oldRange.every(Number.isInteger) && oldRange[0] >= 0 && oldRange[1] >= oldRange[0] && oldRange[1] <= chars.length;
+  if (page.engine === "h1_v2" && window.ColumnEvidence) {
+    return window.ColumnEvidence.resolve(block, index, oldRange, quote, isStalePage(page));
+  }
   if (quote && valid && chars.slice(oldRange[0], oldRange[1]).join("") === quote) return {found: true, index, block, charRange: oldRange, exact: true, note: ""};
   const needle = Array.from(quote), positions = [];
   if (needle.length) for (let i = 0; i <= chars.length - needle.length; i++) if (chars.slice(i, i + needle.length).join("") === quote) positions.push(i);
@@ -119,9 +123,10 @@ const S = {
   selection: 0, pageStatus: "", structTab: "text", entFilter: "", selectedLines: [],
   rangeMode: false, lineAnchor: "",
   pendingReviews: [], handledAuditKeys: new Set(), pendingReviewError: "",
-  zoom: 100, qaOpen: true, returnOrigin: null, showBoxes: true, showTags: true,
+  reviewHistory: [], unresolvedMarks: new Map(),
+  zoom: 100, returnOrigin: null, showBoxes: true, showTags: true,
   diagnostics: false, diagnosticFilters: new Set(["normal", "raw", "warning", "annotation", "review"]), diagnosticEntries: [],
-  kgScope: "cur", kgPageId: null, kgBookId: null, graphPages: new Map()
+  kgScope: "cur", kgPageId: null, kgBookId: null, semanticBookId: null, graphPages: new Map()
 };
 const UPLOAD_HINT = "拖拽或点击上传（PNG / JPG / BMP / WebP / TIFF）";
 const extractingPages = new Set();
@@ -185,7 +190,8 @@ function toast(message) {
 }
 
 function switchView(view, updateUrl = true) {
-  if (S.view !== view) stopReadingSpeech();
+  const changed = S.view !== view;
+  if (changed) stopReadingSpeech();
   S.view = view;
   viewButtons.forEach(btn => {
     const active = btn.dataset.view === view;
@@ -207,6 +213,8 @@ function switchView(view, updateUrl = true) {
   if (view === "reading") showPlainReading(curPage(), { refresh: true });
   if (view === "layout") showPageLayout();
   else renderLibraryTitle();
+  if (changed) window.SemanticWorkbench?.viewChanged();
+  window.ApprovedKnowledge?.check();
   if (updateUrl) syncAddress();
 }
 
@@ -216,21 +224,39 @@ function syncAddress() {
   else url.searchParams.delete("page");
   if (S.view === "recognize") url.searchParams.delete("view");
   else url.searchParams.set("view", S.view);
+  if (S.view === "recognize" && !$("bookKnowledge").hidden && S.bookId) url.searchParams.set("knowledge", S.bookId);
+  else url.searchParams.delete("knowledge");
   if (S.view !== "excerpts") url.searchParams.delete("topic");
   if (S.view === "graph") {
     url.searchParams.set("graphScope", S.kgScope);
     const graphId = graphSelection();
     if (graphId) url.searchParams.set("graphItem", graphId);
     else url.searchParams.delete("graphItem");
+    if (S.kgScope === "semantic") {
+      url.searchParams.set("grouping", $("kgGrouping").value);
+      url.searchParams.set("visibility", $("kgVisibility").value);
+    }
   } else {
     url.searchParams.delete("graphScope");
     url.searchParams.delete("graphItem");
+  }
+  if (S.view !== "graph" || S.kgScope !== "semantic") {
+    url.searchParams.delete("grouping");
+    url.searchParams.delete("visibility");
+  }
+  if (S.view === "smartqa" && $("approvedQA")?.hidden === false) {
+    url.searchParams.set("qaScope", "approved");
+    url.searchParams.set("qaBook", $("approvedBook").value);
+  } else {
+    url.searchParams.delete("qaScope");
+    url.searchParams.delete("qaBook");
   }
   if (S.view !== "layout") url.searchParams.delete("layoutPage");
   if (S.view === "chat" && CR.room) url.searchParams.set("room", CR.room);
   else url.searchParams.delete("room");
   url.searchParams.delete("step");
-  history.replaceState(null, "", url);
+  history.replaceState(history.state, "", url);
+  window.WorkbenchHistory?.changed();
 }
 
 function closeLibrary() {
@@ -252,10 +278,15 @@ document.addEventListener("keydown", e => {
   }
 });
 viewButtons.forEach(btn => {
-  btn.onclick = () => switchView(btn.dataset.view);
+  btn.onclick = () => {
+    if (btn.dataset.view === "graph" && S.view === "recognize" && S.bookId && !$("bookKnowledge").hidden) {
+      window.SemanticGraph.open(S.bookId);
+    } else switchView(btn.dataset.view);
+  };
 });
 
-const displayName = page => page.is_demo ? page.page_id + " · 示例" : page.page_id;
+const displayName = page => page.is_demo ? page.page_id + " · 示例" :
+  page.book_id && /^upload-/.test(page.page_id) ? "扫描原图" : page.page_id;
 const pageLabel = p => S.bookId && p.page_no ? "第 " + p.page_no + " 页" : "散页";
 
 function renderLibraryTitle(bookTitle) {
@@ -268,16 +299,22 @@ function renderLibraryTitle(bookTitle) {
   $("btnLib").toggleAttribute("data-layout-context", layout);
 }
 
+function libraryBooks() {
+  // 书页可能比书目先加载，当前书仍然是有效的上传目标。
+  if (!S.bookId || S.books.some(b => b.book_id === S.bookId)) return S.books;
+  return [...S.books, { book_id: S.bookId, title: S.bookDetail?.book?.title || "当前书籍" }];
+}
+
 function renderLibrary() {
-  const listedBook = S.books.find(b => b.book_id === S.bookId);
-  const title = listedBook?.title || S.bookDetail?.book?.title || (S.bookId ? "当前书籍" : "未归属散页");
-  renderLibraryTitle(title);
-  const books = S.bookId && !listedBook ? [...S.books, {book_id: S.bookId, title}] : S.books;
-  const options = '<option value="">未归属散页</option>' + books.map(b =>
+  renderLibraryTitle();
+  window.recognitionLayout?.syncPages();
+  const options = '<option value="">未归属散页</option>' + libraryBooks().map(b =>
     '<option value="' + esc(b.book_id) + '">' + esc(b.title) + '</option>').join("");
   for (const id of ["topBookSelect", "scanBookSelect"]) { $(id).innerHTML = options; $(id).value = S.bookId; }
   $("editBook").disabled = !S.bookId;
   $("chkUploadAutoExtract").closest("label").hidden = Boolean(S.bookId);
+  $("uploadScanLabel").textContent = S.bookId ? "追加扫描页到本书" : "上传扫描页";
+  $("dropzoneImportBook").textContent = S.bookId ? "追加 PDF / ZIP 到本书" : "导入 PDF / ZIP 整书";
   $("libraryCount").textContent = S.catalogLoading ? "正在读取书页…" : "共 " + S.pages.length + " 页";
   const emptyMessage = S.catalogLoading ? "正在读取已入库书页…" : "古籍库暂无入库页面";
   const search = $("librarySearch").value.trim().toLowerCase();
@@ -296,7 +333,7 @@ function renderLibrary() {
       ? '<img alt="" loading="lazy" src="' + esc(url) + '">' : "";
     const current = p.page_id === S.pageId;
     const key = "page:" + p.page_id;
-    const caption = thumbnail + '<span class="thumb-meta"><b>' + esc(pageLabel(p)) + "</b><span>" + esc(p.page_id) + "</span></span>";
+    const caption = thumbnail + '<span class="thumb-meta"><b>' + esc(pageLabel(p)) + "</b><span>" + esc(displayName(p)) + "</span></span>";
     const star = !p.book_id && !p.is_demo ? excerptStarButton(key, "散页 " + p.page_id, starred.has(key), 'data-star-page="' + esc(p.page_id) + '"') : "";
     return '<div class="thumb-card' + (current ? " cur" : "") + '"><button type="button" class="thumb-open" data-page="' +
       esc(p.page_id) + '"' + (current ? ' aria-current="page"' : "") + '>' + caption + "</button>" + star + "</div>";
@@ -552,7 +589,7 @@ function buildDiagnosticEntries(page) {
   const add = (kind, item, block, audit) => {
     const detection = kind === "raw" || kind === "warning" ? item : block && detections.find(d =>
       d && d.line_id != null && String(d.line_id) !== "" && String(d.line_id) === String(block.line_id));
-    if (item && validBox(item.bbox)) entries.push({kind, item, block: block || null, audit: audit || null, detection: detection || null, bbox: item.bbox});
+    if (item && validBox(item.bbox)) entries.push({kind, engine: page.engine, item, block: block || null, audit: audit || null, detection: detection || null, bbox: item.bbox});
   };
   for (const block of blocks) {
     add("normal", block, block, matchAudit(block));
@@ -592,7 +629,7 @@ function diagnosticDetails(entry) {
   return [
     ["类型", {normal: "正常", raw: "原始检测", warning: "空读／低分", annotation: "夹注", review: "复核风险", missing: "疑似漏字", character: "估计字框"}[entry.kind]],
     ["行号 / 状态 / 角色", [item.line_id || block.line_id, item.status, item.role || item.seg_type].filter(Boolean).join(" / ")],
-    ["检测分数", detection.score ?? item.score], ["识别置信度", item.conf ?? detection.conf ?? block.conf],
+    ["检测分数", detection.score ?? item.score], ["识别置信度", entry.engine === "h1_v2" ? "未提供" : item.conf ?? detection.conf ?? block.conf],
     ["初识", block.text_original ?? audit.before_ocr ?? item.text],
     ["分段", segments.length ? segments.map(s => s && s.text || "").join("") : (entry.kind === "annotation" ? item.text : "")],
     ["字符完整度", item.character_coverage ? `已识别 ${item.character_coverage.recognized_char_count} 字；图像估计 ${item.character_coverage.expected_count_min}–${item.character_coverage.expected_count_max} 字（待人工核对）` : ""],
@@ -610,7 +647,7 @@ function diagnosticDetails(entry) {
 function normalizePage(id, result) {
   const page = result.page || {};
   return {
-    ...page, id, result,
+    ...page, id, result, column_alignment: result.column_alignment,
     content_version: result.content_version ?? page.content_version ?? 1,
     extracted_content_version: result.extracted_content_version ?? page.extracted_content_version ?? null,
     needs_recompute: result.needs_recompute ?? page.needs_recompute ?? false,
@@ -647,27 +684,31 @@ async function readPage(id, { fresh = false } = {}) {
 async function selectPage(id, { lineIds = [], source = null, excerptRefs = [], navigation = null } = {}) {
   if (navigation === null) ++citationNavigation;
   const ticket = ++S.selection;
+  window.SemanticWorkbench?.pageChanged(id);
   S.pageId = id;
   S.page = EMPTY_PAGE;
   S.selectedLines = [];
   S.lineAnchor = "";
   S.rangeMode = false;
   S.pendingReviews = [];
+  S.reviewHistory = [];
+  S.unresolvedMarks = new Map();
   S.handledAuditKeys = new Set();
   S.pendingReviewError = "";
   S.pageStatus = id ? "正在读取识别结果…" : "请上传扫描页或加载项目示例。";
   $("lineSearch").value = "";
   const url = new URL(location.href);
+  if (url.searchParams.get("page") !== id) url.searchParams.delete("column");
   if (!excerptRefs.length && (url.searchParams.has("excerpt") || url.searchParams.get("page") !== id)) {
     if (url.searchParams.get("page") !== id) url.searchParams.delete("formula");
     url.searchParams.delete("excerpt");
-    history.replaceState(null, "", url);
+    history.replaceState(history.state, "", url);
   }
   renderPage();
   syncAddress();
   if (!id) return false;
   try {
-    const page = await readPage(id);
+    const page = await readPage(id, { fresh: true });
     if (ticket !== S.selection) return false;
     S.page = page;
     S.pageStatus = "";
@@ -680,6 +721,10 @@ async function selectPage(id, { lineIds = [], source = null, excerptRefs = [], n
       if (blocks.length !== refs.size) toast(blocks.length ? "已定位仍可找到的收藏行" : "已打开古籍页，收藏的原文位置已找不到");
     } else {
       highlightLines(source ? sourceLines(page, source) : lineIds);
+      if (!source && !lineIds.length && url.searchParams.has("column")) {
+        window.ColumnEvidence?.restore(url.searchParams.get("column"));
+        window.recognitionLayout?.reveal("results");
+      }
     }
     if (S.view === "smartqa") renderSmartQA();
     return true;
@@ -723,6 +768,13 @@ function renderVlmBar() {
   $("vlmTierBadge").className = "badge " + style;
   $("vlmTierBadge").textContent = label;
   $("vlmTierMeta").textContent = meta;
+  const status = $("pageTools");
+  const stale = isStalePage(p);
+  const alert = stale || pending || style === "red" || p.vlm_review_status === "partial";
+  status.textContent = (busy || extractingPages.has(p.id) ? "处理中" : stale ? "待更新" :
+    pending ? "待复核" : style === "red" ? "复核异常" : p.vlm_review_status === "partial" ? "部分完成" : "识别") + " ▾";
+  status.title = button.textContent + " · " + label + " · 页面操作";
+  status.toggleAttribute("data-alert", Boolean(alert));
 }
 
 function renderVlmAuditPanel() {
@@ -816,28 +868,34 @@ function renderPage() {
   renderExtractionState(p);
   const inBook = Boolean(p.book_id || S.bookId);
   $("btnExtractPage").hidden = inBook;
+  for (const prompt of document.querySelectorAll('[data-run="btnExtractPage"]')) {
+    prompt.hidden = inBook || !p.id || p.extraction_state === "up_to_date";
+    prompt.disabled = $("btnExtractPage").disabled;
+    prompt.textContent = $("btnExtractPage").textContent;
+  }
   $("btnVlmReview").hidden = inBook;
   $("btnJumpGraph").hidden = inBook;
   $("entityTabLabel").textContent = inBook ? "本页实体" : "实体关系";
   document.querySelector('.stab[data-tab="table"]').hidden = inBook;
-  $("tabBtnAudit").hidden = inBook;
+  $("tabBtnAudit").hidden = inBook && p.engine !== "h1_v2";
   $("triTotalBadge").parentElement.hidden = inBook;
   $("triTbody").closest("table").hidden = inBook;
-  if (inBook && ["table", "audit"].includes(S.structTab)) switchStructTab("text");
-  if (inBook) $("extractErrorBanner").textContent = p.result?.book_generation?.state === "content_stale"
-    ? "正文或页序已修改，请在全书知识库重新生成两张总表。"
-    : "整书方剂表与实体表可在全书知识库统一生成。";
+  if (inBook && (S.structTab === "table" || (S.structTab === "audit" && $("tabBtnAudit").hidden))) switchStructTab("text");
+  $("openBookKnowledge").hidden = !inBook;
+  if (inBook) $("extractErrorBanner").textContent = "";
   if (S.view === "reading") showPlainReading(p);
   const listedPage = S.pages.find(item => item.page_id === S.pageId);
-  $("scanTitle").textContent = S.pageId ? (listedPage ? pageLabel(listedPage) + " · " : "") + displayName(p.id ? p : { page_id: S.pageId }) : "古籍扫描原图";
+  $("scanTitle").textContent = S.pageId ? (listedPage ? pageLabel(listedPage) + " · " : "") +
+    displayName(listedPage || (p.id ? p : { page_id: S.pageId, book_id: S.bookId })) : "古籍扫描原图";
   $("scanTitle").title = $("scanTitle").textContent;
   $("pageStatLine").textContent = p.id
-    ? p.blocks.length + " 行 · " + (inBook ? p.entities.length + " 个实体" : p.tables.length + " 张表 · " + p.triples.length + " 条关系") : "";
+    ? p.blocks.length + (p.engine === "h1_v2" ? " 正文块 · " : " 行 · ") + (inBook ? p.entities.length + " 个实体" : p.tables.length + " 张表 · " + p.triples.length + " 条关系") : "";
   $("cntText").textContent = p.blocks.length;
   $("cntTable").textContent = p.tables.length;
   $("cntEntity").textContent = inBook ? p.entities.length : p.triples.length + " / " + p.entities.length;
+  $("btnAskCurrentPage").disabled = !p.id;
   $("btnStructureExport").disabled = !p.id;
-  updateExcerptSelection([]);
+  updateExcerptSelection(p.blocks.filter(b => S.selectedLines.includes(b.line_id)));
   $("btnTableExport").disabled = !p.tables.length;
   $("btnRemovePage").hidden = !p.id;
   renderVlmBar();
@@ -845,7 +903,7 @@ function renderPage() {
   $("footQuote").textContent = p.id
     ? (p.result.badge || "点击文字框或结果条目核对出处") : S.pageStatus;
   $("footMeta").textContent = "—";
-  $("footConfBadge").textContent = "置信度 —";
+  $("footConfBadge").textContent = p.engine === "h1_v2" ? "置信度 未提供" : "置信度 —";
   renderLibrary();
   renderScan();
   renderTextTab();
@@ -855,6 +913,16 @@ function renderPage() {
   updateJumpBanner();
 }
 
+// Remember the image-space centre before the containing pane changes dimensions.
+let scanAnchor = null;
+function rememberScanAnchor() {
+  const viewport = $("scanViewport"), stage = $("scanStage");
+  if (!viewport.clientWidth || !stage.offsetWidth || !stage.offsetHeight) return;
+  const v = viewport.getBoundingClientRect(), s = stage.getBoundingClientRect();
+  scanAnchor = { page: S.pageId, x: (v.left + v.width / 2 - s.left) / s.width,
+    y: (v.top + v.height / 2 - s.top) / s.height };
+}
+$("scanViewport").addEventListener("scroll", rememberScanAnchor, {passive:true});
 function applyZoom() {
   const p = curPage();
   const viewport = $("scanViewport");
@@ -862,11 +930,24 @@ function applyZoom() {
   const height = p.height || 1000;
   const style = getComputedStyle(viewport);
   const availableWidth = viewport.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  // Calculate against the unreserved canvas so the zoom dock cannot oscillate.
+  const fullHeight = viewport.clientHeight - 2 * parseFloat(style.paddingTop);
+  if (availableWidth <= 0 || fullHeight <= 0) return;
+  const scaled = Math.min(availableWidth, fullHeight * width / height) * S.zoom / 100;
+  viewport.parentElement.classList.toggle("zoom-inline",
+    scaled > availableWidth - 286 && scaled * height / width > fullHeight - 84);
   const availableHeight = viewport.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
-  if (availableWidth <= 0 || availableHeight <= 0) return;
+  if (availableHeight <= 0) return;
   const fit = Math.min(availableWidth, availableHeight * width / height);
   $("scanStage").style.width = Math.floor(fit * S.zoom / 100) + "px";
   $("scanStage").style.aspectRatio = width + " / " + height;
+  const stage = $("scanStage");
+  const v = viewport.getBoundingClientRect(), s = stage.getBoundingClientRect();
+  if (scanAnchor?.page === S.pageId && S.zoom > 100) {
+    viewport.scrollLeft += s.left + scanAnchor.x * s.width - v.left - v.width / 2;
+    viewport.scrollTop += s.top + scanAnchor.y * s.height - v.top - v.height / 2;
+  }
+  rememberScanAnchor();
   $("zoomLabel").textContent = S.zoom === 100 ? "适应 100%" : S.zoom + "%";
 }
 if (window.ResizeObserver) new ResizeObserver(applyZoom).observe($("scanViewport"));
@@ -905,9 +986,10 @@ function renderScan() {
     const style = "left:" + x1 / p.width * 100 + "%;top:" + y1 / p.height * 100 +
       "%;width:" + (x2 - x1) / p.width * 100 + "%;height:" + (y2 - y1) / p.height * 100 + "%";
     return '<button type="button" class="bbox' + (x2 / p.width < 0.12 ? " at-left" : "") + '" data-line="' + esc(b.line_id) + '" style="' + style +
-      '" title="' + esc(b.text) + '"><span class="btag">' + esc(b.line_id) +
+      '" title="' + esc(b.text) + '"><span class="btag">' + esc(scanLabel(b.line_id, p)) +
       '</span><span class="vtxt">' + esc(b.text) + "</span></button>";
   }).join("");
+  window.ColumnEvidence?.scan(p);
   renderDiagnostics();
 }
 
@@ -967,6 +1049,7 @@ $("diagnosticLegend").onchange = e => {
   renderDiagnostics();
 };
 $("bboxLayer").onclick = e => {
+  if (window.ColumnEvidence?.pick(e, true)) return;
   const line = e.target.closest("[data-line]")?.dataset.line;
   if (line) pickTextLine(line, e.shiftKey, { scan: false });
 };
@@ -988,11 +1071,19 @@ $("btnZoomFit").onclick = () => { S.zoom = 100; applyZoom(); };
 $("btnCollatePage").onclick = $("btnCollatePageAction").onclick = () => {
   const pid = S.pageId;
   if (!pid) { toast("先从古籍库选一页，再进入校勘"); return; }
-  location.href = "/collate?" + new URLSearchParams({ page_id: pid });
+  const params = window.ColumnEvidence?.collateParams() || {};
+  if ("column" in params) {
+    const url = new URL(location.href);
+    url.searchParams.set("column", params.column);
+    history.replaceState(history.state, "", url);
+  }
+  location.href = "/collate?" + new URLSearchParams({ page_id: pid, ...params });
 };
 
 function highlightLines(ids, { scan = true, forceScan = false } = {}) {
+  if (forceScan && ids.length) window.recognitionLayout?.reveal("scan");
   S.selectedLines = [...new Set(ids.filter(Boolean))];
+  window.ColumnEvidence?.reset();
   const selected = new Set(S.selectedLines);
   let firstBox, firstRow;
   document.querySelectorAll("#bboxLayer [data-line], #lineList [data-line]").forEach(el => {
@@ -1007,9 +1098,11 @@ function highlightLines(ids, { scan = true, forceScan = false } = {}) {
   updateExcerptSelection(matching);
   $("footQuote").textContent = first ? matching.map(b => "【" + b.line_id + "】" + b.text).join("  ")
     : (S.pageStatus || curPage().result?.badge || "点击原文或结果条目核对出处");
+  // Keep coordinates available when the footer truncates them.
   $("footMeta").textContent = first && validBox(first.bbox) ? first.bbox.join(", ") : "—";
-  $("footConfBadge").textContent = first && Number.isFinite(first.conf)
+  $("footConfBadge").textContent = curPage().engine === "h1_v2" ? "置信度 未提供" : first && Number.isFinite(first.conf)
     ? "置信度 " + Math.round(first.conf * 100) + "%" : "置信度 —";
+  if (first) $("footQuote").parentElement.title += "\n" + $("footMeta").textContent + " · " + $("footConfBadge").textContent;
   if (scan && S.showBoxes && (forceScan || S.zoom > 100)) firstBox?.scrollIntoView({ block: "nearest", inline: "nearest" });
   if (S.structTab === "text") firstRow?.scrollIntoView({ block: "nearest" });
   return matching.length > 0;
@@ -1025,8 +1118,28 @@ function updateExcerptSelection(blocks) {
   add.disabled = !blocks.some(b => b.text.trim());
   add.textContent = blocks.length > 1 ? "收藏 " + blocks.length + " 行" : "加入收藏";
   $("btnPlainReading").disabled = add.disabled;
+  $("selectionTools").hidden = add.disabled;
+  $("askSelection").title = "引用选中原文和行号，在当前页范围内提问";
+  const quote = $("footQuote").parentElement;
+  quote.title = blocks.map(b => b.line_id + " · " + b.text).join("\n");
 }
 
+$("clearSelection").onclick = () => {
+  S.lineAnchor = "";
+  S.rangeMode = false;
+  window.ColumnEvidence?.resetAnchor();
+  highlightLines([]);
+  $("btnExcerptRange").focus();
+};
+$("askSelection").onclick = () => {
+  const lines = curPage().blocks.filter(b => S.selectedLines.includes(b.line_id));
+  if (!curPage().id || !lines.length) return;
+  const quote = lines.map(b => "【" + b.line_id + "】" + b.text).join(" ");
+  const input = $("sqInput");
+  const prefix = "请结合本页原文「" + quote + "」回答：";
+  openQuestionForPage(prefix);
+  input.setSelectionRange(input.value.length, input.value.length);
+};
 function pickTextLine(line, extend, options) {
   const blocks = curPage().blocks;
   const start = blocks.findIndex(b => b.line_id === S.lineAnchor);
@@ -1042,13 +1155,14 @@ function pickTextLine(line, extend, options) {
 
 $("btnExcerptRange").onclick = () => {
   S.rangeMode = !S.rangeMode;
+  window.ColumnEvidence?.resetAnchor();
   S.lineAnchor = "";
   const selected = new Set(S.selectedLines);
   updateExcerptSelection(curPage().blocks.filter(b => selected.has(b.line_id)));
 };
 
 function switchStructTab(tab) {
-  if (S.bookId && (tab === "table" || tab === "audit")) tab = "text";
+  if (S.bookId && (tab === "table" || (tab === "audit" && $("tabBtnAudit").hidden))) tab = "text";
   S.structTab = tab;
   document.querySelectorAll(".stab").forEach(b => {
     const active = b.dataset.tab === tab;
@@ -1059,23 +1173,35 @@ function switchStructTab(tab) {
   });
   document.querySelectorAll(".stab-pane").forEach(p => p.classList.toggle("active", p.id === "pane-" + tab));
   if (tab === "audit") refreshPendingReviews();
+  window.WorkbenchHistory?.changed();
 }
 document.querySelectorAll(".stab").forEach(b => { b.onclick = () => switchStructTab(b.dataset.tab); });
 
+function scanLabel(line, page = curPage()) {
+  if (!/^h1_/i.test(line)) return line;
+  const index = page.blocks.findIndex(b => b.line_id === line);
+  if (index < 0) return "查看原文";
+  const kind = page.blocks[index].kind === "small_column_evidence" ? "夹注" : "正文块";
+  return kind + " " + (index + 1);
+}
 function renderTextTab() {
+  if (window.ColumnEvidence?.render(curPage())) return;
   const q = $("lineSearch").value.trim().toLowerCase();
   const applied = new Map((curPage().vlm_review_audit || []).filter(a => a.applied === true).map(a => [String(a.line_id), a]));
   const blocks = curPage().blocks.filter(b => [b.text, b.text_norm, b.line_id]
-    .some(value => value.toLowerCase().includes(q)));
+    .some(value => value.toLowerCase().includes(q)) ||
+    (curPage().engine === "h1_v2" && b.text.replace(/\s/gu, "").toLowerCase().includes(q.replace(/\s/gu, ""))));
   $("lineList").innerHTML = blocks.map(b => '<button type="button" class="line-row ' +
     (S.selectedLines.includes(b.line_id) ? "sel " : "") + (applied.has(b.line_id) ? "vlm-applied" : "") + '" aria-pressed="' +
     S.selectedLines.includes(b.line_id) + '" data-line="' + esc(b.line_id) + '">' +
-    '<span class="line-ord">' + esc(b.reading_order) + " · " + esc(b.line_id) +
+    '<span class="line-ord">' + esc(/^h1_/i.test(b.line_id) ? scanLabel(b.line_id) : b.reading_order + " · " + b.line_id) +
     '</span><span class="line-txt">' + esc(b.text) + '</span>' + (applied.has(b.line_id) ? '<span class="vlm-tag" title="原本地识别：' + esc(applied.get(b.line_id).before_ocr || '') + '">Tier-2复核</span>' : '') + '<span class="line-conf">' +
-    (Number.isFinite(b.conf) ? Math.round(b.conf * 100) + "%" : "—") + "</span></button>").join("") ||
+    (curPage().engine === "h1_v2" ? "未提供" : Number.isFinite(b.conf) ? Math.round(b.conf * 100) + "%" : "—") + "</span></button>").join("") +
+    (window.ColumnEvidence?.margins(curPage(), q) || "") ||
     '<p class="local-note">' + esc(S.pageStatus || (q ? "没有匹配的文字" : "本页暂无识别文字")) + "</p>";
 }
 $("lineList").onclick = e => {
+  if (window.ColumnEvidence?.pick(e, false)) return;
   const line = e.target.closest("[data-line]")?.dataset.line;
   if (line) pickTextLine(line, e.shiftKey);
 };
@@ -1164,11 +1290,13 @@ async function processRecognitionQueue() {
       if (!result.page_id) throw new Error("服务未返回页面 ID");
       item.result = result; item.status = "success";
       S.cachedPages.delete(result.page_id);
-      await notifyBookChanged(item.bookId, result.page_id);
+      // 书目刷新和读取刚保存的 OCR 相互独立，保留用户切页保护和上传队列顺序。
+      const updates = [notifyBookChanged(item.bookId, result.page_id)];
       if (!item.existingPage && S.bookId === item.bookId && S.selection === item.selection) {
         S.returnOrigin = null;
-        await selectPage(result.page_id);
+        updates.push(selectPage(result.page_id));
       }
+      await Promise.all(updates);
     } catch (error) {
       item.status = "failed";
       item.conflict = error.status === 409 && !error.data?.page_id;
@@ -1305,13 +1433,30 @@ $("dropzone").ondragleave = () => $("dropzone").classList.remove("drag");
 $("dropzone").ondrop = e => {
   e.preventDefault();
   $("dropzone").classList.remove("drag");
+  acceptDroppedFiles(e);
+};
+function acceptDroppedFiles(e) {
   const files = Array.from(e.dataTransfer.files);
   if (files.length === 1 && /\.(pdf|zip)$/i.test(files[0].name) && window.openBookImportWithFile) {
     window.openBookImportWithFile(files[0]);
     return;
   }
   if (files.length) enqueueRecognition(files);
-};
+}
+$("viewRecognize").addEventListener("dragover", e => {
+  if (!e.dataTransfer.types.includes("Files") || e.target.closest("#dropzone")) return;
+  e.preventDefault();
+  e.currentTarget.classList.add("file-over");
+});
+$("viewRecognize").addEventListener("dragleave", e => {
+  if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.classList.remove("file-over");
+});
+$("viewRecognize").addEventListener("drop", e => {
+  e.currentTarget.classList.remove("file-over");
+  if (e.defaultPrevented || !e.dataTransfer.files.length) return;
+  e.preventDefault();
+  acceptDroppedFiles(e);
+});
 $("fileInput").onchange = e => {
   const files = Array.from(e.target.files);
   e.target.value = "";
@@ -1745,6 +1890,7 @@ function renderTableTab() {
 function showTableEvidence(label, { indices, scope, ranges = [], notes = [] }) {
   const blocks = indices.map(i => curPage().blocks[i]);
   highlightLines(blocks.map(b => b.line_id));
+  if (!notes.length) window.ColumnEvidence?.trace(ranges);
   $("cellTraceBox").hidden = false;
   $("cellTraceBox").textContent = label + (blocks.length ? " · " + scope + "\n" +
     blocks.map(b => b.line_id + " · OCR 原文「" + b.text + "」 · [" + (b.bbox || []).join(", ") + "]").join("\n")
@@ -1783,7 +1929,7 @@ $("formulaWrap").onclick = e => {
 };
 
 function locateButton(line) {
-  return line ? '<button type="button" class="loc-link" data-line="' + esc(line) + '">' + esc(line) + "</button>" : "—";
+  return line ? '<button type="button" class="loc-link" data-line="' + esc(line) + '">' + esc(scanLabel(line)) + "</button>" : "—";
 }
 function renderEntityTab() {
   const p = curPage();
@@ -1813,21 +1959,23 @@ $("btnJumpGraph").onclick = () => showGraphScope("cur", S.pageId);
 
 let pendingReviewRequest;
 
-async function refreshPendingReviews() {
+async function refreshPendingReviews(force = false) {
   const page = curPage();
   const selection = S.selection;
-  if (!page.id || pendingReviewRequest?.selection === selection) return;
+  if (!page.id || (!force && pendingReviewRequest?.selection === selection)) return;
   const request = { selection };
   pendingReviewRequest = request;
   try {
     const state = await api("/api/pages/" + encodeURIComponent(page.id) + "/collation");
-    if (selection !== S.selection) return;
-    const { pending, handledAuditKeys } = CollationReview.auditState(state, page.result);
+    if (selection !== S.selection || pendingReviewRequest !== request) return;
+    const { pending, handledAuditKeys, unresolvedMarks, history } = CollationReview.auditState(state, page.result);
     S.pendingReviews = pending;
+    S.reviewHistory = history;
+    S.unresolvedMarks = unresolvedMarks;
     S.handledAuditKeys = handledAuditKeys;
     S.pendingReviewError = "";
   } catch (error) {
-    if (selection !== S.selection) return;
+    if (selection !== S.selection || pendingReviewRequest !== request) return;
     S.pendingReviewError = "人工待核读取失败，可重新打开「待核」重试。";
   } finally {
     if (pendingReviewRequest === request) pendingReviewRequest = null;
@@ -1836,10 +1984,47 @@ async function refreshPendingReviews() {
 }
 
 window.addEventListener("pageshow", event => {
-  if (event.persisted) refreshPendingReviews();
+  if (event.persisted && window.WorkbenchHistory?.resume()) return;
+  if (event.persisted && curPage().engine === "h1_v2") selectPage(S.pageId);
+  else if (event.persisted) refreshPendingReviews();
 });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && S.view === "recognize") refreshPendingReviews();
+});
+
+function withReviewActions(link, item) {
+  if (!item) return link;
+  const index = S.auditActions.push(item) - 1;
+  const handled = item.status === "confirmed" || item.status === "dismissed";
+  const buttons = handled ?
+    '<span>' + (item.status === "confirmed" ? "已确认" : "已删除待核") + '</span>' +
+    '<button type="button" class="btn xs" data-mark-status="pending">恢复待核</button>' :
+    '<button type="button" class="btn xs qing" data-mark-status="confirmed">确认</button>' +
+    '<button type="button" class="btn xs" data-mark-status="dismissed" title="仅移出待核列表，可恢复，保留正文与原图">删除待核</button>';
+  return '<article class="column-audit-card">' + link + '<div class="column-audit-actions" data-mark-index="' +
+    index + '">' + buttons + '</div></article>';
+}
+
+$("auditList").addEventListener("click", async event => {
+  const button = event.target.closest("[data-mark-status]");
+  if (!button) return;
+  const group = button.closest("[data-mark-index]");
+  const item = S.auditActions[Number(group.dataset.markIndex)];
+  const page = curPage(), status = button.dataset.markStatus;
+  group.querySelectorAll("button").forEach(b => { b.disabled = true; });
+  try {
+    await api("/api/pages/" + encodeURIComponent(page.id) + "/collation/review", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scope: item.scope, key: item.key, status, note: item.note || "",
+        base_version: page.content_version, expected_revision: item.revision || 0 })
+    });
+    if (page === curPage()) toast(status === "pending" ? "已恢复待核" :
+      status === "confirmed" ? "已确认" : "已删除待核，可在已处理记录中恢复");
+  } catch (error) {
+    if (page === curPage()) toast("保存失败，" + error.message);
+  } finally {
+    if (page === curPage()) await refreshPendingReviews(true);
+  }
 });
 
 function pendingReviewCard(page, item) {
@@ -1847,19 +2032,21 @@ function pendingReviewCard(page, item) {
   const href = query("/collate", { page_id: page.id, review: "mark", scope: item.scope, key: item.key });
   const badge = record.line_id ? '<span class="audit-line">' + esc(record.line_id) + "</span>" : "";
   const title = [item.label, item.title].filter(Boolean).join(" · ");
-  return '<a class="audit-card audit-review-link" href="' + esc(href) + '">' +
+  return withReviewActions('<a class="audit-card audit-review-link" href="' + esc(href) + '">' +
     '<div class="audit-card-hd"><b>' + esc(title) + "</b>" + badge + "</div>" +
     '<div class="audit-quote">' + esc(record.text || record.quote || record.value || "") + "</div>" +
     (item.note ? '<div class="audit-why">' + esc(item.note) + "</div>" : "") +
-    '<span class="audit-review-action">去人工复核 <span aria-hidden="true">→</span></span></a>';
+    '<span class="audit-review-action">去人工复核 <span aria-hidden="true">→</span></span></a>', item);
 }
 
 function renderAuditTab() {
   const p = curPage();
+  S.auditActions = [];
   const review = p.unresolved.filter(u => _AUDIT_REVIEW_LOG_REASONS.has(u.reason));
   const unresolved = p.unresolved.filter(u => !_AUDIT_REVIEW_LOG_REASONS.has(u.reason) &&
     !S.handledAuditKeys.has(CollationReview.auditLinkKey(u)));
-  const pendingCount = S.pendingReviews.length + unresolved.length;
+  const ocr = window.ColumnEvidence?.audit(p) || { count: 0, html: "" };
+  const pendingCount = S.pendingReviews.length + unresolved.length + ocr.count;
   $("cntAudit").textContent = pendingCount;
   $("tabBtnAudit").classList.toggle("warn-tab", pendingCount > 0);
   $("auditNote").textContent = [p.result?.unresolved_note, S.pendingReviewError].filter(Boolean).join(" ");
@@ -1879,22 +2066,26 @@ function renderAuditTab() {
       reason: u.reason || "", source_hash: u.source_hash || "",
     });
     const line = u.line_id ? '<span class="audit-line">' + esc(u.line_id) + "</span>" : "";
-    return '<a class="audit-card audit-review-link" href="' + esc(href) + '">' +
+    return withReviewActions('<a class="audit-card audit-review-link" href="' + esc(href) + '">' +
       '<div class="audit-card-hd"><b>' + heading + "</b>" + line + "</div>" + info +
-      '<span class="audit-review-action">去人工复核 <span aria-hidden="true">→</span></span></a>';
+      '<span class="audit-review-action">去人工复核 <span aria-hidden="true">→</span></span></a>',
+      S.unresolvedMarks.get(CollationReview.auditLinkKey(u)));
   }).join("");
   const manual = S.pendingReviews.length
-    ? '<h3 class="audit-group-title">人工标记待核</h3>' + S.pendingReviews.map(item => pendingReviewCard(p, item)).join("")
+    ? '<h3 class="audit-group-title">人工标记待核（' + S.pendingReviews.length + '）</h3>' + S.pendingReviews.map(item => pendingReviewCard(p, item)).join("")
     : "";
   const automatic = unresolved.length
-    ? '<h3 class="audit-group-title">未确认归属</h3>' + cards(unresolved, true)
+    ? '<h3 class="audit-group-title">实体及关系未确认归属（' + unresolved.length + '）</h3>' + cards(unresolved, true)
     : "";
   const empty = S.pendingReviewError || pendingReviewRequest?.selection === S.selection ? "" :
     '<p class="local-note">' + esc(S.pageStatus || "本页暂无待核项") + "</p>";
   const logs = review.length
     ? "<details><summary>大模型复核审计日志（" + review.length + " 条）</summary>" + cards(review) + "</details>"
     : "";
-  $("auditList").innerHTML = (manual + automatic || empty) + logs;
+  const history = S.reviewHistory.length ?
+    '<details class="column-audit-history"><summary>已处理的人工与归属核对（' + S.reviewHistory.length +
+    '）</summary>' + S.reviewHistory.map(item => pendingReviewCard(p, item)).join("") + "</details>" : "";
+  $("auditList").innerHTML = (ocr.html + manual + automatic || empty) + (ocr.history || "") + history + logs;
 }
 for (const target of ["pane-entity", "auditList"]) {
   $(target).addEventListener("click", e => {
@@ -1916,7 +2107,8 @@ $("btnStructureExport").onclick = () => {
   const p = curPage();
   if (!p.id) return;
   const { page_id, blocks, entities, triples, tables, unresolved, formula_continuation_hints } = p.result;
-  downloadJSON(p.id + "-结构化.json", { page_id, blocks, entities, triples, tables, unresolved, formula_continuation_hints });
+  downloadJSON(p.id + "-结构化.json", { page_id, blocks, entities, triples, tables, unresolved, formula_continuation_hints,
+    ...(p.engine === "h1_v2" ? {column_alignment: p.column_alignment || null, layout: p.layout, content_version: p.content_version} : {}) });
 };
 $("btnTableExport").onclick = () => {
   const p = curPage();
@@ -1934,18 +2126,18 @@ $("btnTableExport").onclick = () => {
   downloadFile(p.id + "-方剂表.csv", "\ufeff" + rows.map(row => row.map(csvCell).join(",")).join("\r\n"), "text/csv;charset=utf-8");
 };
 
-function setQAOpen() {}
-const askCurBtn = $("btnAskCurrentPage");
-if (askCurBtn) {
-  askCurBtn.onclick = () => {
-    const scopeEl = $("sqScope");
-    if (scopeEl) scopeEl.value = curPage().id ? "current" : "library";
-    switchView("smartqa");
-    if (typeof renderSmartQA === "function") renderSmartQA();
-    const inp = $("sqInput");
-    if (inp) inp.focus();
-  };
+function openQuestionForPage(prefix = "") {
+  if (!curPage().id) return toast("请先选择古籍页。");
+  const input = $("sqInput");
+  const previous = input.dataset.selectionPrefix || "";
+  const draft = input.value.startsWith(previous) ? input.value.slice(previous.length) : input.value;
+  input.value = prefix + draft;
+  input.dataset.selectionPrefix = prefix;
+  $("sqScope").value = "current";
+  switchView("smartqa");
+  input.focus();
 }
+$("btnAskCurrentPage").onclick = () => openQuestionForPage();
 
 function sourceLines(page, source) {
   const lines = new Set([source.line_id, ...(source.line_ids || [])].filter(Boolean));
@@ -1998,11 +2190,19 @@ async function jumpToCitation(source) {
     highlightLines(sourceLines(curPage(), source));
   }
   if (navigation !== citationNavigation) return;
+  window.recognitionLayout?.reveal("scan");
   if (source.block_ref || source.line_id) {
     const loc = resolveEvidenceLocation(curPage(), source.block_ref || source.line_id, source.text || source.quote, source.block_raw_range || source.char_range);
     if (!loc.found) { highlightLines([]); toast(loc.reason); $("cellTraceBox").hidden = false; $("cellTraceBox").textContent = loc.reason; return; }
     highlightLines([loc.block.line_id]);
     if (loc.note) toast(loc.note);
+    const sameVersion = source.content_version == null || source.content_version === curPage().content_version;
+    if (!sameVersion && curPage().engine === "h1_v2") toast("引文版本已变化，仅定位半叶");
+    if (loc.charRange && sameVersion &&
+        window.ColumnEvidence?.trace([{line_id:loc.block.line_id, start:loc.charRange[0], end:loc.charRange[1]}])) {
+      updateJumpBanner();
+      return;
+    }
     source = {...source, bbox: loc.block.bbox};
   }
   const previousBox = $("citationBbox");
@@ -2026,6 +2226,7 @@ function updateJumpBanner() {
   if (!ready) return;
   $("jumpText").textContent = "出处页 · " + curPage().id +
     (S.selectedLines.length ? " · " + S.selectedLines.join("、") : ($("citationBbox") ? " · 已高亮出处坐标" : " · 暂无匹配行"));
+  $("jumpText").title = $("jumpText").textContent;
   $("btnReturnOrigin").textContent = origin.knowledge ? "返回全书知识库" : origin.view === "recognize" ? "返回原页" : "返回" + VIEW_NAMES[origin.view];
 }
 $("btnReturnOrigin").onclick = async () => {
@@ -2088,6 +2289,7 @@ async function boot() {
       if (bookId) shelf.sort((a, b) => a.page_no - b.page_no || a.page_id.localeCompare(b.page_id));
       setBookContext(bookId, shelf);
       const opened = await selectPage(page?.page_id || "", { excerptRefs });
+      if (formulaTable || params.get("tab") === "audit") window.recognitionLayout?.reveal("results");
       if (opened && formulaTable && page?.page_id === requested) {
         const target = [...$("formulaWrap").querySelectorAll("[data-formula-table]")]
           .find(card => card.dataset.formulaTable === formulaTable);
@@ -2114,10 +2316,20 @@ async function boot() {
   }
   if (S.view === "graph") loadGraph();
   else if (S.view === initialView) {
-    if (view === "graph" && ["cur", "book", "all"].includes(params.get("graphScope"))) {
+    if (view === "graph" && ["cur", "book", "all", "semantic", "approved"].includes(params.get("graphScope"))) {
+      if (params.get("graphScope") === "semantic") {
+        $("kgGrouping").value = params.get("grouping") === "canonical" ? "canonical" : "occurrence";
+        $("kgVisibility").value = ["clear","verified"].includes(params.get("visibility")) ? params.get("visibility") : "all";
+      }
       showGraphScope(params.get("graphScope"), params.get("graphItem") || undefined);
+    } else if (view === "smartqa" && params.get("qaScope") === "approved") {
+      if (!S.books.length) await refreshBooks().catch(() => {});
+      await window.ApprovedKnowledge.openQA(params.get("qaBook") || S.bookId);
     } else {
       switchView(view);
+      if (view === "recognize" && params.get("knowledge") && S.bookId === params.get("knowledge")) {
+        await setKnowledgeMode(true);
+      }
       if (view === "layout" && params.get("layoutPage")) await chooseLayoutPage(params.get("layoutPage"));
     }
   }

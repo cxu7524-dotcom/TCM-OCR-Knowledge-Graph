@@ -27,14 +27,18 @@ def _summary(values, tolerance=0.65):
             "spread": float(np.median(np.abs(cluster - median)))}
 
 
-def _lines(ink, bounds):
+def _lines(ink, bounds, *, outline=False):
     h, w = ink.shape
     length = max(25, int(min(h, w) * .22))
     # Remove small text components before Hough; short kernels retain tilted rules.
-    kernel = max(3, min(9, length // 4))
+    kernel = max(9, round(.08 * length)) if outline else max(3, min(9, length // 4))
     vertical = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((kernel, 1), np.uint8))
     horizontal = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((1, kernel), np.uint8))
     line_ink = cv2.bitwise_or(vertical, horizontal)
+    if outline:
+        # 宽版框、装订阴影的内部像素会反复向同一条直线投票。只用轮廓提议直线，
+        # 下方仍用未腐蚀的墨迹重新拟合方向，绝不修改高清裁片。
+        line_ink = cv2.subtract(line_ink, cv2.erode(line_ink, np.ones((3, 3), np.uint8)))
     lines = cv2.HoughLinesP(line_ink, 1, np.pi / 1440, threshold=max(20, length // 2),
                             minLineLength=length, maxLineGap=max(3, length // 12))
     found = {"vertical": [], "horizontal": []}
@@ -166,7 +170,25 @@ def _projection(ink, boxes):
     return _summary(estimates, .8)
 
 
-def deskew_half(image, leaf, detections, page_id, enabled=True):
+def _work_lines(work, size, box, bounds, threshold):
+    """工作图估方向，角度回到原图的坐标系，再由高清半叶构造仿射矩阵。"""
+    width, height = size
+    sx, sy = work.shape[1] / width, work.shape[0] / height
+    x, y, r, b = box
+    l, t = round(x * sx), round(y * sy)
+    crop = work[t:round(b * sy), l:round(r * sx)]
+    ink = (cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) < threshold).astype(np.uint8) * 255
+    x0, y0, x1, y1 = bounds
+    window = ((x0+x)*sx-l, (y0+y)*sy-t, (x1+x)*sx-l, (y1+y)*sy-t)
+    lines = _lines(ink, window, outline=True)
+    for kind, ratio in (('vertical', sy/sx), ('horizontal', sx/sy)):
+        value = lines[kind]
+        if value['count']:
+            value['angle'] = math.degrees(math.atan(math.tan(math.radians(value['angle'])) * ratio))
+    return lines
+
+
+def deskew_half(image, leaf, detections, page_id, enabled=True, *, work_image=None):
     """Return (HalfPage, BGR crop, evidence). No OCR or model dependencies."""
     if not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
         raise ValueError('image must be a uint8 BGR array')
@@ -195,11 +217,13 @@ def deskew_half(image, leaf, detections, page_id, enabled=True):
         evidence['reason'] = 'disabled'
     else:
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-        ink = (gray < min(220, int(np.percentile(gray, 90)) - 20)).astype(np.uint8) * 255
+        threshold = min(220, int(np.percentile(gray, 90)) - 20)
+        ink = (gray < threshold).astype(np.uint8) * 255
         if np.count_nonzero(ink) < max(20, .0001*w*h):
             evidence['reason'] = 'blank'
         else:
-            line = _lines(ink, bounds)
+            line = (_lines(ink, bounds) if work_image is None else
+                    _work_lines(work_image, (width, height), box, bounds, threshold))
             boxes = _boxes(detections, x0, y0, w, h)
             measurements = {'vertical_rules': line['vertical'], 'horizontal_rules': line['horizontal'],
                             'component_centers': _components(ink, boxes),

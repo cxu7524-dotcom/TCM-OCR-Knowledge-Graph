@@ -249,6 +249,15 @@ $("btnAddExcerpt").onclick = () => {
   const blocks = page.blocks.filter(b => selected.has(b.line_id));
   if (!blocks.some(b => b.text.trim())) return;
   const lines = blocks.map(b => b.line_id);
+  const selection = window.ColumnEvidence?.excerpt(page);
+  if (selection) {
+    openExcerptCapture({
+      kind: "ocr", page: page.id, refs: lines, lines, label: excerptPageLabel(page.id),
+      text: selection.text, captureMode: "quote", sourceVersion: excerptPageVersion(page),
+      columnRanges: selection.ranges
+    });
+    return;
+  }
   openExcerptCapture({
     kind: "ocr", page: page.id, refs: lines, lines, label: excerptPageLabel(page.id),
     text: blocks.map(b => b.text).join("\n"), captureMode: "lines",
@@ -312,6 +321,7 @@ function sameExcerpt(item, source) {
     (item.question || "") === (source.question || "") && (item.room || "") === (source.room || "") &&
     item.translation === source.translation && item.graph === source.graph &&
     item.formula?.tableId === source.formula?.tableId &&
+    (!item.columnRanges || !source.columnRanges || JSON.stringify(item.columnRanges) === JSON.stringify(source.columnRanges)) &&
     (item.text === source.text || item.text.replace(/\s/g, "") === source.text.replace(/\s/g, "")) &&
     (JSON.stringify(excerptRefs(item)) === JSON.stringify(excerptRefs(source)) ||
      (item.line && source.lines?.length === 1 && item.line === source.lines[0]));
@@ -356,7 +366,8 @@ function renderExcerpts() {
   const url = new URL(location.href);
   if (topic) url.searchParams.set("topic", topic.id);
   else url.searchParams.delete("topic");
-  history.replaceState(null, "", url);
+  history.replaceState(history.state, "", url);
+  window.WorkbenchHistory?.changed();
   const terms = excerptSearchTerms();
   const matches = new Map(topics.map(t => [t.id, t.items.filter(item => matchesExcerptSearch(item, terms))]));
   const countsForSearch = [...matches.values()].filter(items => items.length);

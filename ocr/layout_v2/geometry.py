@@ -83,7 +83,8 @@ def _safe_box(box, half):
     return result, factor
 
 
-def build_geometry(image, page_id, detections, stage8, mode='deim', *, corrected_cache=None):
+def build_geometry(image, page_id, detections, stage8, mode='deim', *, corrected_cache=None,
+                   work_image=None, located=None):
     """Return geometry; optionally retain corrected images in an empty dict."""
     if corrected_cache is not None:
         if type(corrected_cache) is not dict:
@@ -99,11 +100,14 @@ def build_geometry(image, page_id, detections, stage8, mode='deim', *, corrected
     geometry = {'mode': mode, 'degenerate_detections': sum(
         not _valid_box(d.get('box')) for d in detections), 'leaves': []}
     halves, regions = [], []
-    for leaf in frames.locate_frames(image):
+    leaves = frames.locate_frames(image) if located is None else located
+    work_args = {'work_image': work_image} if work_image is not None else {}
+    for leaf in leaves:
         kept_original = [d for d in detections if d.get('status') == 'kept' and
                          _project_box(d.get('box'), leaf['bbox'], [[1, 0, 0], [0, 1, 0], [0, 0, 1]])]
         half, corrected, ev = deskew.deskew_half(
-            image, leaf, kept_original if mode == 'deim' else [], page_id, enabled=mode != 'half')
+            image, leaf, kept_original if mode == 'deim' else [], page_id,
+            enabled=mode != 'half', **work_args)
         if corrected_images is not None:
             corrected_images[half.half_page_id] = corrected
         halves.append(half)

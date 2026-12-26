@@ -1,0 +1,87 @@
+/* Keep the table readable in both the split scan view and a full results pane. */
+.sem-tables { container-type:inline-size }
+.sem-table-controls { gap:6px; padding:4px 0 6px }
+.sem-table-controls #semTableSearch { flex:1 1 156px; min-width:110px }
+.sem-table-controls #semTableFilter { flex:0 1 auto }
+.sem-table-key,.sem-table-count,.sem-formula-source,.sem-formula-size {
+  color:var(--muted-solid); font-size:12px; line-height:1.65
+}
+.sem-candidate-key { color:#815121; border-bottom:1px dashed #ae793f }
+.sem-table-count:not(:empty) { color:var(--qing-dark); padding-top:6px }
+.sem-formula {
+  margin:12px 0 16px; border:1px solid var(--line); border-radius:7px;
+  background:var(--paper-2); overflow:hidden
+}
+.sem-formula header { padding:10px 12px 8px }
+.sem-formula-heading,.sem-formula-actions {
+  display:flex; align-items:center; gap:4px 10px; flex-wrap:wrap
+}
+.sem-formula-heading h3 {
+  margin:0; font:700 20px/1.45 var(--serif); letter-spacing:.025em; min-width:0
+}
+.sem-formula-index {
+  color:var(--qing-dark); font:600 14px/1.6 var(--serif);
+  min-width:25px; text-align:center; background:var(--qing-soft); border-radius:4px
+}
+.sem-formula-source { padding-top:4px }
+.sem-formula-actions { gap:16px; padding:0 12px 8px }
+.sem-formula .sem-table-link,.sem-formula .sem-value {
+  font:inherit; color:inherit; border:0; padding:1px 0; background:none; text-align:left;
+  overflow-wrap:anywhere; white-space:normal; vertical-align:baseline
+}
+.sem-formula button { cursor:pointer }
+.sem-formula .sem-table-link {
+  color:var(--qing-dark); font:500 12px/1.6 var(--sans,sans-serif); white-space:nowrap
+}
+.sem-formula .sem-fold { margin-left:auto }
+.sem-formula .sem-review-link { color:#8b531d }
+.sem-formula .sem-value[data-table-state=located] { border-bottom:1px dashed #b58048 }
+.sem-formula .sem-value:is([data-table-state=verified],[data-table-state=published],[data-table-state=image_checked]),
+.sem-formula .sem-formula-name { color:var(--qing-dark) }
+.sem-formula .sem-value:is([data-table-state=absent],[data-table-state=omitted]) { color:var(--muted-solid) }
+.sem-formula .sem-value[data-table-state=pending] { color:#906120; padding:0 4px }
+.sem-formula .sem-value:is([data-table-state=conflict],[data-table-state=scope],[data-table-state=unresolved]) {
+  color:#855016; font:500 12px/1.65 var(--sans,sans-serif); border-bottom:1px dotted #b58048
+}
+.sem-formula .sem-value[data-table-state=conflict] { color:#9a371f }
+.sem-formula button:hover,.sem-formula button:focus-visible { background:var(--qing-soft); text-decoration:underline }
+.sem-formula .sem-value:is([data-table-state=verified],[data-table-state=published])::after,.sem-formula .sem-shared {
+  display:inline-block; padding:0 3px; margin-left:3px; color:var(--qing-dark); background:var(--qing-soft);
+  vertical-align:middle; border-radius:3px; white-space:nowrap; font:500 11px/1.5 var(--sans,sans-serif)
+}
+.sem-formula .sem-value.sem-shared-dose {font:inherit}
+.sem-formula .sem-value.sem-shared-dose::after {content:none}
+.sem-formula .sem-shared-dose .sem-shared {
+  color:#854618; background:#f9e8cf; white-space:normal; text-wrap:balance
+}
+.sem-formula [data-table-state=conflict] .sem-shared {color:#9a371f;background:#fbe1d8}
+.sem-formula [data-table-state=verified]::after { content:"核" }
+.sem-formula [data-table-state=published]::after { content:"发"; color:#fff; background:var(--qing-dark) }
+.sem-formula-table { width:100%; border-collapse:collapse; text-align:left; font:15px/1.45 var(--serif) }
+.sem-formula-table th,.sem-formula-table td { padding:5px 8px; border-bottom:1px solid var(--line-soft) }
+.sem-formula-table thead th,.sem-formula-table .sem-variant th {
+  font:600 12px/1.7 var(--sans,sans-serif); background:var(--paper-3); white-space:nowrap; color:var(--ink-soft)
+}
+.sem-formula-table tbody th { font-weight:600 }
+.sem-formula-table td:first-child,.sem-formula-table thead th:first-child {
+  width:42px; text-align:center; font-size:12px; color:var(--muted-solid)
+}
+.sem-formula-table tr > :last-child:not([colspan]) { text-align:center; width:72px }
+.sem-formula-table tbody tr:hover { background:color-mix(in srgb,var(--qing-soft) 44%,transparent) }
+.sem-formula-attrs { margin:0; padding:6px 12px 8px; font:14px/1.65 var(--serif) }
+.sem-formula-attrs > div { display:flex; gap:12px; align-items:baseline; padding:2px 0 }
+.sem-formula-attrs dt { font-weight:700; color:var(--qing-dark); flex-shrink:0 }
+.sem-formula-attrs dd { margin:0; min-width:0 }
+@container (max-width:425px) {
+  .sem-formula header { padding:8px }
+  .sem-formula-actions { padding:0 8px 7px }
+  .sem-formula-heading { gap:4px 7px }
+  .sem-formula-heading h3 { font-size:18px }
+  .sem-formula-table th,.sem-formula-table td { padding:5px 3px }
+  .sem-formula-table td:first-child,.sem-formula-table thead th:first-child { width:32px }
+  .sem-formula-table tr > :last-child:not([colspan]) { width:60px }
+  .sem-formula-table { font-size:14px }
+}
+@media (pointer:coarse) {
+  .sem-formula button { min-height:32px; min-width:30px }
+}

@@ -1,0 +1,132 @@
+/* The shell owns vertical density. Inside a pane the available width takes precedence. */
+:root {
+  --bar-height: 48px;
+  --panel-bar: 40px;
+  --edge: 9px;
+  --rail: 12px;
+  --ocr-leading: 1.68;
+}
+:root[data-density="compact"] {
+  --bar-height: 44px;
+  --panel-bar: 36px;
+  --edge: 6px;
+  --rail: 8px;
+  --ocr-leading: 1.6;
+}
+:root[data-density="spacious"] {
+  --bar-height: 52px;
+  --panel-bar: 44px;
+  --edge: 12px;
+  --rail: 16px;
+  --ocr-leading: 1.75;
+}
+.app-shell { width: 100%; height: 100dvh; }
+.app-shell > .view-stage { flex: 1 1 0; min-height: 0; }
+.app-shell > header.topbar {
+  position: relative;
+  height: var(--bar-height);
+  min-height: var(--bar-height);
+  padding: 0 var(--rail);
+  flex-wrap: nowrap;
+  gap: 10px;
+}
+.topbar .brand-txt b { font-size: 16px; letter-spacing: 1px; }
+.topbar .brand-txt .sub, .topbar .brand-txt b span:last-child { display: none; }
+.topbar .seal { width: 34px; height: 34px; }
+.topbar .seal span { font-size: 12px; }
+.topbar nav.main-nav { gap: 3px; padding: 2px; order: 0; width: auto; flex: none; }
+.topbar .brand, .topbar .hdr-actions { width: auto; flex-wrap: nowrap; }
+.topbar .nav-btn { padding: 5px clamp(8px,1.1vw,19px); }
+.topbar .hdr-actions { gap: 6px; min-width: 0; }
+.topbar .hdr-btn { min-height: 30px; padding: 4px 9px; }
+.topbar #curPageShort { overflow: hidden; text-overflow: ellipsis; max-width: clamp(92px, 11vw, 240px); }
+.topbar .lib-pop { max-height: min(75dvh, 600px); overflow: auto; }
+.topbar .lib-pop > div:last-child { flex-wrap: wrap; gap: 5px; }
+.topbar .um-btn { padding: 2px 7px 2px 3px; }
+.topbar .um-avatar { width: 24px; height: 24px; }
+#serviceLight { width: 7px; height: 7px; border-radius: 50%; background: var(--gold); }
+#serviceLight[data-state=connected] { background: #97d2a8; }
+#serviceLight[data-state=error] { background: #ff8c73; box-shadow: 0 0 0 3px #ff8c7333; }
+.tool-shortcuts { display: none; }
+.work-pop {
+  position: fixed;
+  margin: 0;
+  inset: auto;
+  width: min(250px, 100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 7px;
+  background: var(--paper-2);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-md);
+  border-radius: 8px;
+  font: 13px/1.5 var(--sans);
+  text-align: left;
+  white-space: normal;
+}
+.work-pop:popover-open { display: grid; gap: 3px; }
+.work-pop :is(button, a, label), #pageActionBar .btn {
+  margin: 0; padding: 7px 10px; min-height: 34px;
+  display: flex; align-items: center; justify-content: space-between;
+  border-radius: 4px; border: none; background: transparent; color: inherit;
+  font: inherit; cursor: pointer; text-decoration: none; text-align: left; white-space: normal;
+}
+.work-pop :is(button, a):hover, #pageActionBar button:hover { background: var(--paper-3); }
+.work-pop button.active, .work-pop button[aria-pressed=true] { color: var(--qing-dark); background: var(--qing-soft); }
+.work-pop button:disabled { opacity: .52; cursor: default; }
+.work-pop kbd { color: var(--muted-solid); font: 11px var(--mono); }
+.work-pop :is(select, input:not([type=checkbox])) {
+  padding: 4px; background: white; border-radius: 4px; border: 1px solid var(--line);
+  color: var(--ink); min-width: 68px;
+}
+.tool-info { margin: 3px; padding: 8px 6px; font-size: 12px; border-top: 1px solid var(--line); color: var(--ink-soft); overflow-wrap: anywhere; }
+#engineStatus { margin-bottom: 4px; color: var(--qing-dark); }
+#demoBar, #bookImportPanel { max-height: 30dvh; overflow: auto; }
+@media (width < 1500px) {
+  .topbar .brand-txt b span:first-child, .topbar :is(#btnExcerpts, #btnReadingView) { display: none; }
+  .topbar .brand-txt b span:last-child { display: inline; }
+  .tool-shortcuts { display: contents; }
+}
+@media (width <= 1100px) {
+  .topbar .um-btn :is([data-um-name],.um-caret) { display: none; }
+  .topbar #umBtn { padding: 2px; }
+  .topbar .nav-btn { padding-inline: 8px; letter-spacing: 0; }
+  .topbar .lib-wrap { position: static; }
+  .topbar .lib-pop { right: 8px; left: auto; }
+}
+@media (width <= 880px) {
+  .app-shell > header.topbar { height: auto; padding: 4px 8px; gap: 3px; flex-wrap: wrap; }
+  .topbar .brand { gap: 7px; }
+  .topbar .hdr-actions { margin-left: auto; }
+  .topbar nav.main-nav { order: 3; flex: 1 0 100%; padding: 0; }
+  .topbar .nav-btn { flex: 1; justify-content: center; padding: 6px 1px; font-size: 13px; }
+  .topbar .hdr-actions { gap: 4px; }
+  .topbar .hdr-btn { padding-inline: 6px; }
+  .topbar .seal { width: 30px; height: 30px; }
+  .topbar .seal span { font-size: 11px; }
+  .topbar #curPageShort { max-width: 26vw; }
+}
+@media (width <= 480px) {
+  .topbar #curPageShort { display: none; }
+  .topbar .brand-txt b { font-size: 14px; }
+  .topbar #btnLib { gap: 2px; }
+  .topbar #libPop, .topbar #umPanel { width: calc(100vw - 16px); max-width: none; }
+  #libPop .book-controls select { width: 100%; }
+  .topbar .nav-btn { gap: 1px; }
+}
+@media (width <= 350px) {
+  .topbar .seal { display:none; }
+  .topbar .nav-btn { font-size:12px; }
+}
+@media (height <= 430px) {
+  .app-shell { overflow-y: auto; }
+  .app-shell > .view-stage { flex: 1 0 330px; }
+}
+@media (pointer: coarse) {
+  .work-pop :is(button, a), #pageActionBar .btn { min-height: 42px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell *, .app-shell *::before, .app-shell *::after { transition-duration: 0s; animation-duration: .01ms; }
+}

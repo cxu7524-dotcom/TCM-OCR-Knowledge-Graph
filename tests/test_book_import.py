@@ -495,6 +495,20 @@ class BookImportApiTests(IsolatedPathsTest):
         self.assertEqual(knowledge['stats']['page_count'], 3)
         self.assertFalse((self.paths.imports_dir / job).exists())
 
+    def test_append_archive_to_existing_book(self):
+        book = store.create_book('原书').book_id
+        store.save_ocr_page(self.ocr('', 'original'), book_id=book, page_no=8)
+        _, path, target, _ = self.start(book_id=book, title='', whole_book=True, auto_extract=False)
+        self.assertEqual(target, book)
+        for number in (9, 10):
+            result = self.next_page(path)
+            self.assertTrue(result['ok'], result)
+            self.assertEqual(result['item']['target_page_no'], number)
+        self.assertEqual([(b.book_id, b.title) for b in store.list_books()], [(book, '原书')])
+        pages = store.list_pages(book)
+        self.assertEqual([p['page_no'] for p in pages], [8, 9, 10])
+        self.assertEqual(pages[0]['page_id'], 'original')
+
     def test_stage_rejects_encrypted_and_unsafe_zip(self):
         encrypted = bytearray(self.archive(('page_1.png',)))
         for offset in (encrypted.index(b'PK\x03\x04') + 6, encrypted.index(b'PK\x01\x02') + 8):
@@ -621,7 +635,9 @@ class BookImportApiTests(IsolatedPathsTest):
             stage = self.stage()
         _, path, book, _ = self.start(stage)
         self.adapter_patch.stop()
-        with mock.patch.object(main, 'get_adapter', return_value=(SimpleNamespace(name='stub'), [])):
+        # 仅旧版识别路径通过 get_adapter 检查依赖，避免受机器默认 OCR 引擎影响。
+        with mock.patch.object(main, 'configured_engine', return_value='legacy'), \
+                mock.patch.object(main, 'get_adapter', return_value=(SimpleNamespace(name='stub'), [])):
             status, result = self.request('POST', path + '/next')
         self.assertEqual(status, 503)
         self.assert_chinese(result['detail'])

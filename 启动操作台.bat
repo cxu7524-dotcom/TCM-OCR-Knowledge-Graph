@@ -48,18 +48,16 @@ for %%P in (8100 8000 8101 8102 8103) do (
 if not defined PORT goto no_port
 :have_port
 
-if not "%PORT%"=="8100" echo   [note] port 8100 is busy, using %PORT% instead.
-
 echo.
-echo   Starting the TCM prototype ...
+echo   Starting the local TCM workbench ...
 echo   URL:   http://127.0.0.1:%PORT%
-echo   Mode:  local OCR (rapidocr) / demo pages / AI assistant (Ollama)
+echo   Local OCR / DeepSeek book analysis after confirmation
+echo   Use the browser window opened by this launcher.
 echo   Note:  for research reference only, not medical advice
 echo.
 
-if not "%TCM_NO_BROWSER%"=="1" start "" /b cmd /c "ping -n 4 127.0.0.1 >nul & start http://127.0.0.1:%PORT%"
-
-"%PY%" app\main.py --port %PORT%
+rem The local launcher opens the browser after binding the loopback port.
+"%PY%" app\main.py --host 127.0.0.1 --port %PORT% --workstation
 pause
 exit /b
 

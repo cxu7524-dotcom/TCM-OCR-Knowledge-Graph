@@ -33,8 +33,9 @@ import shutil
 import threading
 import time
 from uuid import uuid4
-from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from app.config import CONFIG
 
 MAX_MESSAGES = 400          # 单间消息上限
 MAX_TEXT = 600              # 单条消息最长字符数
@@ -64,9 +65,9 @@ MAX_NOTICE_HIST = 12           # 公告最多留几版旧稿
 MAX_ADMINS = 5                 # 单间最多几位管理员
 MAX_MUTE_MIN = 1440            # 禁言最长 24 小时
 MAX_READ_GUESTS = 300          # 已读游标只记最近这些人，免得越攒越长
-FILES_DIR = Path(__file__).resolve().parent.parent / "data" / "room_files"
+FILES_DIR = CONFIG.paths.data_dir / "room_files"
 
-STORE_FILE = Path(__file__).resolve().parent.parent / "data" / "chat_rooms.json"
+STORE_FILE = CONFIG.paths.data_dir / "chat_rooms.json"
 SAVE_INTERVAL = 2.0         # 有改动后最多等这么久写一次
 STORE_VERSION = 1
 

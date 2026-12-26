@@ -21,7 +21,7 @@ class FrontendContractTests(unittest.TestCase):
         self.assertNotIn('id="importAutoExtract"', self.html)
         self.assertIn('whole_book: true, auto_extract: false', self.views)
         self.assertIn('!S.bookId && $("chkUploadAutoExtract").checked', self.js)
-        for name in ("btnBookReview", "btnBookText", "btnBookExtractAll", "bookTotalTables"):
+        for name in ("btnBookReview", "btnBookText", "semGenerate", "semContent"):
             self.assertIn('id="' + name + '"', self.html)
         bar = self.html.split('id="pageActionBar"', 1)[1].split('id="extractErrorBanner"', 1)[0]
         ids = [bar.index('id="' + name + '"') for name in ("btnVlmReview", "btnCollatePageAction", "btnExtractPage")]

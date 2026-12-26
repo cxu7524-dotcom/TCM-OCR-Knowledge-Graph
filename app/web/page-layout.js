@@ -313,6 +313,7 @@ async function refreshLayoutCatalog() {
 
 function setLayoutTab(tab) {
   layoutWorkspace.tab = tab;
+  window.WorkbenchHistory?.changed();
   $("viewPageLayout").scrollTop = 0;
   const archive = tab === "archive";
   if (archive) stopReadingSpeech($("btnLayoutSpeak"));
@@ -379,7 +380,8 @@ async function chooseLayoutPage(pageId, { reload = false } = {}) {
     });
     const url = new URL(location.href);
     url.searchParams.set("layoutPage", page.id);
-    history.replaceState(null, "", url);
+    history.replaceState(history.state, "", url);
+    window.WorkbenchHistory?.changed();
     state.page = page;
     state.data = data;
     $("btnLayoutReadingGuide").hidden = true;

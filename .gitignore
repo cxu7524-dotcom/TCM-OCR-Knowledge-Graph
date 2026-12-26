@@ -11,6 +11,7 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .venv/
+/.h1-v2/
 venv/
 env/
 
@@ -22,6 +23,7 @@ data/store/books/
 data/store/imports/
 data/store/backups/
 data/store/vlm_cache/
+data/store/semantic_requests/
 data/store/graph.json
 data/uploads/*
 !data/uploads/.gitkeep

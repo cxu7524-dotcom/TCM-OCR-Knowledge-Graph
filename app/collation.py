@@ -123,7 +123,8 @@ def summarize_changes(changes: Sequence[Dict[str, Any]]) -> str:
     """人读摘要：`3 处修改（R021、R003、R037）`。"""
     if not changes:
         return "无改动"
-    refs = [str(c.get("block_ref") or "") for c in changes]
+    refs = [str(item.get("column_id") or item.get("block_ref") or "")
+            for change in changes for item in (change.get("column_changes") or [change])]
     shown = "、".join(r.split(":")[-1] for r in refs[:3])
     more = f" 等 {len(refs)} 处" if len(refs) > 3 else ""
     return f"{len(refs)} 处修改（{shown}{more}）"

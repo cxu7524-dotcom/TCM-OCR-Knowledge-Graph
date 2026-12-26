@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -119,25 +120,32 @@ def _visualizations(path, result, overlay_out, detector_out, segmentation_mode='
 
     overlay = [(half.get('bbox'), colors['half'], 'half')
                for half in result.get('halves', [])]
-    for region in result.get('candidates', []):
+    records = result.get('regions' if segmentation_mode == 'm1_onnx' else 'candidates', [])
+    for region in records:
         kind = region.get('region_type', '?')
         status = region.get('status', '')
         label = kind + (' PENDING (not final)' if status == 'pending' else '')
         overlay.append((region.get('bbox'), colors.get(kind, (180, 180, 180)), label))
     title = 'Stage8 candidates / halves' if segmentation_mode == 'off' else 'Segmentation candidates / halves'
-    render(overlay, title, overlay_out)
+    render(overlay, 'M1 regions / halves' if segmentation_mode == 'm1_onnx' else title, overlay_out)
     detections = [(det.get('bbox'), (0, 180, 0),
                    str(det.get('class_name') or ('raw ' + str(det.get('raw_index', '?')))))
                   for det in result.get('detections', []) if det.get('status') == 'kept']
     render(detections, 'Detector: kept', detector_out)
     if segmentation_mode != 'off':
         halves = {half['half_page_id']: HalfPage.from_dict(half) for half in result.get('halves', [])}
-        candidates = {region['region_id']: region for region in result.get('candidates', [])}
+        candidates = {region['region_id']: region for region in records}
         entries = result.get('crop_index', [])
         seen = set()
+        def crop_name(key):
+            # M1 IDs contain # and may include a page path. Never use them as paths.
+            return hashlib.sha256(key.encode()).hexdigest() if segmentation_mode == 'm1_onnx' else key
         for entry in entries:
             region_id = entry.get('region_id')
-            if (not isinstance(region_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', region_id)
+            if not isinstance(region_id, str) or not region_id:
+                raise ValueError('invalid crop region_id')
+            filename = crop_name(region_id)
+            if (not re.fullmatch(r'[A-Za-z0-9_-]+', filename)
                     or region_id.upper() in {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{i}' for i in range(1, 10)), *(f'LPT{i}' for i in range(1, 10))}
                     or region_id.casefold() in seen):
                 raise ValueError('invalid or duplicate crop region_id')
@@ -156,7 +164,7 @@ def _visualizations(path, result, overlay_out, detector_out, segmentation_mode='
                 ok, encoded = cv2.imencode('.png', crop)
                 if not ok:
                     raise ValueError('crop encoding failed')
-                with (crop_dir / (entry['region_id'] + '.png')).open('xb') as f:
+                with (crop_dir / (crop_name(entry['region_id']) + '.png')).open('xb') as f:
                     f.write(encoded.tobytes())
 
 
@@ -169,8 +177,11 @@ def main(argv=None):
     parser.add_argument('--out', required=True)
     parser.add_argument('--model')
     parser.add_argument('--geometry-mode', choices=('half', 'deskew', 'rules', 'scale', 'deim', 'off'), default='deim')
-    parser.add_argument('--segmentation-mode', choices=('off', 'split', 'protect'), default='off')
+    parser.add_argument('--segmentation-mode', choices=('off', 'split', 'protect', 'm1_onnx'), default='off')
+    parser.add_argument('--m1-model', help='Override frozen M1 ONNX path in m1_onnx mode')
     args = parser.parse_args(argv)
+    if args.m1_model and args.segmentation_mode != 'm1_onnx':
+        parser.error('--m1-model requires m1_onnx')
     if args.manifest and args.page_id is not None:
         parser.error('--page-id requires --image')
     if args.page_id is not None and not args.page_id.strip():
@@ -186,6 +197,10 @@ def main(argv=None):
         return 1
     config = LayoutConfig(geometry_mode=args.geometry_mode, **({'model_path': args.model} if args.model else {}),
                           **({'segmentation_mode': args.segmentation_mode} if args.segmentation_mode != 'off' else {}))
+    if args.m1_model:
+        config.m1_model_path = args.m1_model
+    else:
+        del args.m1_model
     summary = {'arguments': vars(args), 'model': {'path': config.model_path, 'load_count': 0, 'load_time_s': 0.0},
                'visualization_image_reads': 0, 'pages': []}
     predictions = {'pages': []}

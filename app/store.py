@@ -343,6 +343,15 @@ CREATE TABLE IF NOT EXISTS collation_reviews (
     PRIMARY KEY(page_id, scope, item_key)
 );
 
+-- Remember which independently reviewable columns belong to each OCR block.
+-- The catalog can count them without decoding every scan in the book.
+CREATE TABLE IF NOT EXISTS collation_columns (
+    page_id TEXT NOT NULL REFERENCES pages(page_id) ON DELETE CASCADE,
+    block_ref TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    PRIMARY KEY(page_id, block_ref, item_key)
+);
+
 CREATE TABLE IF NOT EXISTS page_layouts (
     page_id TEXT NOT NULL REFERENCES pages(page_id) ON DELETE CASCADE,
     content_version INTEGER NOT NULL,
@@ -379,11 +388,11 @@ def _schema_is_current(conn: sqlite3.Connection) -> bool:
                 ("index", "ix_curations_target"), ("index", "ux_curations_active"),
                 ("table", "book_import_jobs"), ("table", "book_import_items"), ("table", "book_generations"),
                 ("index", "ix_import_jobs_book"), ("index", "ix_import_items_job"),
-                ("table", "block_revisions"), ("table", "vlm_review_events"),
+                ("table", "block_revisions"), ("table", "vlm_review_events"), ("table", "collation_columns"),
                 ("index", "ux_vlm_review_events_request"), ("table", "page_layouts")}
     present = {(row[0], row[1]) for row in conn.execute(
         "SELECT type, name FROM sqlite_master WHERE tbl_name IN "
-        "('book_generations','book_curations','book_import_jobs','book_import_items','vlm_review_items','block_revisions','vlm_review_events','page_layouts')"
+        "('book_generations','book_curations','book_import_jobs','book_import_items','vlm_review_items','block_revisions','vlm_review_events','page_layouts','collation_columns')"
     )}
     # 早期 v7 数据库已有导入表，但没有页面重算字段。
     page_columns = {row[1] for row in conn.execute("PRAGMA table_info(pages)")}
@@ -698,6 +707,7 @@ def save_page(
                 conn.execute("UPDATE pages SET content_version=COALESCE(content_version,1)+1 WHERE page_id=?",
                              (ocr.page_id,))
             changed_refs = [ref for ref, value in previous.items() if incoming.get(ref) != value]
+            _invalidate_column_reviews(conn, ocr.page_id, changed_refs)
             # 保留未受影响文本的复核，改过的正文与重抽取后的结构需要重新核对。
             conn.executemany(
                 "UPDATE collation_reviews SET status='pending',revision=revision+1"
@@ -935,7 +945,18 @@ def _text_changes(conn, page_id, blocks, *, bbox=False):
     return old != new, [ref for ref in old if old[ref] != new.get(ref)]
 
 
-def _pending_blocks(conn, page_id, refs):
+def _invalidate_column_reviews(conn, page_id, refs):
+    # A fresh OCR run / whole-block replacement cannot attest to any particular column.
+    pairs = [(page_id, ref) for ref in refs]
+    conn.executemany(
+        "UPDATE collation_reviews SET status='pending',revision=revision+1 "
+        "WHERE scope='column' AND status='confirmed' AND (page_id,item_key) IN "
+        "(SELECT page_id,item_key FROM collation_columns WHERE page_id=? AND block_ref=?)", pairs)
+    conn.executemany("DELETE FROM collation_columns WHERE page_id=? AND block_ref=?", pairs)
+
+
+def _pending_blocks(conn, page_id, refs, *, column_edits=()):
+    _invalidate_column_reviews(conn, page_id, [ref for ref in refs if ref not in column_edits])
     conn.executemany("UPDATE collation_reviews SET status='pending',revision=revision+1 WHERE page_id=? AND scope='block' AND item_key=? AND status='confirmed'", [(page_id, ref) for ref in refs])
 
 
@@ -1040,7 +1061,13 @@ def save_collation_text(page_id: str, ocr: OCRResult, collation: Dict[str, Any])
             raise CollationConflict(expected_draft, draft["draft_version"] if draft else 0, "草稿已更新，请重新加载页面")
         _persist_legacy_reviews(conn, page_id)
         _, refs = _text_changes(conn, page_id, ocr.blocks)
-        _pending_blocks(conn, page_id, refs)
+        column_edits = {c["block_ref"]: c["column_changes"] for c in collation.get("changes", [])
+                        if c.get("column_changes")}
+        _pending_blocks(conn, page_id, refs, column_edits=column_edits)
+        conn.executemany(
+            "UPDATE collation_reviews SET status='pending',revision=revision+1 "
+            "WHERE page_id=? AND scope='column' AND item_key=? AND status='confirmed'",
+            [(page_id, item["block_ref"]) for edits in column_edits.values() for item in edits])
         _preserve_written_segments(conn, page_id, ocr.blocks, _effective_ocr_payload(row)[0])
         count = _replace_text_blocks(conn, page_id, ocr.blocks, row["run_id"])
         new_version = current + 1
@@ -2323,8 +2350,11 @@ def list_pages(book_id: Optional[str] = None) -> List[Dict[str, Any]]:
                " COALESCE(b.pending,0) AS review_pending"
                " FROM pages p LEFT JOIN ("
                " SELECT b.page_id, COUNT(*) AS total, SUM(r.status='confirmed') AS checked,"
-               " SUM(r.status='pending') AS pending FROM blocks b LEFT JOIN collation_reviews r"
-               " ON r.page_id=b.page_id AND r.scope='block' AND r.item_key=b.block_ref"
+               " SUM(r.status='pending') AS pending FROM blocks b"
+               " LEFT JOIN collation_columns c ON c.page_id=b.page_id AND c.block_ref=b.block_ref"
+               " LEFT JOIN collation_reviews r ON r.page_id=b.page_id"
+               " AND r.scope=CASE WHEN c.item_key IS NULL THEN 'block' ELSE 'column' END"
+               " AND r.item_key=COALESCE(c.item_key,b.block_ref)"
                " GROUP BY b.page_id) b ON b.page_id=p.page_id")
         if book_id is None:
             rows = conn.execute(sql + " ORDER BY p.created_at DESC, p.page_id DESC").fetchall()
@@ -3258,7 +3288,7 @@ def get_collation_reviews(page_id: str) -> Dict[str, Dict[str, Dict[str, Any]]]:
 
 
 def save_collation_review(page_id: str, scope: str, key: str, status: str, note: str,
-                          base_version: int, expected_revision: int) -> Dict[str, Any]:
+                          base_version: int, expected_revision: int, *, column_units=None) -> Dict[str, Any]:
     conn = connect()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -3276,12 +3306,16 @@ def save_collation_review(page_id: str, scope: str, key: str, status: str, note:
         revision = row[0] if row else 0
         if revision != expected_revision:
             raise CollationConflict(expected_revision, revision, "该条核对记录已更新，请重新载入页面")
+        if scope == "column":
+            conn.execute("DELETE FROM collation_columns WHERE page_id=?", (page_id,))
+            conn.executemany("INSERT INTO collation_columns(page_id,block_ref,item_key) VALUES(?,?,?)",
+                             [(page_id, ref, unit) for ref, unit in column_units])
         conn.execute(
             "INSERT INTO collation_reviews VALUES (?,?,?,?,?,?)"
             " ON CONFLICT(page_id,scope,item_key) DO UPDATE SET"
             " status=excluded.status,note=excluded.note,revision=excluded.revision",
             (page_id, scope, key, status, note, revision + 1))
-        if scope == 'block' and ((status == 'confirmed') != bool(row and row[1] == 'confirmed')):
+        if scope in ('block', 'column') and ((status == 'confirmed') != bool(row and row[1] == 'confirmed')):
             owner = conn.execute("SELECT book_id FROM pages WHERE page_id=?", (page_id,)).fetchone()[0]
             if owner and conn.execute("UPDATE book_generations SET manifest='[]' WHERE book_id=? AND generated_at<>''",
                                       (owner,)).rowcount:
@@ -3600,6 +3634,14 @@ def confirmed_blocks_in_snapshot(conn, page_id):
     """在调用方的读事务中比对最新正文，不把旧版校勘套用到新内容。"""
     approved = {r[0] for r in conn.execute(
         "SELECT item_key FROM collation_reviews WHERE page_id=? AND scope='block' AND status='confirmed'", (page_id,))}
+    for ref, complete in conn.execute(
+            "SELECT c.block_ref, COUNT(*)=SUM(CASE WHEN r.status='confirmed' THEN 1 ELSE 0 END) "
+            "FROM collation_columns c LEFT JOIN collation_reviews r ON r.page_id=c.page_id "
+            "AND r.scope='column' AND r.item_key=c.item_key WHERE c.page_id=? GROUP BY c.block_ref", (page_id,)):
+        if complete:
+            approved.add(ref)
+        else:
+            approved.discard(ref)
     decisions = {tuple(r) for r in conn.execute(
         "SELECT block_ref,result_text_hash FROM vlm_review_items WHERE page_id=? AND decision_status IN ('accepted','reverted')",
         (page_id,))}

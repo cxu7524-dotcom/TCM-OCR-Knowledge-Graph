@@ -13,20 +13,11 @@
 :is(.pane-grip, .deck-grip):hover, :is(.pane-grip, .deck-grip):focus-visible, :is(.pane-grip, .deck-grip):active {
   color: var(--cinnabar); background: var(--gold-soft); border-color: var(--line);
 }
-#knowledgeModeTabs { gap: 5px; padding-inline: 9px; justify-content: flex-start; }
-#knowledgeModeTabs #btnAskCurrentPage { margin-left: auto; }
-#qaDrawer .card-hd { gap: 5px; padding-inline: 9px; }
-#qaDrawer .hd-tools { margin-left: auto; }
-@container (max-width: 360px) {
-  #qaDrawer .hd-tools .badge { display: none; }
-}
 #viewRecognize .pane-split { display: none; }
-@media (min-width: 1051px) {
+@media (width > 760px) {
   #viewRecognize.panes-ready { gap: 0; }
-  #viewRecognize.panes-ready .qa-drawer { transition: none; }
-  #viewRecognize.panes-ready .qa-handle { margin-left: 12px; }
   #viewRecognize.panes-ready > .col-scan { min-width: 350px; }
-  #viewRecognize.panes-ready > :is(.col-struct, .qa-drawer) { min-width: 300px; }
+  #viewRecognize.panes-ready > .col-struct { min-width: 300px; }
   #viewRecognize.panes-ready > .pane-sized { flex: var(--pane-weight) 1 0px; }
   #viewRecognize .pane-split:not([hidden]) {
     flex: 0 0 12px; cursor: col-resize; display: grid; place-items: center;
@@ -68,7 +59,7 @@
 .scan-reader { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
 .scan-reader .scan-quote-bar { flex: none; border-top: 1px solid var(--line-soft); }
 #scanSplit {
-  flex: 0 0 12px; display: grid; place-items: center; cursor: row-resize;
+  flex: 0 0 8px; display: grid; place-items: center; cursor: row-resize;
   touch-action: none; user-select: none; background: #f6eedc;
 }
 #scanSplit::before {
@@ -89,15 +80,191 @@
 #scanPane :is(.scan-reader,.scan-deck).row-target {
   outline: 2px solid var(--cinnabar); outline-offset: -3px;
 }
-@container scan (max-width: 385px) {
-  #scanDeck .scan-actions { display: grid; grid-template-columns: auto repeat(2,minmax(0,1fr)); padding-inline: 4px 7px; }
-  #scanDeck .deck-grip { grid-row: span 2; align-self: stretch; height: auto; }
-}
-
-/* Retain the single-scan extraction option and diagnostic panel on short screens. */
-#scanDeck .scan-auto-extract { font-size: 11.5px; color: var(--ink-soft); }
-#scanDeck .scan-auto-extract[hidden] { display: none; }
 #scanReader #diagnosticPanel { max-height: 22cqh; overflow: auto; }
-@container scan (max-width: 385px) {
-  #scanDeck .scan-auto-extract { grid-column: 2 / -1; }
+#viewRecognize {
+  padding: var(--edge) var(--rail);
+  overflow: hidden;
+  flex-wrap: nowrap;
+  min-height: 0;
+}
+#viewRecognize > .col-scan { flex: var(--scan-weight, 50) 1 0; }
+#viewRecognize > .col-struct { flex: var(--result-weight, 50) 1 0; }
+#viewRecognize .frame-card { height: 100%; }
+#paneSwitcher { display: none; }
+.app-shell:has(#viewRecognize.active):is([data-pane], [data-optional-pair]) #paneSwitcher {
+  display: flex; gap: 5px; align-items: center; justify-content: center;
+  padding: 4px; background: var(--paper-2); border-bottom: 1px solid var(--line);
+}
+#paneSwitcher button, .page-steps button, .zoom-tools button {
+  cursor: pointer; color: var(--ink-soft); background: transparent;
+  min-width: 28px; min-height: 28px; border: 0; border-radius: 4px; padding: 3px 6px;
+}
+#paneSwitcher button:hover, .page-steps button:enabled:hover { background: var(--paper-3); }
+#switchPage { font-size: 12px; max-width: 7em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#paneSwitcher button[aria-pressed=true] { background: var(--qing); color: #fff; }
+.app-shell:not([data-focus]) #leaveFocus,
+.app-shell:not([data-pane=results]) :is(#switchPrev,#switchNext,#switchPage),
+.app-shell[data-focus]:has(#viewRecognize.active) > :is(.topbar,#demoBar),
+.app-shell[data-focus] #scanSplit, .app-shell[data-focus] #scanShelf:not(.expanded),
+.app-shell[data-pane=results] #scanPane,
+.app-shell[data-pane=scan] #resultsPane,
+.app-shell[data-pane] #viewRecognize .pane-split,
+.app-shell[data-pane] #viewRecognize .pane-grip,
+.app-shell:not([data-pane]) #resultsPane .layout-trigger,
+.app-shell:not([data-pane=results]) #btnCollatePageAction { display: none; }
+.app-shell[data-pane] #viewRecognize > :is(#scanPane,#resultsPane) {
+  min-width: 0; flex: 1 1 100%; width: 100%;
+}
+#scanReader { position: relative; }
+#jumpText { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#btnReturnOrigin { flex: none; }
+#scanReader > .card-hd, #knowledgeModeTabs {
+  flex: none; height: var(--panel-bar); flex-wrap: nowrap;
+  background: #f9f3e5; justify-content: flex-start;
+  align-items: center; gap: 5px; padding: 0 8px 0 5px;
+  border-bottom: 1px solid var(--line);
+}
+#scanReader .pane-heading { flex: 1; }
+#scanTitle { font-size: 14px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#scanReader .hd-tools { flex: none; flex-wrap: nowrap; }
+#viewRecognize .btn.xs { font-size: 12.5px; padding: 4px 8px; white-space: nowrap; min-height: 27px; }
+#viewRecognize :is(.pane-toolbar, .card-hd, .scan-actions) .work-pop { flex: none; }
+#viewRecognize #pageActionBar .btn { white-space: normal; padding: 7px 10px; font-size: 13px; }
+.scan-canvas { position: relative; display: flex; flex: 1 1 0; min-height: 0; }
+#scanViewport { flex: 1; min-width: 0; padding: 8px; overscroll-behavior: contain; }
+.zoom-tools {
+  position: absolute; bottom: 12px; right: 12px; z-index: 5;
+  background: rgb(49 41 33 / 87%); display: flex; align-items: center;
+  box-shadow: var(--shadow-sm); border-radius: 6px; padding: 2px;
+}
+.zoom-tools button { font: 16px var(--sans); color: #fffaf0; }
+#btnZoomFit { font-size: 12px; }
+@container scan (width >= 540px) {
+  /* When the image reaches the lower corner, dock zoom in the existing header. */
+  #scanReader:has(.zoom-inline) > .card-hd { padding-right: 148px; }
+  .scan-canvas.zoom-inline { position: static; }
+  .zoom-inline .zoom-tools { top: calc(var(--panel-bar) / 2); bottom: auto; transform: translateY(-50%); right: 7px; }
+}
+@container scan (width < 540px) {
+  .zoom-inline #scanViewport { padding-bottom: 49px; scroll-padding-bottom: 49px; }
+  .zoom-inline .zoom-tools { bottom: 7px; }
+}
+.zoom-tools button:hover { background: #fff2; }
+#scanDeck .scan-actions { display: flex; flex-wrap: nowrap; padding: 3px 6px 4px; gap: 5px; }
+#scanDeck .deck-grip { width: 20px; }
+#scanDeck .scan-quote-bar {
+  flex: 1; min-width: 0; min-height: 0; border: none; background: none; padding: 0 6px;
+  border-left: 1px solid var(--line); gap: 4px;
+}
+#scanDeck .scan-quote-bar:focus-within { outline: 1px solid var(--qing); }
+#scanDeck .scan-foot-quote { font-size: 14px; }
+#scanDeck .scan-foot-meta { gap: 3px; }
+#footMeta { max-width: 110px; }
+#scanDeck .inline-dropzone { padding: 10px; min-width: 0; }
+#scanDeck .scan-auto-extract { justify-content: start; gap: 5px; }
+.page-steps { display: flex; align-items: center; flex: none; }
+.page-steps button:disabled, #paneSwitcher button:disabled { opacity: .45; cursor: default; }
+#pagePrev, #pageNext, #switchPrev, #switchNext { font: 20px/1 var(--sans); }
+#pagePosition { font-weight: 600; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pageForm { display: flex; }
+#pageForm label { gap: 8px; }
+#jumpNumber { width: 68px; }
+#scanPane .recognition-queue { padding: 3px 10px; font-size: 12px; max-height: 24cqh; overflow: auto; }
+#viewRecognize.file-over::after {
+  content: "松开文件上传扫描页或导入整书"; display: grid; place-items: center;
+  position: absolute; inset: 12px; z-index: 20; pointer-events: none;
+  border: 2px dashed var(--qing); background: #eef6efed; font-size: 18px; color: var(--qing-dark);
+}
+#resultsPane .frame-card { position: relative; }
+#resultsPane .struct-tabs {
+  flex: 1 1 0; height: 100%; min-width: 0; padding: 0; align-items: stretch;
+  gap: 2px; background: transparent; border: none;
+}
+#resultsPane .stab {
+  bottom: 0; padding: 2px 8px; gap: 3px; font-size: 14px; white-space: nowrap;
+  border: none; border-bottom: 3px solid transparent; border-radius: 0;
+}
+#resultsPane .stab.active { border-bottom-color: var(--cinnabar); background: #f4e7d1; }
+#resultsPane .stab .cnt { padding: 0 4px; }
+#resultsPane .pane-toolbar:not(#knowledgeModeTabs) { padding: 5px 9px; gap: 6px; }
+#resultsPane :is(.search-inp,.pane-toolbar > *) { min-width: 0; }
+#resultsPane #knowledgeModeTabs > :not(.struct-tabs) { flex: none; }
+#resultsPane #knowledgeModeTabs .layout-trigger { margin-left: auto; }
+#resultsPane #pageTools { margin-left: auto; color: var(--qing-dark); }
+#resultsPane #pageTools[data-alert], #pageActionBar #btnRemovePage { color: var(--cinnabar); }
+#resultsPane #pageActionBar { width: min(285px,100vw - 16px); }
+#pageActionBar .vlm-bar { padding: 5px; gap: 4px; }
+#pageActionBar .vlm-bar-info { overflow-wrap: anywhere; }
+#resultsPane #pane-text .pane-toolbar { flex-wrap: nowrap; }
+#resultsPane #lineSearch { min-width: 0; width: 0; flex: 1; min-height: 29px; }
+#resultsPane #extractErrorBanner:not(:empty) { padding: 3px 10px; color: var(--cinnabar-dark); max-height: 16vh; overflow: auto; }
+#resultsPane .pane-body { padding: var(--edge); overscroll-behavior: contain; }
+#resultsPane #columnToolbar { padding: 4px 9px; }
+#resultsPane #vlmAuditPanel { max-height: 28dvh; }
+#resultsPane #lineList { min-height: 0; order: 1; }
+#selectionTools {
+  order: 2; flex: none; display: flex; flex-wrap: wrap; gap: 5px; align-items: center;
+  justify-content: center; padding: 5px 4px; background: var(--qing-soft);
+  border-top: 1px solid var(--line);
+}
+#lineList .line-txt, #viewRecognize #lineList .column-row > span {
+  font-size: var(--ocr-size,16px); line-height: var(--ocr-leading); overflow-wrap: anywhere;
+}
+#lineList .line-ord { flex-basis: 64px; overflow-wrap: anywhere; }
+#lineList .line-row { padding: 6px 9px; margin-bottom: 4px; gap: 7px; }
+#lineList .line-row.sel { padding-left: 6px; }
+#lineList .line-conf { flex: none; }
+#viewRecognize .data-tbl { font-size: 14px; }
+#resultsPane #bookKnowledge { min-width: 0; overflow-wrap: anywhere; }
+#pane-entity .pane-toolbar { overflow: auto; max-height: 24dvh; }
+@container scan (width < 890px) { #footMeta { display: none; } }
+@container scan (width < 690px) { #footConfBadge { display: none; } }
+@container scan (width < 540px) {
+  #viewRecognize #scanReader .hd-tools > .btn { padding-inline: 5px; }
+  #scanReader .pane-heading { gap: 0; }
+  #scanDeck .scan-quote-bar { border: none; padding: 0; }
+}
+@container scan (width < 420px) {
+  #scanTitle { font-size: 13px; }
+  #scanReader .hd-tools { gap: 2px; }
+  #scanDeck .scan-actions { gap: 2px; }
+  #viewRecognize #scanDeck .btn.xs { padding-inline: 5px; }
+  #pagePosition { max-width: 6em; font-size: 12px; }
+  #scanDeck .scan-foot-quote { display: none; }
+}
+@container (width < 650px) {
+  #resultsPane .stab { font-size: 13px; padding-inline: 5px; }
+  #resultsPane .stab:not(#tabBtnAudit) .cnt { display: none; }
+}
+@container (width < 510px) {
+  #resultsPane #knowledgeModeTabs { gap: 3px; padding-inline: 4px; }
+  #resultsPane #knowledgeModeTabs .btn { padding-inline: 4px; }
+  #resultsPane .stab { justify-content: center; padding-inline: 2px; }
+  #resultsPane .struct-tabs { justify-content: space-evenly; }
+  #resultsPane .line-row { flex-wrap: wrap; }
+  #lineList .line-ord { flex-basis: 44px; }
+}
+@container (width < 430px) {
+  #resultsPane #knowledgeModeTabs { flex-wrap: wrap; height: auto; padding-top: 4px; }
+  #resultsPane .struct-tabs { flex: 1 0 100%; order: 2; height: 32px; }
+  #resultsPane .stab .cnt { display: inline; }
+  #resultsPane .stab { font-size: 12px; }
+  #resultsPane .stab .cnt { padding-inline: 2px; }
+  #resultsPane #selectionTools .btn { font-size: 12px; padding-inline: 4px; }
+  #resultsPane #pane-text .pane-toolbar { padding-inline: 5px; gap: 3px; }
+  #resultsPane #pane-text .pane-toolbar .btn { padding-inline: 5px; }
+}
+@media (height <= 680px) {
+  html[data-density=compact] #viewRecognize { padding-block: 4px; }
+  #scanReader #scanImageNote { padding-block: 0; line-height: 1.4; }
+  #scanDeck .scan-actions { padding-block: 2px; }
+}
+@media (width <= 760px) {
+  #viewRecognize { padding-inline: 4px; }
+  #paneSwitcher [data-pane=pair] { display: none; }
+}
+@media (pointer: coarse) {
+  #viewRecognize { --panel-bar: 44px; }
+  #paneSwitcher { font-size: 13px; }
+  #viewRecognize .btn.xs, #paneSwitcher button, .page-steps button, .zoom-tools button { min-height: 34px; }
 }

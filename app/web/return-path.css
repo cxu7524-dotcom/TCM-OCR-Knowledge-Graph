@@ -1,0 +1,23 @@
+#btnBackStep {
+  flex: none;
+  min-width: 32px;
+  min-height: 30px;
+  padding: 4px 9px;
+  font-size: 13px;
+  line-height: 1.2;
+  border: 1px solid #b9a27d8c;
+  border-radius: 5px;
+  color: #ffedcb;
+  background: #fff5dc12;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#btnBackStep[hidden] { display: none !important; }
+#btnBackStep:is(:hover,:focus-visible) { color: white; background: #fff5dc28; }
+@media (max-width: 1190px) {
+  #btnBackStep { padding: 3px; font-size: 18px; }
+  #btnBackStep span { display: none; }
+}
+@media (max-width: 600px), (min-width: 881px) and (max-width: 1050px) {
+  .brand #btnBackStep:not([hidden]) + .seal { display: none; }
+}

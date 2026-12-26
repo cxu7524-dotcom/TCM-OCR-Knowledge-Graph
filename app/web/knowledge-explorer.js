@@ -56,6 +56,25 @@
     组成: '組成', 临床表现: '臨床表現', 所属门类: '所屬門類', 主脉: '主脈', 加减自: '加減自',
     加减用: '加減用', 导致: '導致', 传变: '傳變', 炮制: '炮製', 论述: '論述', 剂量: '劑量'
   };
+  const dashed = edge => edge.inferred || ['review','shared_candidate'].includes(edge.state);
+  function semanticColor(edge, night) {
+    if (edge.state === 'shared_candidate') return night ? '#ffc466' : '#c2650d';
+    if (edge.state === 'review') return night ? '#ff9585' : '#b34d38';
+    if (['verified','published'].includes(edge.state)) return night ? '#5ed6ab' : '#1b7954';
+    return '';
+  }
+  // Use the same depth cues in the live sphere and projected SVG.
+  const sphereNodeOpacity = depth => .84 + .16 * depth;
+  // Overlapping strokes accumulate quickly in full-book graphs. Keep small
+  // subgraphs readable and tone down the brighter status colors separately.
+  function idleEdgeOpacity(count, tint, depth = .5) {
+    const density = clamp((count - 60) / 440, 0, 1);
+    const alpha = .28 - .21 * density + .08 * depth;
+    return tint ? alpha * .7 : alpha;
+  }
+  const idleEdgeWidth = .8;
+  const fadedEdgeOpacity = .012;
+  const sphereLabelOpacity = depth => .84 + .16 * depth;
   const collator = new Intl.Collator('zh-Hant', {numeric: true});
   const compareNames = (a, b) => collator.compare(a.name, b.name);
   const unique = values => [...new Set(values.filter(Boolean))];
@@ -210,7 +229,7 @@
     for (const raw of graph.nodes) {
       const name = String(raw.name || raw.label || raw.id);
       const typeName = String(raw.type || '實體');
-      let type = aliases.get(typeName) || typeName;
+      let type = ['approved','semantic'].includes(graph.source) && typeName === '剂量' ? '劑量' : aliases.get(typeName) || typeName;
       if (['刘姓男子', '子妇', '子婦'].map(norm).includes(norm(name)) && type === '醫家') type = '醫案／患者';
       if (measurements.has(norm(name)) && ['劑量', '度量單位', '實體', '实体'].includes(type)) type = '度量單位';
       const names = Array.isArray(raw.aliases) ? raw.aliases : [raw.alias || ''];
@@ -222,6 +241,8 @@
       }
       const node = {
         id: String(raw.id), name, type, aliases: [...spellings.values()], note: raw.note || '',
+        semanticKind: graph.source === 'semantic' ? typeName : '',
+        entryId: graph.source === 'semantic' && graph.mode === 'occurrence' ? raw.entry_ids?.[0] : '',
         curated: !!raw.curated, curation_ids: unique(raw.curation_ids || []), raw_ocr_values: unique(raw.raw_ocr_values || []),
         sources: sources(raw), pages: legacyNodes.get(name) || raw.page_ids || [], edges: [],
         x: 0, y: 0, vx: 0, vy: 0, pinned: false, cluster: -1,
@@ -241,10 +262,13 @@
       const records = raw.records || [];
       const recordDoses = records.filter(record => record.dose?.value && record.dose.status === '已識別');
       const parenthetical = quote.match(/[（(]([^）)]+)[）)]/)?.[1].split(/[，,；;]/)[0] || '';
-      const legacyDose = rel === '組成' && /[一二三四五六七八九十百半兩两0-9][斤兩两錢钱分厘毫枚鍾钟盞盏升合寸丸匙]/.test(parenthetical)
+      const legacyDose = !['approved','semantic'].includes(graph.source) && rel === '組成' && /[一二三四五六七八九十百半兩两0-9][斤兩两錢钱分厘毫枚鍾钟盞盏升合寸丸匙]/.test(parenthetical)
         ? parenthetical : '';
       const edge = {
         id: String(raw.id ?? 'link-' + edges.length), s, t, rel: relationNames[rel] || rel, quote,
+        state: graph.source === 'semantic' ? raw.state : '', status: graph.source === 'semantic' ? raw.status : '',
+        entryId: graph.source === 'semantic' ? raw.entry_id : '',
+        formula: graph.source === 'semantic' ? raw.formula : '',
         curated: !!raw.curated, curation_ids: unique(raw.curation_ids || []), raw_ocr_values: unique(raw.raw_ocr_values || []),
         sources: sources({
           ...raw, page_ids: pageIds, evidences: [...(raw.evidences || []),
@@ -253,7 +277,7 @@
         pages: pageIds,
         doses: unique([...recordDoses.map(record => record.dose.value), legacyDose]),
         conditions: unique([raw.qualifier, ...records.map(record => record.qualifier)]),
-        processing: raw.processing || '', offset: 0, _hl: 0.5
+        processing: raw.processing || '', offset: 0
       };
       s.edges.push(edge);
       if (t !== s) t.edges.push(edge);
@@ -311,7 +335,7 @@
     for (const owner of [...edges, ...nodes]) {
       for (const source of owner.sources) if (validBox(source.bbox)) {
         if (!marks.has(source.page_id)) marks.set(source.page_id, []);
-        marks.get(source.page_id).push({bbox: source.bbox, quote: source.quote, owner});
+        marks.get(source.page_id).push({bbox: source.bbox, quote: source.quote, owner, source});
       }
     }
     for (const id of graph.page_ids || []) addPage(id);
@@ -528,14 +552,13 @@
         return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || collator.compare(a, b);
       });
       this.relations = [...new Set(this.model.edges.map(edge => edge.rel))];
-      this.activeTypes = new Set(this.types.filter(type => type !== '度量單位'));
+      this.activeTypes = new Set(this.types.filter(type => options.approved || options.semantic || type !== '度量單位'));
       if (!this.activeTypes.size) this.types.forEach(type => this.activeTypes.add(type));
       this.activeRels = new Set(this.relations);
-      this.showIsolated = false; // Hide disconnected nodes by default
+      this.showIsolated = Boolean(options.approved || options.semantic); // Keep standalone, approved titles visible.
       this.hiddenIsolatedCount = 0;
       this.autoFallbackIsolated = false;
       this.soloPrevTypes = null;
-      this.hoverType = null;
       this.sideCollapsed = false;
 
       this.history = [];
@@ -546,7 +569,7 @@
       this.focus = null;
       this.hover = null;
       this.scanRequest = 0;
-      this.centerVotes = anchors(this.model.nodes);
+      this.centerVotes = options.semantic ? [] : anchors(this.model.nodes);
       this.stageTitle = [this.model.title, '知識圖譜'].join(' · ');
 
       // 3D sphere state (default view)
@@ -571,6 +594,7 @@
       this.mount();
       this.resetPositions();
       this.update();
+      this.setupLayout();
     }
 
     mount() {
@@ -672,14 +696,37 @@
       this.showScanMessage('點選實體或關係的頁碼查閱掃描原圖。');
       this.resize = new ResizeObserver(() => {
         const width = r.stage.clientWidth, height = r.stage.clientHeight;
-        if (!width || !height || (this.width === width && this.height === height)) return;
+        const dpr = window.devicePixelRatio || 1;
+        if (!width || !height || (this.width === width && this.height === height && this.dpr === dpr)) return;
+        const first = !this.width;
+        const fitted = this.arrangedFormula && this.fittedFormula &&
+          ['x','y','k'].every(key => this.fittedFormula[key] === this.camera[key]);
+        if (!first && !this.isSphere && !fitted) this.preserveCamera(width, height);
         this.width = width; this.height = height;
-        this.dpr = window.devicePixelRatio || 1;
+        this.dpr = dpr;
         r.canvas.width = Math.round(width * this.dpr); r.canvas.height = Math.round(height * this.dpr);
-        if (this.isSphere) this.draw();
-        else this.fit();
+        if ((first || fitted) && !this.isSphere) this.fit();
+        else this.draw();
       });
       this.resize.observe(r.stage);
+    }
+
+    // Keep the same map point at the centre. A selected node near the old edge
+    // stays visible, unless the user already panned away from it.
+    preserveCamera(width, height) {
+      const node = this.selected;
+      const {k} = this.camera;
+      const translate = (axis, before, after) => {
+        const origin = this.camera[axis];
+        const delta = (after - before) / 2;
+        if (!node || node.s) return origin + delta;
+        const position = origin + node[axis] * k;
+        if (!(position >= 0 && position <= before)) return origin + delta;
+        const inset = Math.min(24, after / 2);
+        return origin + clamp(position + delta, inset, after - inset) - position;
+      };
+      this.camera.x = translate('x', this.width, width);
+      this.camera.y = translate('y', this.height, height);
     }
 
     buildTypeChips() {
@@ -697,7 +744,6 @@
           this.soloPrevTypes = null;
           if (this.activeTypes.has(type)) this.activeTypes.delete(type);
           else this.activeTypes.add(type);
-          this.hoverType = null;
           this.update(false);
         });
         btn.addEventListener('dblclick', event => {
@@ -710,20 +756,7 @@
             this.soloPrevTypes = new Set(this.activeTypes);
             this.activeTypes = new Set([type]);
           }
-          this.hoverType = null;
           this.update(false);
-        });
-        btn.addEventListener('pointerenter', () => {
-          if (this.activeTypes.has(type)) {
-            this.hoverType = type;
-            this.kickRender();
-          }
-        });
-        btn.addEventListener('pointerleave', () => {
-          if (this.hoverType === type) {
-            this.hoverType = null;
-            this.kickRender();
-          }
         });
         return btn;
       }));
@@ -761,6 +794,8 @@
 
     destroy() {
       this.resize.disconnect();
+      this.layoutEvents.abort();
+      this.restoreScope?.();
       cancelAnimationFrame(this.frame);
       this.frame = null;
       this.scanRequest++;
@@ -781,11 +816,93 @@
         .map(key => [key, style.getPropertyValue('--kg-' + key).trim()]));
     }
 
+    setupLayout() {
+      const r = this.refs;
+      this.layoutEvents = new AbortController();
+      const {signal} = this.layoutEvents;
+      const narrow = matchMedia('(max-width: 760px)');
+      const laptop = matchMedia('(max-width: 1480px)');
+      const bar = r.filters.closest('.kgx-toolbar');
+      const extra = element('div', 'kgx-actions kgx-extra');
+      const menus = [r.filters];
+      // Keep standalone exports independent of the workbench. Reuse the live
+      // scope buttons so the page picker and export listeners are retained.
+      const head = this.root.id === 'graphExplorer' ? this.root.closest('.frame-card')?.querySelector('.card-hd') : null;
+      const controls = head?.querySelector('.hd-tools');
+      if (controls) {
+        const scope = element('details', 'kgx-tools kgx-scope');
+        const summary = element('summary');
+        summary.title = '切换图谱范围 · ' + this.model.title;
+        const name = element('span', '', this.model.title);
+        summary.append(element('b', '', this.scopeLabel), name);
+        const panel = element('div');
+        panel.append(element('strong', '', this.model.title), controls);
+        scope.append(summary, panel);
+        scope.addEventListener('click', event => {
+          if (event.target.closest('button')) { scope.open = false; summary.focus(); }
+        }, {signal});
+        menus.push(scope);
+        bar.prepend(scope);
+        head.hidden = true;
+        const exports = controls.querySelectorAll('#btnKgCollect, #btnKgJson');
+        r.filters.querySelector('.kgx-export-row').append(...exports);
+        this.restoreScope = () => {
+          controls.append(...exports);
+          head.append(controls);
+          head.hidden = false;
+        };
+        r.title.closest('.kgx-title').hidden = true;
+        r.filters.before(r.sideToggle);
+        extra.append(r.chainLabel, r.hops, r.hubLabel, r.theme, r.reset);
+        r.filters.querySelector('div').prepend(extra);
+        r.filters.querySelector('summary').textContent = '工具';
+        r.filters.querySelector('summary').title = '篩選、主題、收藏與匯出';
+        r.page.options[0].textContent = '全部頁碼';
+        const compact = matchMedia('(max-width: 880px)');
+        const fitTools = () => {
+          if (compact.matches) extra.prepend(r.pageFilter, r.mode, r.layout);
+          else r.sideToggle.before(r.pageFilter, r.mode, r.layout);
+        };
+        fitTools();
+        compact.addEventListener('change', fitTools, {signal});
+      }
+      r.sideWrap.id = 'kgx-detail-' + Explorer.serial;
+      r.sideToggle.setAttribute('aria-controls', r.sideWrap.id);
+      const adapt = () => {
+        const tier = narrow.matches ? 'narrow' : laptop.matches ? 'compact' : 'wide';
+        if (tier === this.sideTier) return;
+        this.sideTier = tier;
+        if (this.selected && !this.sideCollapsed) return;
+        let preference;
+        try { preference = localStorage.getItem('tcm.graph.side.v1.' + tier); } catch {}
+        this.setSideCollapsed(preference ? preference === 'closed' : laptop.matches);
+      };
+      adapt();
+      for (const media of [narrow, laptop]) media.addEventListener('change', adapt, {signal});
+      const dismiss = event => {
+        for (const menu of menus) if (!menu.contains(event.target)) menu.open = false;
+      };
+      document.addEventListener('pointerdown', dismiss, {signal});
+      document.addEventListener('focusin', dismiss, {signal});
+      this.root.addEventListener('keydown', event => {
+        if (event.key !== 'Escape') return;
+        const menu = menus.find(item => item.open);
+        if (menu) {
+          menu.open = false;
+          menu.querySelector('summary').focus();
+        } else if (narrow.matches && !this.sideCollapsed && event.target !== r.search) {
+          this.setSideCollapsed(true);
+        }
+      }, {signal});
+    }
+
     setSideCollapsed(collapsed) {
       this.sideCollapsed = !!collapsed;
       this.refs.body.classList.toggle('is-side-collapsed', this.sideCollapsed);
       this.refs.sideToggle.textContent = this.sideCollapsed ? '展開詳情' : '收起詳情';
-      this.refs.sideToggle.setAttribute('aria-pressed', String(this.sideCollapsed));
+      this.refs.sideToggle.setAttribute('aria-expanded', String(!this.sideCollapsed));
+      if (collapsed && this.refs.sideWrap.contains(document.activeElement)) this.refs.sideToggle.focus();
+      this.refs.sideWrap.inert = this.sideCollapsed;
     }
 
     bind() {
@@ -798,7 +915,11 @@
         this.renderDetails();
         this.kickRender();
       };
-      r.sideToggle.onclick = () => this.setSideCollapsed(!this.sideCollapsed);
+      r.sideToggle.onclick = () => {
+        this.setSideCollapsed(!this.sideCollapsed);
+        // Opening a node is temporary, only an explicit toggle sets a preference.
+        try { localStorage.setItem('tcm.graph.side.v1.' + this.sideTier, this.sideCollapsed ? 'closed' : 'open'); } catch {}
+      };
 
       r.mode.onchange = () => {
         const wasForce = this.isForce;
@@ -811,6 +932,8 @@
         if (this.isPair) r.a.focus();
       };
       r.layout.onchange = () => {
+        cancelAnimationFrame(this.frame);
+        this.frame = null;
         if (this.isForce) this.resetPositions();
         this.update(true);
       };
@@ -857,7 +980,7 @@
         r.search.value = ''; this.hideResults();
         r.filters.open = false;
         this.mode = 'graph'; this.history = []; this.cursor = -1; this.pair = null; this.selected = null;
-        this.focus = null; this.hover = null; this.hoverType = null; this.paused = false; this.note = '';
+        this.focus = null; this.hover = null; this.paused = false; this.note = '';
         this.showIsolated = false; this.soloPrevTypes = null;
         this.activeTypes.clear();
         this.types.filter(type => type !== '度量單位').forEach(type => this.activeTypes.add(type));
@@ -944,17 +1067,19 @@
       canvas.addEventListener('pointermove', event => {
         const [x, y] = this.pointer(event);
         if (!this.gesture) {
-          const hitItem = this.isSphere ? this.hitSphere(x, y) : this.hit(x, y);
-          const changed = hitItem !== this.hover;
-          this.hover = hitItem;
-          canvas.style.cursor = this.hover ? 'pointer' : 'grab';
-          this.tooltip(this.hover, x, y);
+          const node = this.hoveredNode(x, y);
+          const changed = node !== this.hover;
+          this.hover = node;
+          if (node && this.isSphere) this.sphere.velX = this.sphere.velY = 0;
+          canvas.style.cursor = node ? 'pointer' : 'grab';
+          this.tooltip(node, x, y);
           if (changed) this.kickRender();
           return;
         }
         if (this.gesture.sphere) {
           if (Math.hypot(x - this.gesture.x, y - this.gesture.y) > 3.5) this.gesture.moved = true;
           if (!this.gesture.moved) return;
+          this.hover = null;
           this.tooltip(null);
           const dx = x - this.gesture.lx, dy = y - this.gesture.ly;
           this.gesture.lx = x; this.gesture.ly = y;
@@ -970,6 +1095,7 @@
         const {node, x: startX, y: startY, camera} = this.gesture;
         if (Math.hypot(x - startX, y - startY) > 4) this.gesture.moved = true;
         if (!this.gesture.moved) return;
+        this.hover = null;
         this.tooltip(null);
         if (node && this.isForce) {
           [node.x, node.y] = this.world(x, y);
@@ -1006,6 +1132,7 @@
       canvas.addEventListener('pointerup', release);
       canvas.addEventListener('pointercancel', release);
       canvas.addEventListener('pointerleave', () => {
+        canvas.style.cursor = 'grab';
         if (this.hover) { this.hover = null; this.tooltip(null); this.kickRender(); }
       });
       canvas.addEventListener('dblclick', event => {
@@ -1302,8 +1429,13 @@
         if (!r.chain.checked) this.lastTraceRoot = null;
         if (root && base.nodes.includes(root)) {
           this.lastTraceRoot = root;
-          const result = trace(root, base.edges, r.chain.checked ? Number(r.hops.value) : 1,
-            r.chain.checked && r.hubs.checked, r.chain.checked);
+          // A formula's second hop owns the doses and processing. In the merged
+          // view, following all edges of a shared herb would import other books' or formulas' doses.
+          const localFormula = this.options.semantic && this.focus && root.type === '方劑';
+          const result = localFormula ?
+            trace(root, new Set([...base.edges].filter(edge => edge.entryId === root.id)), 2, false) :
+            trace(root, base.edges, r.chain.checked ? Number(r.hops.value) : 1,
+              r.chain.checked && r.hubs.checked, r.chain.checked);
           if (this.focus || (!this.isForce && !this.isSphere)) {
             this.visibleNodes = [...result.nodes];
             this.visibleEdges = [...result.edges];
@@ -1351,7 +1483,11 @@
         }
       }
 
-      this.heat = this.isForce && fit ? .84 : this.heat;
+      const local = this.isForce && this.options.semantic && this.focus?.semanticKind === '方剂';
+      if (local && (fit || this.arrangedFormula !== this.focus)) this.arrangeFormula();
+      if (!local && this.arrangedFormula && this.isForce && !this.focus) this.resetPositions();
+      this.arrangedFormula = local ? this.focus : null;
+      this.heat = local ? 0 : this.isForce && fit ? .84 : this.heat;
       this.status();
       r.png.disabled = r.svg.disabled = !this.visibleNodes.length;
       if (this.isSphere) {
@@ -1372,10 +1508,10 @@
         this.autoFallbackIsolated ? '本頁無關聯邊，顯示全部實體' : '';
       const focus = this.focus && this.mode === 'graph' ? '局部子圖 · ' + this.focus.name : '';
       const order = this.mode === 'graph' && !this.isForce && !this.isSphere ? '箭頭依辨證順序排列' : '';
-      const main = this.note || [scopeName, count, isoNote, focus, order].filter(Boolean).join('　｜　');
+      const main = this.note || [this.arrangedFormula ? '' : scopeName, count, isoNote, focus, order].filter(Boolean).join('　｜　');
       const hint = this.isSphere
-        ? '左鍵拖拽旋轉 · 滾輪縮放 · 懸停高亮 · 點擊溯源'
-        : '拖拽平移 · 滾輪縮放 · 懸停高亮 · 雙擊聚焦';
+        ? '左鍵拖拽旋轉 · 滾輪縮放 · 懸停實體高亮 · 點擊溯源'
+        : '拖拽平移 · 滾輪縮放 · 懸停實體高亮 · 雙擊聚焦';
       this.refs.status.innerHTML = '';
       const line1 = element('div', 'kgx-hud-main', main);
       const line2 = element('div', 'kgx-hud-hint', hint);
@@ -1497,15 +1633,63 @@
 
     resetPositions() {
       const anchorFor = new Map(this.centerVotes.map(anchor => [anchor.label, anchor]));
+      // An occurrence graph consists of independent prescriptions. Start
+      // them in separate cells; the merged graph retains a single force field.
+      const formulas = this.model.nodes.filter(n => n.entryId && n.semanticKind === '方剂');
+      const cols = Math.ceil(Math.sqrt(formulas.length * 1.18));
+      const centers = new Map(formulas.map((n,i) => [n.id, {
+        x: (i%cols - (cols-1)/2)*415, y: (Math.floor(i/cols) - (Math.ceil(formulas.length/cols)-1)/2)*348
+      }]));
       this.model.nodes.forEach((node, index) => {
-        const anchor = anchorFor.get(clusters[node.cluster]);
+        node.entryCenter = centers.get(node.entryId);
+        const anchor = node.entryCenter || anchorFor.get(clusters[node.cluster]);
         const angle = index * 2.399963;
-        const radius = .28 + .74 * Math.sqrt(hash(node.id + 'radius'));
-        const spread = Math.max(165, Math.sqrt(this.model.nodes.length) * 11);
+        const radius = node.entryCenter && node.id === node.entryId ? 0 : .28 + .74 * Math.sqrt(hash(node.id + 'radius'));
+        const spread = node.entryCenter ? 129 : Math.max(165, Math.sqrt(this.model.nodes.length) * 11);
         node.x = (anchor?.x || 0) + Math.cos(angle) * (anchor?.rx || spread) * radius;
         node.y = (anchor?.y || 0) + Math.sin(angle) * (anchor?.ry || spread) * radius;
         node.vx = 0; node.vy = 0; node.pinned = false;
       });
+    }
+
+    arrangeFormula() {
+      // Preserve the source order of the herbs. A shared amount has one
+      // target, aligned with its members, even when their names are merged.
+      const root = this.focus, nodes = this.visibleNodes, edges = this.visibleEdges;
+      const primary = new Set(edges.filter(e => e.s === root).map(e => e.t));
+      const herbs = [...primary].filter(n => n.semanticKind === '药材');
+      const attrs = [...primary].filter(n => n.semanticKind !== '药材');
+      const put = (n,x,y) => {
+        n.x=x; n.y=y; n.vx=n.vy=0; n.pinned=false;
+      };
+      const stack = (group,x,step) => group.forEach((n,i)=>put(n,x,(i-(group.length-1)/2)*step));
+      put(root,0,0);
+      stack(herbs,185,43);
+      stack(attrs,-205,52);
+      const hasModifiers=nodes.some(n => ['条件','加减'].includes(n.semanticKind));
+      const sources = new Map();
+      for (const e of edges) {
+        if (!sources.has(e.t)) sources.set(e.t,[]);
+        sources.get(e.t).push(e.s);
+      }
+      const columns = new Map();
+      for (const n of nodes) {
+        if (n === root || primary.has(n)) continue;
+        const x = ({'药材':-380,'炮制':330,'条件':460,'加减':590,'剂量':hasModifiers ? 725 : 510})[n.semanticKind] ?? 330;
+        const parents = sources.get(n) || [];
+        const center = parents.reduce((sum,item)=>sum+item.y,0)/Math.max(1,parents.length);
+        const y = center + (n.semanticKind==='炮制' ? -12 : n.semanticKind==='剂量' ? 12 : 0);
+        if (!columns.has(x)) columns.set(x,[]);
+        columns.get(x).push({n,y});
+      }
+      for (const [x,group] of columns) {
+        group.sort((a,b)=>a.y-b.y);
+        let last=-Infinity;
+        for (const {n,y} of group) {
+          put(n,x,Math.max(last+33,y));
+          last=n.y;
+        }
+      }
     }
 
     arrangeClinical() {
@@ -1635,8 +1819,8 @@
               keepRunning = true;
             } else {
               this.sphere.velX = 0; this.sphere.velY = 0;
-              // Gentle auto-orbit when idle (pauses automatically on hover/selection/type-hover)
-              if (this.sphere.autoRotate && !this.hover && !this.selected && !this.hoverType && this.visibleNodes.length > 0) {
+              // Pause the orbit only for a node or an explicit selection.
+              if (this.sphere.autoRotate && !this.hover && !this.selected && this.visibleNodes.length > 0) {
                 const rot = qAxisAngle(0, 1, 0, dt * 0.00017);
                 this.sphere.q = qNorm(qMul(rot, this.sphere.q));
                 keepRunning = true;
@@ -1698,7 +1882,8 @@
             node.vx += dx * force; node.vy += dy * force;
           }
         }
-        const anchor = this.activeAnchors.find(item => item.label === clusters[node.cluster]);
+        const anchor = (!this.focus && !this.scope && node.entryCenter) ||
+          this.activeAnchors.find(item => item.label === clusters[node.cluster]);
         const gravity = anchor ? .010 : this.activeAnchors.length ? .0018 : .0045;
         node.vx += ((anchor?.x || 0) - node.x) * gravity * heat;
         node.vy += ((anchor?.y || 0) - node.y) * gravity * heat;
@@ -1733,8 +1918,20 @@
     fit() {
       if (!this.width || !this.height) return;
       const {x, y, w, h} = this.graphBounds();
-      const k = clamp(Math.min((this.width - 36) / w, (this.height - 64) / h), .035, 2);
-      this.camera = {x: this.width / 2 - (x + w / 2) * k, y: (this.height - 32) / 2 - (y + h / 2) * k, k};
+      let top = 16, bottom = 48;
+      if (this.arrangedFormula) {
+        // The type controls sit above zoom on phones, and move to the top
+        // in a short canvas. Reserve the space actually occupied by each.
+        for (const bar of [this.refs.status, this.refs.typebar, this.refs.fit.parentElement]) {
+          if (!bar.offsetHeight) continue;
+          const end = bar.offsetTop + bar.offsetHeight;
+          if (end <= this.height / 2) top = Math.max(top, end + 5);
+          else bottom = Math.max(bottom, this.height - bar.offsetTop + 5);
+        }
+      }
+      const k = clamp(Math.min((this.width - 36) / w, (this.height - top - bottom) / h), .035, 2);
+      this.camera = {x: this.width / 2 - (x + w / 2) * k, y: (this.height + top - bottom) / 2 - (y + h / 2) * k, k};
+      this.fittedFormula = this.arrangedFormula ? {...this.camera} : null;
       this.draw();
     }
 
@@ -1750,49 +1947,32 @@
       this.draw();
     }
 
-    // ---- Active Spotlight Focus (Hover takes instant precedence, falls back to Selected / Type-Hover) ----
-    computeActiveSpotlight() {
-      const visibleEdgeSet = new Set(this.visibleEdges);
-      const hoverNode = this.hover && !this.hover.s ? this.hover : null;
-      const hoverEdge = this.hover?.s ? this.hover : null;
-      const selectedNode = this.selected && !this.selected.s ? this.selected : null;
-      const selectedEdge = this.selected?.s ? this.selected : null;
+    // Hover uses the painted circles. Keep the larger hit area, text and
+    // curve tests in hit()/hitSphere() for deliberate clicks and taps.
+    hoveredNode(x, y) {
+      const sphere = this.isSphere;
+      const [px, py] = sphere ? [x, y] : this.world(x, y);
+      let best = null, score = -Infinity;
+      for (const node of this.visibleNodes || []) {
+        const dx = px - (sphere ? node.px : node.x);
+        const dy = py - (sphere ? node.py : node.y);
+        const r = sphere ? node.sr : node.r;
+        const d2 = dx * dx + dy * dy;
+        const priority = sphere ? node.pz : -d2;
+        if (d2 <= r * r && priority > score) {
+          best = node;
+          score = priority;
+        }
+      }
+      return best;
+    }
 
-      if (hoverNode) {
-        const hops = this.refs.chain.checked ? Number(this.refs.hops.value) : 1;
-        const result = trace(hoverNode, visibleEdgeSet, hops, this.refs.chain.checked && this.refs.hubs.checked, this.refs.chain.checked);
-        return {kind: 'node', primary: hoverNode, nodes: result.nodes, edges: result.edges, distances: result.distances};
-      }
-      if (hoverEdge) {
-        return {
-          kind: 'edge', primary: hoverEdge,
-          nodes: new Set([hoverEdge.s, hoverEdge.t]),
-          edges: new Set([hoverEdge]),
-          distances: new Map([[hoverEdge.s, 0], [hoverEdge.t, 0]])
-        };
-      }
-      if (this.hoverType) {
-        const nodes = new Set(this.visibleNodes.filter(n => n.type === this.hoverType));
-        const edges = new Set(this.visibleEdges.filter(e => nodes.has(e.s) || nodes.has(e.t)));
-        return {kind: 'type', primary: null, nodes, edges, distances: null};
-      }
-      if (selectedEdge) {
-        return {
-          kind: 'edge', primary: selectedEdge,
-          nodes: new Set([selectedEdge.s, selectedEdge.t]),
-          edges: new Set([selectedEdge]),
-          distances: new Map([[selectedEdge.s, 0], [selectedEdge.t, 0]])
-        };
-      }
-      if (selectedNode) {
-        const hops = this.refs.chain.checked ? Number(this.refs.hops.value) : 1;
-        const result = trace(selectedNode, visibleEdgeSet, hops, this.refs.chain.checked && this.refs.hubs.checked, this.refs.chain.checked);
-        return {kind: 'node', primary: selectedNode, nodes: result.nodes, edges: result.edges, distances: result.distances};
-      }
-      if (this.emphasis) {
-        return {kind: 'node', primary: this.lastTraceRoot, nodes: this.emphasis.nodes, edges: this.emphasis.edges, distances: this.emphasis.distances};
-      }
-      return null;
+    computeActiveSpotlight() {
+      if (!this.hover || this.hover.s) return null;
+      const chain = this.refs.chain.checked;
+      const hops = chain ? Number(this.refs.hops.value) : 1;
+      const result = trace(this.hover, new Set(this.visibleEdges), hops, chain && this.refs.hubs.checked, chain);
+      return {kind: 'node', primary: this.hover, ...result};
     }
 
     // ---- 3D Sphere Projection & Hit Testing (front-to-back depth priority) ----
@@ -1870,17 +2050,17 @@
       const tip = this.refs.tip;
       tip.hidden = !item;
       if (!item) return;
-      if (item.s) {
-        const quote = item.quote || item.sources.find(source => source.quote)?.quote || '';
-        tip.textContent = item.s.name + ' → ' + item.rel + ' → ' + item.t.name +
-          '\n' + (quote || '暫無引文') + (item.conditions.length ? '\n' + item.conditions.join('；') : '');
-      } else {
-        const degText = item.degree > 0 ? ` · ${item.degree} 條關聯` : ' · 孤立節點';
-        tip.textContent = item.name + '\n' + item.type + degText + (item.aliases.length ? '\n別名：' + item.aliases.slice(0, 3).join('、') : '');
-      }
+      const degText = item.degree > 0 ? ' · ' + item.degree + ' 條關聯' : ' · 孤立節點';
+      tip.textContent = item.name + '\n' + item.type + degText + (item.aliases.length ? '\n別名：' + item.aliases.slice(0, 3).join('、') : '');
       const width = tip.offsetWidth, height = tip.offsetHeight;
-      tip.style.left = clamp(x + 14, 6, Math.max(6, this.width - width - 6)) + 'px';
-      tip.style.top = clamp(y - height - 10, 6, Math.max(6, this.height - height - 6)) + 'px';
+      // Prefer the outer side of the graph so the tip leaves the center clear.
+      const gap = Math.max(18, (this.isSphere ? item.sr : item.r * this.camera.k) + 8);
+      const left = x - gap - width;
+      const right = x + gap;
+      const useLeft = left >= 6 && (x < this.width / 2 || right + width > this.width - 6);
+      const top = y >= height + 16 ? y - height - 10 : y + gap;
+      tip.style.left = clamp(useLeft ? left : right, 6, Math.max(6, this.width - width - 6)) + 'px';
+      tip.style.top = clamp(top, 6, Math.max(6, this.height - height - 6)) + 'px';
     }
 
     // ---- 3D Sphere Renderer (Canvas 2D perspective + depth fog + celestial rings + smooth spotlight) ----
@@ -1931,13 +2111,16 @@
         ctx.fillStyle = p.muted;
         ctx.font = '14px "Microsoft JhengHei", "Microsoft YaHei", sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('目前篩選條件下沒有可顯示的節點，請開啟下方類型開關或顯示孤立點', W / 2, H / 2);
+        const lines = ['目前沒有可顯示的節點', '請調整類型篩選或顯示孤立點'];
+        lines.forEach((text, i) => ctx.fillText(text, W / 2, H / 2 + i * 23 - 10));
         ctx.textAlign = 'start';
         return false;
       }
 
       const mat = qToMat(this.sphere.q);
       const spotlight = exporting ? null : this.computeActiveSpotlight();
+      const selection = !exporting && !spotlight ? this.selected : null;
+      const chain = !exporting && !spotlight && this.refs.chain.checked ? this.emphasis : null;
       let hlMoving = false;
 
       // 2. Subtle celestial armillary guide rings (渾天儀經緯線)
@@ -1960,8 +2143,10 @@
           } else {
             targetHl = 0.0;
           }
+        } else if (node === selection || chain?.nodes.has(node)) {
+          targetHl = 1;
         }
-        if (exporting) {
+        if (!spotlight) {
           node._hl = targetHl;
         } else {
           const diff = targetHl - (node._hl ?? 0.5);
@@ -1981,20 +2166,8 @@
       const edgeLabels = [];
       const bgEdges = [], fgEdges = [];
       for (const edge of this.visibleEdges) {
-        const isLit = spotlight ? spotlight.edges.has(edge) : false;
-        const targetHl = !spotlight ? 0.5 : isLit ? (edge === spotlight.primary ? 1.3 : 1.0) : 0.0;
-        if (exporting) {
-          edge._hl = targetHl;
-        } else {
-          const diff = targetHl - (edge._hl ?? 0.5);
-          if (Math.abs(diff) > 0.008) {
-            edge._hl = (edge._hl ?? 0.5) + diff * 0.24;
-            hlMoving = true;
-          } else {
-            edge._hl = targetHl;
-          }
-        }
-        if (edge._hl > 0.6) fgEdges.push(edge);
+        const isLit = spotlight ? spotlight.edges.has(edge) : edge === selection || chain?.edges.has(edge);
+        if (isLit) fgEdges.push(edge);
         else bgEdges.push(edge);
       }
 
@@ -2019,34 +2192,18 @@
           const [cx, cy] = this.project3D(mx * bend, my * bend, mz * bend, mat, g);
           const a = [s.px, s.py], c = [cx, cy], b = [t.px, t.py];
 
-          const hl = edge._hl;
-          let alpha, width, stroke;
-          if (isFg) {
-            const isPrimary = spotlight?.primary === edge;
-            alpha = clamp(0.45 + 0.50 * hl, 0.45, 0.94);
-            width = isPrimary ? 2.6 : 1.5 + 0.4 * depthAvg;
-            stroke = isPrimary
-              ? (night ? '#ff9b87' : '#a63620')
-              : (night ? '#74c0fc' : '#245a8a');
-            edgeHits.push({edge, a, c, b});
-          } else {
-            // Smoothly fade non-related edges down to whisper-thin traces when spotlighting
-            const baseAlpha = night
-              ? (0.06 + 0.24 * Math.pow(depthAvg, 1.35))
-              : (0.07 + 0.26 * Math.pow(depthAvg, 1.35));
-            const dimScale = hl < 0.5 ? (0.14 + 1.72 * hl) : 1;
-            alpha = baseAlpha * dimScale;
-            if (alpha < 0.015) continue;
-            width = 0.65 + 0.55 * depthAvg;
-            stroke = night ? '#6f87a8' : '#7b6c5a';
-            if (depthAvg > 0.42 && !spotlight) edgeHits.push({edge, a, c, b});
-          }
-
+          const tint = semanticColor(edge, night);
+          const isSelected = edge === selection;
+          const alpha = isFg ? 1 : spotlight ? fadedEdgeOpacity : idleEdgeOpacity(this.visibleEdges.length, tint, depthAvg);
+          const width = isSelected ? 2.8 : isFg ? 2.1 + .4 * depthAvg : idleEdgeWidth;
+          const stroke = tint || (isSelected ? (night ? '#ff9b87' : '#a63620') :
+            isFg ? (night ? '#74c0fc' : '#245a8a') : (night ? '#6f87a8' : '#7b6c5a'));
+          if (!exporting) edgeHits.push({edge, a, c, b});
           ctx.save();
           ctx.globalAlpha = alpha;
           ctx.strokeStyle = stroke;
           ctx.lineWidth = width;
-          if (edge.inferred) ctx.setLineDash([5, 4]);
+          if (dashed(edge)) ctx.setLineDash([5, 4]);
           if (isFg && night) {
             ctx.shadowColor = rgba(stroke, 0.48);
             ctx.shadowBlur = 5;
@@ -2097,12 +2254,10 @@
         const hl = node._hl;
         const depth01 = node.depth01;
         const isPrimary = spotlight && node === spotlight.primary;
-        const isLit = hl > 0.65;
-        const isDim = hl < 0.35;
+        const isLit = spotlight ? spotlight.nodes.has(node) : hl > 0.65;
+        const isDim = spotlight && !isLit;
 
-        const baseAlpha = 0.22 + 0.78 * Math.pow(depth01, 0.95);
-        const alpha = isPrimary ? 1 : isLit ? Math.max(0.86, baseAlpha) :
-          isDim ? (night ? 0.11 + 0.18 * depth01 : 0.13 + 0.18 * depth01) * (0.4 + hl) : baseAlpha;
+        const alpha = isPrimary || isLit ? 1 : isDim ? .09 : sphereNodeOpacity(depth01);
 
         ctx.save();
         ctx.globalAlpha = clamp(alpha, 0.06, 1);
@@ -2219,7 +2374,7 @@
         placed.push({x: bx, y: by, w: bw, h: bh, node});
         drawnCount++;
 
-        const alpha = isPrimary ? 1 : isLit ? 0.96 : clamp(0.45 + 0.55 * node.depth01, 0.45, 0.95);
+        const alpha = isPrimary || isLit ? 1 : sphereLabelOpacity(node.depth01);
         ctx.globalAlpha = alpha;
         if (isPrimary || isLit) {
           const col = this.nodeColor(node);
@@ -2285,9 +2440,10 @@
       const compact = nodes.length < 65;
       const spotlight = exporting ? null : this.computeActiveSpotlight();
       const dimmed = spotlight;
-      const selectedEdge = this.selected?.s ? this.selected : null;
-      const selectedNode = this.selected && !selectedEdge ? this.selected : null;
-      const hoverEdge = this.hover?.s ? this.hover : null;
+      const selection = !exporting && !spotlight ? this.selected : null;
+      const selectedEdge = selection?.s ? selection : null;
+      const selectedNode = selectedEdge ? null : selection;
+      const chain = !exporting && !spotlight && this.refs.chain.checked ? this.emphasis : null;
       const drawText = (label, x, y, fill, size, weight = 400, opacity = 1) =>
         target('text', {x, y, fill, 'font-size': size, 'font-weight': weight, opacity}, label);
       const region = (x, y, w, h, label, tone) => {
@@ -2310,24 +2466,26 @@
       const alwaysEdgeLabels = this.mode === 'path' || (this.mode === 'lineage' && edges.length <= 28);
       const edgeLabels = [];
       for (const edge of edges) {
-        const highlight = edge === selectedEdge || edge === hoverEdge;
-        const strong = highlight || dimmed?.edges.has(edge);
+        const highlight = edge === selectedEdge;
+        const strong = highlight || dimmed?.edges.has(edge) || chain?.edges.has(edge);
         const faded = dimmed ? !strong : false;
         const {a, c, b} = geometry(edge, this.reverse.has(edge));
-        const tone = highlight ? p.accent : this.mode === 'compare' ? this.paintNodeColor(edge.t) :
-          this.mode === 'path' || strong ? p.blue : p.muted;
-        const opacity = faded ? .10 : strong ? .96 : compact ? .55 : this.night ? .34 : .28;
+        const tint = semanticColor(edge, this.night);
+        const tone = tint || (highlight ? p.accent : this.mode === 'compare' ? this.paintNodeColor(edge.t) :
+          this.mode === 'path' || strong ? p.blue : p.muted);
+        const opacity = faded ? fadedEdgeOpacity : strong ? 1 : idleEdgeOpacity(edges.length, tint);
         target('path', {
           d: 'M ' + a.join(' ') + ' Q ' + c.join(' ') + ' ' + b.join(' '), fill: 'none',
-          stroke: tone, opacity, 'stroke-dasharray': edge.inferred || this.contextEdges.has(edge) ? '5 4' : 'none',
-          'stroke-width': highlight ? 3 / Math.max(scale, .45) : strong ? 1.85 : 1.15
+          stroke: tone, opacity, 'stroke-dasharray': dashed(edge) || !edge.state && this.contextEdges.has(edge) ? '5 4' : 'none',
+          'stroke-width': highlight ? 3 / Math.max(scale, .45) : strong ? 2.25 : idleEdgeWidth
         });
         if (strong || (!faded && !this.contextEdges.has(edge) && (compact || !this.isForce || scale > .95))) {
           const angle = Math.atan2(b[1] - c[1], b[0] - c[0]), size = strong ? 8 : 6;
           const pivot = spread => [b[0] - Math.cos(angle + spread) * size, b[1] - Math.sin(angle + spread) * size];
           target('path', {d: 'M ' + b.join(' ') + ' L ' + pivot(.51).join(' ') + ' L ' + pivot(-.51).join(' ') + ' Z', fill: tone, opacity});
         }
-        if (highlight || strong && spotlight?.kind === 'node' || (!faded && (alwaysEdgeLabels || this.refs.labels.checked))) {
+        const dense = this.options.semantic && edges.length > 24 && !this.refs.labels.checked;
+        if (highlight || strong && spotlight?.kind === 'node' && !dense || (!faded && (alwaysEdgeLabels || this.refs.labels.checked))) {
           const [x, y] = quadratic({a, c, b}, .53);
           const excerpt = this.mode === 'lineage' && ['加減自', '加減用'].includes(edge.rel)
             ? edge.quote || edge.conditions[0] || '' : '';
@@ -2349,7 +2507,7 @@
       if (!exporting) this.labelHits = [];
       for (const node of nodes) {
         const active = node === spotlight?.primary || node === selectedNode || node === this.hover || (selectedEdge && (selectedEdge.s === node || selectedEdge.t === node));
-        const opacity = dimmed && !dimmed.nodes.has(node) && !active ? .18 : 1;
+        const opacity = dimmed && !dimmed.nodes.has(node) && !active ? .10 : 1;
         target('circle', {
           cx: node.x, cy: node.y, r: node.r, fill: this.paintNodeColor(node), stroke: active ? p.accent : p.canvas,
           'stroke-width': active ? 2.7 : .8, opacity
@@ -2358,7 +2516,7 @@
       }
       for (const node of ordered) {
         const active = node === spotlight?.primary || node === selectedNode || node === this.hover || (selectedEdge && (selectedEdge.s === node || selectedEdge.t === node));
-        if (this.isForce && !exporting && !compact && !active && !dimmed?.nodes.has(node) &&
+        if (node.semanticKind !== '方剂' && this.isForce && !exporting && !compact && !active && !dimmed?.nodes.has(node) &&
           (scale < .31 ? node.degree < 13 : scale < .65 ? node.degree < 7 : node.degree < 2)) continue;
         const color = active ? p.accent : p.ink;
         const size = this.isForce ? clamp(12 / Math.max(scale, .42), 9, 18) : 13;
@@ -2374,7 +2532,9 @@
         if (this.isForce && !active && placed.some(other => box.x < other.x + other.w + 3 && box.x + box.w + 3 > other.x &&
           box.y < other.y + other.h && box.y + box.h > other.y)) continue;
         placed.push(box);
-        drawText(displayName, x, y, color, size, active ? 700 : 500, dimmed && !dimmed.nodes.has(node) && !active ? .24 : 1);
+        if (this.arrangedFormula && !exporting) target('rect',{x:x-2,y:y-size,width:width+4,height:size+4,
+          rx:3,fill:p.canvas,opacity:dimmed && !dimmed.nodes.has(node) ? .08 : .92});
+        drawText(displayName, x, y, color, size, active ? 700 : 500, dimmed && !dimmed.nodes.has(node) && !active ? .12 : 1);
       }
       if (!exporting) this.labelHits = placed;
     }
@@ -2447,7 +2607,7 @@
 
     drawMap(p) {
       const map = this.refs.map, ctx = this.mctx;
-      map.hidden = this.isSphere || this.visibleNodes.length === 0;
+      map.hidden = this.isSphere || !!this.arrangedFormula || this.visibleNodes.length === 0;
       if (map.hidden) return;
       const b = this.graphBounds(), k = Math.min((map.width - 16) / b.w, (map.height - 16) / b.h);
       const x = (map.width - b.w * k) / 2 - b.x * k, y = (map.height - b.h * k) / 2 - b.y * k;
@@ -2522,20 +2682,21 @@
           const [cx, cy] = this.project3D((edge.s.sx + edge.t.sx) * 0.39, (edge.s.sy + edge.t.sy) * 0.39, (edge.s.sz + edge.t.sz) * 0.39, mat, g);
           doc.append(svg('path', {
             d: `M ${a.px.toFixed(1)} ${a.py.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${b.px.toFixed(1)} ${b.py.toFixed(1)}`,
-            fill: 'none', stroke: this.night ? '#6f87a8' : '#7b6c5a', 'stroke-width': 1,
-            opacity: (0.08 + 0.25 * (a.d01 + b.d01) * 0.5).toFixed(2)
+            fill: 'none', stroke: semanticColor(edge,this.night) || (this.night ? '#6f87a8' : '#7b6c5a'),
+            'stroke-width': idleEdgeWidth, 'stroke-dasharray': dashed(edge) ? '5 4' : 'none',
+            opacity: idleEdgeOpacity(this.visibleEdges.length, semanticColor(edge,this.night), (a.d01 + b.d01) * .5)
           }));
         }
         for (const node of [...this.visibleNodes].sort((x, y) => proj.get(x).pz - proj.get(y).pz)) {
           const v = proj.get(node);
           doc.append(svg('circle', {
             cx: v.px.toFixed(1), cy: v.py.toFixed(1), r: v.sr.toFixed(1),
-            fill: this.nodeColor(node), opacity: (0.24 + 0.76 * v.d01).toFixed(2)
+            fill: this.nodeColor(node), opacity: sphereNodeOpacity(v.d01)
           }));
           if (v.pz > 0.12 && (node.degree >= 3 || this.visibleNodes.length <= 50)) {
             doc.append(svg('text', {
               x: v.px.toFixed(1), y: (v.py + v.sr + 13).toFixed(1), fill: p.ink,
-              'font-size': 12, 'text-anchor': 'middle', opacity: (0.5 + 0.5 * v.d01).toFixed(2)
+              'font-size': 12, 'text-anchor': 'middle', opacity: sphereLabelOpacity(v.d01)
             }, shortLabel(node.name, 8)));
           }
         }
@@ -2598,7 +2759,7 @@
       }
       panel.append(element('h2', '', '圖譜導覽'));
       panel.append(element('p', 'kgx-muted', this.isSphere
-        ? '拖拽旋轉 3D 球體；滑鼠懸停即刻高亮節點與直接關聯、壓暗其餘節點；點擊鎖定並查閱古籍原圖溯源。下方膠囊可按類型篩選顯示。'
+        ? '拖拽旋轉 3D 球體。滑鼠停在實體上時，會突出顯示它與直接關聯，移開後恢復。點擊實體或連線可查閱古籍原圖。'
         : '搜尋或點選實體以查看關係。雙擊實體聚焦子圖，點選連線查看引文。'));
       const actions = element('div', 'kgx-actions');
       const hotNodes = this.model.roots.filter(Boolean);
@@ -2646,8 +2807,21 @@
         }));
       }
       panel.append(actions);
-      this.sourceList(node.sources, node, panel);
-      const entries = node.edges.filter(edge => this.baseEdges.has(edge));
+      const entry = this.options.semantic && this.focus?.type === '方劑' ? this.focus.id : '';
+      this.sourceList(entry ? node.sources.filter(s => s.formula_id === entry) : node.sources, node, panel);
+      const entries = node.edges.filter(edge => this.baseEdges.has(edge) && (!entry || edge.entryId === entry));
+      if (this.options.semantic && node.type === '方劑') {
+        const amounts = new Map();
+        for (const e of this.baseEdges) {
+          if (e.entryId === node.id && e.sources[0]?.field === '共享剂量') amounts.set(e.t.id, e);
+        }
+        for (const e of amounts.values()) {
+          const canEdit = typeof this.options.openFull === 'function';
+          const button = this.button(e.t.name + ' · ' + e.status + (canEdit ? ' · 核对共享范围' : ' · 查看共享引文'),
+            () => canEdit ? this.options.openFull(e.sources[0]) : this.openSource(e.sources[0], e), 'kgx-link');
+          panel.append(button);
+        }
+      }
       const outEdges = entries.filter(edge => edge.s === node);
       const inEdges = entries.filter(edge => edge.t === node && edge.s !== node);
       if (outEdges.length) {
@@ -2673,7 +2847,9 @@
         this.selectEdge(edge);
       }, 'kgx-link');
       row.append(detail);
-      if (edge.curated) row.append(element('span', 'kgx-curated', '人工核定'));
+      if (edge.status) row.append(element('span', 'kgx-sem-state '+edge.state,
+        [edge.formula,edge.status].filter(Boolean).join(' · ')));
+      if (edge.curated) row.append(element('span', 'kgx-curated', this.options.testOnly ? '測試審批' : '人工核定'));
       const other = node ? (node === edge.s ? edge.t : edge.s) : null;
       if (other && other !== node) {
         const jump = this.button('↗', () => this.jump(other), 'kgx-link');
@@ -2690,6 +2866,8 @@
     edgeDetail(edge, panel) {
       panel.append(element('h2', '', edge.rel + (edge.inferred ? '（依減味記載推得）' : '')));
       this.curationDetail(edge, panel);
+      if (edge.status) panel.append(element('p', 'kgx-sem-state '+edge.state,
+        [edge.formula, edge.status].filter(Boolean).join(' · ')));
       if (this.mode === 'graph' && !this.isForce && !this.isSphere) panel.append(element('p', 'kgx-muted', '下列順序保留原關係方向。'));
       const actions = element('div', 'kgx-actions');
       actions.append(this.button(edge.s.name, () => this.jump(edge.s)), element('span', '', '→'), this.button(edge.t.name, () => this.jump(edge.t)));
@@ -2709,7 +2887,7 @@
     curationDetail(item, panel) {
       if (!item.curated) return;
       const detail = element('div', 'kgx-curation');
-      detail.append(element('span', 'kgx-curated', '人工核定'));
+      detail.append(element('span', 'kgx-curated', this.options.testOnly ? '測試審批' : '人工核定'));
       if (item.raw_ocr_values.length) detail.append(element('p', '', '原始 OCR：' + item.raw_ocr_values.join('、')));
       panel.append(detail);
     }
@@ -2765,7 +2943,14 @@
       panel.append(element('h3', '', '古籍出處'));
       for (const source of sources) {
         const row = element('div', 'kgx-entry');
+        if (this.options.semantic && source.formula && source.field !== '方题') {
+          row.append(element('div', 'kgx-muted', [source.formula,source.field,source.status].filter(Boolean).join(' · ')));
+        }
         row.append(this.sourceButton(source, owner));
+        if (this.options.semantic && source.subject && this.options.openFull) {
+          row.append(this.button(source.field === '共享剂量' ? '核对共享范围' : '核对或编辑',
+            () => this.options.openFull(source), 'kgx-link'));
+        }
         if (source.quote) row.append(element('p', 'kgx-quote', source.quote));
         panel.append(row);
       }
@@ -2804,7 +2989,7 @@
         if (source.quote) r.scan.append(element('p', 'kgx-quote', source.quote));
         if (!info?.image) {
           r.scan.append(element('p', 'kgx-muted', '此頁沒有可預覽的掃描圖。'));
-          if (typeof this.options.openFull === 'function') {
+          if (typeof this.options.openFull === 'function' && (!this.options.approved || source.subject)) {
             r.scan.append(this.button('前往工作台出處頁', () => this.options.openFull(source), 'kgx-link'));
           }
           return;
@@ -2812,7 +2997,7 @@
         const imageLink = element('a', '', '開啟完整原圖 ↗');
         imageLink.href = info.image; imageLink.target = '_blank'; imageLink.rel = 'noopener';
         r.scan.append(imageLink);
-        if (typeof this.options.openFull === 'function') {
+        if (typeof this.options.openFull === 'function' && (!this.options.approved || source.subject)) {
           r.scan.append(this.button('前往工作台出處頁', () => this.options.openFull(source), 'kgx-link'));
         }
         const caption = element('p', 'kgx-muted', '此引文暫無可用座標，已開啟整頁。');
@@ -2862,12 +3047,15 @@
               }
               if (item.s) this.selectEdge(item);
               else this.jump(item);
-              this.openSource({...source, bbox: mark.bbox, quote: mark.quote || source.quote}, item);
+              this.openSource((this.options.approved || this.options.semantic) && mark.source ? mark.source :
+                {...source, bbox: mark.bbox, quote: mark.quote || source.quote}, item);
             }, false);
           }
           const current = highlight && place(highlight, '目前引文位置', null, true);
           if (current) {
-            caption.textContent = reliable && !validBox(source.bbox) ? '已標出同頁可核對的實體墨跡位置。' : '已標出引文坐標。';
+            caption.textContent = (this.options.approved || this.options.semantic) ?
+              ({column:'列範圍', half:'半葉範圍', segment:'分段範圍', block:'正文塊範圍'}[source.precision] || '引文範圍') :
+              reliable && !validBox(source.bbox) ? '已標出同頁可核對的實體墨跡位置。' : '已標出引文坐標。';
             const position = (highlight[1] + highlight[3]) / (2 * height) * image.clientHeight;
             requestAnimationFrame(() => { if (token === this.scanRequest) r.scan.scrollTop = wrap.offsetTop - r.scan.offsetTop + position - r.scan.clientHeight / 2; });
           }

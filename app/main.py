@@ -61,7 +61,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile  # noqa: E402
-from pydantic import BaseModel, StrictInt, StrictStr
+from pydantic import BaseModel, StrictBool, StrictInt, StrictStr
 from fastapi import Response                                                # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse                  # noqa: E402
 from fastapi.staticfiles import StaticFiles                              # noqa: E402
@@ -75,6 +75,7 @@ from app import book_import
 from app import store, book_knowledge, book_export                        # noqa: E402
 from app.schemas import Answer, Block, BookCuration, Entity, GraphData, OCRResult, Triple, source_hash_of  # noqa: E402
 from app import collation as collate_mod                         # noqa: E402
+from app import column_collation                                  # noqa: E402
 from app import page_layout, plain_reading                                           # noqa: E402
 from extract.rules import (candidate_triples,                           # noqa: E402
                            extract_all_audited,
@@ -106,6 +107,8 @@ from ocr.pipeline import new_page_id, run_demo, run_ocr, review_ocr_with_vlm    
 from ocr.vlm_review import vlm_connection_status
 from ocr import table as table_mod                                         # noqa: E402
 from ocr.recognize import get_adapter, rec_model_name, resolve_rec_model, det_model_name, resolve_det_model, det_backend_name   # noqa: E402
+from ocr.routing import H1_ENGINE, H1_MODEL, H1_DETECTOR, configured_engine
+from ocr.h1_v2.runtime import H1Error, check_files as check_h1_files
 from qa.disclaimer import DISCLAIMER, page_banner                          # noqa: E402
 from qa.disclaimer import out_of_scope_note, wrap                          # noqa: E402
 from qa import corpus_search as qa_corpus                                 # noqa: E402
@@ -129,9 +132,13 @@ ALLOWED_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff"}
 app = FastAPI(
     title="中医古籍 OCR 与知识图谱智能问答原型",
     description="四步链路：上传古籍页 → 显示 OCR 与结构化结果 → 图谱可视化 → 可溯源问答。"
-                "仅供参考、非诊疗建议。OCR 为本地 ONNX 模型真实推理；示例页会明确标注为示例数据。",
+                "仅供参考、非诊疗建议。真实页采用本地 OCR，示例页会明确标注为示例数据。",
     version="0.3.0-stage9",
 )
+
+from app import semantic_routes  # noqa: E402
+
+app.include_router(semantic_routes.router)
 
 # 进程内演示状态（原型阶段够用；真实数据以 SQLite / JSON 镜像为准）
 _STATE: Dict[str, Any] = {
@@ -166,6 +173,9 @@ def _run_ocr_without_review(*args, **kwargs):
     _OCR_REQUEST_CONTEXT.skip_vlm = True
     try:
         return run_ocr(*args, **kwargs)
+    except H1Error as exc:
+        logger.exception("本地 H1-v2 识别失败")
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     finally:
         _OCR_REQUEST_CONTEXT.skip_vlm = False
 
@@ -216,9 +226,18 @@ def _serialized_ingest(fn):
     return wrapped
 
 
+def _ocr_model(ocr=None):
+    """Existing snapshots keep their own engine even after a default switch."""
+    if ocr is None:
+        return H1_MODEL if configured_engine() == H1_ENGINE else rec_model_name()
+    if ocr.engine == H1_ENGINE:
+        return H1_MODEL
+    return "示例" if ocr.is_demo else rec_model_name()
+
+
 def real_badge(model: str = "") -> str:
     """真实识别页的标注：模型名 + 数据性质，按实际状态生成。"""
-    name = model or rec_model_name()
+    name = model or _ocr_model()
     return f"本地 OCR 真实识别 · {name} · 非命题单位样本"
 
 
@@ -228,8 +247,8 @@ def _flags_for(ocr: Optional[OCRResult]) -> Dict[str, Any]:
         return demo_flags()
     return {
         "is_demo": False,
-        "badge": real_badge(),
-        "note": (f"本地 ONNX OCR 真实识别（模型：{rec_model_name()}）；"
+        "badge": real_badge(_ocr_model(ocr)),
+        "note": (f"本地 OCR 真实识别（模型：{_ocr_model(ocr)}）；"
                  "页面为上传的古籍扫描页，非命题单位样本、非官方评测结果"),
         "model_loaded": bool(ocr.model_loaded),
         "disclaimer": DISCLAIMER,
@@ -616,7 +635,7 @@ def _ingest(ocr: OCRResult, *, book_id=None, page_no=None, upload_request=None,
         "vlm_review_status": ocr.vlm_review_status,
         "vlm_review_audit": ocr.vlm_review_audit,
         "engine": ocr.engine,
-        "rec_model": rec_model_name(),
+        "rec_model": _ocr_model(ocr),
         "model_loaded": ocr.model_loaded,
         "notes": ocr.notes,
         **_flags_for(ocr),
@@ -677,7 +696,7 @@ def _save_ocr_only(ocr: OCRResult, *, book_id=None, page_no=None, upload_request
                 **_tables_payload(ocr.to_dict(), [b.to_dict() for b in ocr.blocks], prior.get("formula_extraction")),
                 "formula_extraction_status": "stored" if prior.get("extracted_content_version") is not None else "not_generated",
                 "vlm_review_status": ocr.vlm_review_status, "vlm_review_audit": ocr.vlm_review_audit,
-                "engine": ocr.engine, "rec_model": rec_model_name(), "model_loaded": ocr.model_loaded,
+                "engine": ocr.engine, "rec_model": _ocr_model(ocr), "model_loaded": ocr.model_loaded,
                 "notes": ocr.notes, **_flags_for(ocr), "disclaimer": DISCLAIMER}
     if upload_request is not None:
         response["page_summary"] = dict(block_count=len(ocr.blocks), entity_count=len(entities),
@@ -917,7 +936,8 @@ def _snapshot_objects(page_id: str):
 @app.get("/", include_in_schema=False)
 def index_page():
     return FileResponse(CONFIG.paths.web_dir / "index.html", media_type="text/html; charset=utf-8",
-                        headers={"Cache-Control": "no-store"})
+                        headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY",
+                                 "Content-Security-Policy": "frame-ancestors 'none'"})
 
 
 @app.get("/home", include_in_schema=False)
@@ -1085,8 +1105,19 @@ def health():
         db = store.stats()
     except Exception as exc:
         db = {"error": type(exc).__name__}
-    _rec_path, _rec_name, _rec_src = resolve_rec_model()
-    _det_path, _det_name, _det_src = resolve_det_model()
+    route = configured_engine()
+    h1 = route == H1_ENGINE
+    problem = None
+    if h1:
+        _rec_name, _rec_src = H1_MODEL, "local"
+        _det_name, _det_src = H1_DETECTOR, "local"
+        try:
+            check_h1_files()
+        except H1Error as exc:
+            problem = str(exc)
+    else:
+        _, _rec_name, _rec_src = resolve_rec_model()
+        _, _det_name, _det_src = resolve_det_model()
     return {
         "status": "ok",
         "config": CONFIG.summary(),
@@ -1098,13 +1129,16 @@ def health():
             "book_import": {**book_import.pdf_backend_status(), "zip_ready": True,
                             "max_archive_upload_mb": int(CONFIG.server.max_archive_upload_mb),
                             "max_import_pages": int(CONFIG.server.max_import_pages)},
-            "ocr": {"backend": (_STATE["ocr"].engine if _STATE["ocr"] else CONFIG.ocr.backend),
-                    "det_backend": det_backend_name(),
+            "ocr": {"backend": H1_ENGINE if h1 else CONFIG.ocr.backend,
+                    "layout_engine": route, "configuration_error": problem,
+                    "current_page_engine": _STATE["ocr"].engine if _STATE["ocr"] else None,
+                    "det_backend": "deim_v2" if h1 else det_backend_name(),
                     "rec_model_name": _rec_name,
                     "rec_model_source": _rec_src,
                     "det_model_name": _det_name,
                     "det_model_source": _det_src,
-                    "model_loaded": bool(_STATE["ocr"] and _STATE["ocr"].model_loaded),
+                    "model_loaded": bool(_STATE["ocr"] and _STATE["ocr"].model_loaded
+                                         and (_STATE["ocr"].engine == H1_ENGINE) == h1),
                     "is_demo": bool(_STATE["ocr"] is None or _STATE["ocr"].is_demo)},
             "extract": {"backend": CONFIG.llm.extract_backend, "llm": CONFIG.llm.backend,
                         "llm_loaded": False, "is_demo": False,
@@ -1118,7 +1152,7 @@ def health():
         "metrics": "五项实测指标见 data/reports/正式评测报告.md（合成集，非官方评测结果）",
         **(_flags_for(_STATE["ocr"]) if _STATE["ocr"] else {
             "is_demo": True,
-            "badge": "本地 OCR 后端已就绪 · 请上传页面或加载示例",
+            "badge": problem or "本地 OCR 已配置 · 请上传页面或加载示例",
             "note": "尚无已加载页面；后端能力由 /api/health 的 modules 字段给出",
             "model_loaded": False, "disclaimer": DISCLAIMER}),
     }
@@ -1138,8 +1172,8 @@ def meta():
         "questions": load_demo_questions(),
         "config": CONFIG.summary(),
         "dictionary": dictionary_stats(),
-        "rec_model_name": rec_model_name(),
-        "det_model_name": det_model_name(),
+        "rec_model_name": _ocr_model(),
+        "det_model_name": H1_DETECTOR if configured_engine() == H1_ENGINE else det_model_name(),
     }
 
 
@@ -1299,6 +1333,12 @@ async def _validated_upload(file):
 
 
 def _check_ocr_adapter():
+    if configured_engine() == H1_ENGINE:
+        try:
+            check_h1_files()
+        except H1Error as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return
     adapter, notes = get_adapter()
     if adapter.name == "stub":
         raise HTTPException(
@@ -1375,7 +1415,7 @@ async def upload_page(
                    f"诊断信息：{'；'.join(ocr.notes[-2:])}")
 
     ocr.notes.append(f"已接收上传图像：{file.filename}（{len(raw) / 1024:.0f} KB）；"
-                     f"识别模型 {rec_model_name()}，耗时见日志")
+                     f"识别模型 {_ocr_model(ocr)}，耗时见日志")
     try:
         return JSONResponse(await _save_and_maybe_extract(ocr, auto_extract, legacy_upload=True))
     except (HTTPException, store.BookValidationError):
@@ -1513,7 +1553,7 @@ async def _upload_to_book(book_id, page_no, request_id, file, demo, auto_extract
                 raise HTTPException(status_code=503,
                                     detail="OCR 未能产生真实识别结果，模型加载失败或配置缺失；本次上传不会使用示例数据。"
                                            f"详细信息：{'；'.join(ocr.notes[-2:])}")
-            ocr.notes.append(f"已接收上传图片 {file.filename}（{len(raw) / 1024:.0f} KB），识别模型 {rec_model_name()}。")
+            ocr.notes.append(f"已接收上传图片 {file.filename}（{len(raw) / 1024:.0f} KB），识别模型 {_ocr_model(ocr)}。")
         response = await _save_and_maybe_extract(ocr, False, book_id=book_id, page_no=number,
                                            upload_request={"request_id": request_id, "signature": signature, "legacy_signature": legacy_signature, "extract_status": "pending" if auto else "not_requested"})
         if response.get("_upload_replay") and dest is not None:
@@ -1669,6 +1709,11 @@ def _clear_deleted_state(page_ids):
 class _BookExtractRequest(BaseModel):
     page_ids: Optional[List[str]] = None
     whole_book: bool = False
+    engine: Literal["rules", "deepseek_primary"] = "rules"
+    prompt: Literal["p1", "p2_primary"] = "p1"
+    allow_cloud: StrictBool = False
+    public_text: StrictBool = False
+    source_stamp: Optional[StrictStr] = None
 
 
 @app.get("/api/books/{book_id}/text")
@@ -1717,9 +1762,12 @@ async def review_book_text(book_id: str, payload: Optional[_BookExtractRequest] 
 
 
 @app.post("/api/books/{book_id}/extract")
-async def extract_book(book_id: str, payload: Optional[_BookExtractRequest] = Body(default=None)):
+async def extract_book(book_id: str, payload: Optional[_BookExtractRequest] = Body(default=None),
+                       request: Request = None):
     if store.get_book(book_id) is None:
         raise HTTPException(status_code=404, detail="书籍不存在")
+    if isinstance(payload, _BookExtractRequest) and payload.engine == "deepseek_primary":
+        return await run_in_threadpool(semantic_routes.jobs.start, book_id, payload, request)
     if (isinstance(payload, _BookExtractRequest) and payload.whole_book) or book_generation.has_generation(book_id):
         return await run_in_threadpool(generate_book, book_id)
     pages = sorted(store.list_pages(book_id=book_id),
@@ -2237,7 +2285,7 @@ async def _process_import_step(book_id: str, job_id: str, item_id: Optional[str]
             ocr = await run_in_threadpool(_run_ocr_without_review, str(dest), page_id)
             if ocr.is_demo or not ocr.model_loaded:
                 raise HTTPException(status_code=503, detail="OCR 未能产生真实识别结果，请检查模型与运行环境")
-            ocr.notes.append(f"导入来源：{job.filename}，{item.source_label}，{len(raw) / 1024:.0f} KB，识别模型 {rec_model_name()}。")
+            ocr.notes.append(f"导入来源：{job.filename}，{item.source_label}，{len(raw) / 1024:.0f} KB，识别模型 {_ocr_model(ocr)}。")
             for attempt in range(3):
                 final_page_no = await run_in_threadpool(store.next_page_no, book_id)
                 try:
@@ -2495,6 +2543,8 @@ async def rerun_page(page_id: str, auto_extract: bool = False):
             ocr = await run_in_threadpool(_run_ocr_without_review, str(path), page_id)
             if ocr.is_demo or not ocr.model_loaded:
                 raise HTTPException(status_code=503, detail="OCR 未能产生真实识别结果，原页面保持不变")
+            if ocr.engine == H1_ENGINE and not ocr.blocks:
+                raise HTTPException(status_code=422, detail="H1-v2 没有采信正文，原页面保持不变。请另页上传核查。")
         ocr.page_id = page_id
         ocr.image_path = token["image_path"]
         result = await run_in_threadpool(_save_ocr_only, ocr, rerun_token=token)
@@ -2614,6 +2664,38 @@ async def vlm_review_page(page_id: str, include_confirmed: bool = False):
         raise HTTPException(status_code=500, detail="视觉大模型定点复核失败，原本地识别结果保持不变")
 
 
+@app.put("/api/pages/{page_id:path}/ocr/review")
+def put_ocr_review(page_id: str, payload: Dict[str, Any] = Body(default={})):
+    from app.column_review import apply_decision
+    from app.ocr_columns import column_payload
+
+    key, status = payload.get("key"), payload.get("status")
+    base, revision = payload.get("base_version"), payload.get("expected_revision")
+    if (status not in ("pending", "confirmed", "dismissed")
+            or not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key)
+            or type(base) is not int or base < 1 or type(revision) is not int or revision < 0):
+        raise HTTPException(400, "待核操作参数无效")
+    snap = store.get_page(page_id)
+    if not snap:
+        raise HTTPException(404, "未找到该页面")
+    if base != snap.get("content_version", 1):
+        raise HTTPException(409, "正文已更新，请刷新后重新核对")
+    # Resolve the submitted key against current evidence, never client-supplied coordinates.
+    view = column_payload(snap["page"], _ocr_payload_blocks(page_id, snap), base, _page_image_file, reviews={})
+    item = next((i for i in view.get("ocr_review_items", []) if i["key"] == key), None)
+    if item is None:
+        raise HTTPException(409, "待核内容或栏位已变化，请刷新后重新核对")
+    try:
+        record = store.save_collation_review(page_id, "ocr", key, status, "", base, revision)
+    except store.CollationConflict as exc:
+        raise HTTPException(409, str(exc))
+    except store.CollationError as exc:
+        raise HTTPException(400, str(exc))
+    column = view["column_alignment"]["columns"][item["index"]] if item["source"] == "columns" else None
+    apply_decision(item, column, record)
+    return {"item": item, "column": column}
+
+
 @app.get("/api/pages/{page_id:path}/ocr")
 def get_ocr(page_id: str):
     snap = store.get_page(page_id)
@@ -2623,7 +2705,11 @@ def get_ocr(page_id: str):
     blocks = _ocr_payload_blocks(page_id, snap)
     ocr_obj = OCRResult.from_dict(page)
     image = _page_image_payload(page)
+    from app.ocr_columns import column_payload
+
     return {
+        **column_payload(page, blocks, snap.get("content_version", 1), _page_image_file,
+                         reviews=store.get_collation_reviews(page_id) if page.get("engine") == H1_ENGINE else None),
         "page_id": page_id,
         "image_url": image["url"] or None,
         "extraction": snap.get("extraction"),
@@ -2640,7 +2726,7 @@ def get_ocr(page_id: str):
         **_unresolved_payload(page_id, snap, blocks),
         "is_demo": snap.get("is_demo", True),
         "engine": page.get("engine", "stub"),
-        "rec_model": rec_model_name(),
+        "rec_model": _ocr_model(ocr_obj),
         "model_loaded": page.get("model_loaded", False),
         "notes": page.get("notes", []),
         # OCR 重跑与确认校勘都会推进正文版本。
@@ -3436,6 +3522,8 @@ def _collation_state_payload(page_id: str) -> Dict[str, Any]:
     except Exception:
         graph_counts = {"nodes": 0, "edges": 0}
     block_list = _collation_blocks(blocks)
+    reviews = store.get_collation_reviews(page_id)
+    editor = column_collation.editor_rows(page, block_list, state["content_version"], _page_image_file, reviews)
     suggestions = _collation_suggestions(snap, blocks, state["content_version"])
     conf_values = [b["conf"] for b in block_list if b["conf"] > 0]
     mode = _collation_mode(snap)
@@ -3450,7 +3538,8 @@ def _collation_state_payload(page_id: str) -> Dict[str, Any]:
         **_state_fields(snap),
         "confirmed": state["confirmed"],
         "draft": state["draft"],
-        "reviews": store.get_collation_reviews(page_id),
+        "reviews": reviews,
+        **({"editor_blocks": editor} if editor is not block_list else {}),
         "filtered_blocks": _filtered_ocr_blocks(page_id, page),
         "revisions": state["revisions"],
         "vlm_review_events": store.list_vlm_review_events(page_id),
@@ -3670,10 +3759,23 @@ def collation_reference(page_id: str, q: str = ""):
 def put_collation_review(page_id: str, payload: Dict[str, Any] = Body(default={})):
     scope, key, status = payload.get("scope"), payload.get("key"), payload.get("status")
     base, revision = payload.get("base_version"), payload.get("expected_revision")
-    if (scope not in ("block", "structure", "filtered") or status not in ("", "pending", "confirmed")
+    if (scope not in ("block", "column", "structure", "filtered")
+            or status not in ("", "pending", "confirmed", "dismissed")
             or not isinstance(key, str) or not 0 < len(key) <= 2048
             or type(base) is not int or base < 1 or type(revision) is not int or revision < 0):
         raise HTTPException(status_code=400, detail="核对记录参数无效")
+    column_units = None
+    if scope == "column":
+        snap = store.get_page(page_id)
+        if snap is None:
+            raise HTTPException(status_code=404, detail="未找到该页面")
+        if base != snap.get("content_version", 1):
+            raise HTTPException(status_code=409, detail="正文已更新，请重新载入后核对")
+        rows = column_collation.editor_rows(snap["page"], _collation_blocks(_collation_blocks_for(page_id, snap)),
+                                            base, _page_image_file)
+        if not any(r.get("column_id") and r["block_ref"] == key for r in rows):
+            raise HTTPException(status_code=400, detail="找不到对应列，请刷新后重新核对")
+        column_units = [(r["parent_block_ref"], r["block_ref"]) for r in rows if r.get("column_id")]
     if scope == "filtered":
         snap = store.get_page(page_id)
         if snap is None:
@@ -3682,11 +3784,19 @@ def put_collation_review(page_id: str, payload: Dict[str, Any] = Body(default={}
             raise HTTPException(status_code=400, detail="找不到该低置信记录")
     try:
         return store.save_collation_review(page_id, scope, key, status,
-                                           str(payload.get("note") or "").strip()[:120], base, revision)
+                                           str(payload.get("note") or "").strip()[:120], base, revision,
+                                           column_units=column_units)
     except store.CollationConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except store.CollationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _parse_collation_edits(snap, payload, blocks, *, draft=False):
+    page = snap.get("page") or {}
+    rows = column_collation.editor_rows(page, _collation_blocks(blocks), snap.get("content_version", 1),
+                                        _page_image_file)
+    return column_collation.parse_edits(payload.get("changes"), blocks, rows, draft=draft)
 
 
 @app.put("/api/pages/{page_id:path}/collation/draft")
@@ -3698,7 +3808,7 @@ def put_collation_draft(page_id: str, payload: Dict[str, Any] = Body(default={})
         raise HTTPException(status_code=404, detail="未找到该页面")
     blocks = _collation_blocks_for(page_id, snap)
     try:
-        changes = collate_mod.parse_changes(payload.get("changes"), blocks)
+        changes = _parse_collation_edits(snap, payload, blocks, draft=True)
     except collate_mod.CollationInputError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     marks = payload.get("marks")
@@ -3746,7 +3856,7 @@ def preview_collation(page_id: str, payload: Dict[str, Any] = Body(default={})):
     page = snap.get("page") or {}
     blocks = _collation_blocks_for(page_id, snap)
     try:
-        changes = collate_mod.parse_changes(payload.get("changes"), blocks)
+        changes = _parse_collation_edits(snap, payload, blocks)
     except collate_mod.CollationInputError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     tables_payload = _tables_payload(page, [b.to_dict() for b in blocks],
@@ -3964,7 +4074,7 @@ def confirm_collation(page_id: str, payload: Dict[str, Any] = Body(default={})):
     base_version = base_version or current_version
     blocks = _collation_blocks_for(page_id, snap)
     try:
-        changes = collate_mod.parse_changes(payload.get("changes"), blocks)
+        changes = _parse_collation_edits(snap, payload, blocks)
     except collate_mod.CollationInputError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if not changes:
@@ -3972,6 +4082,7 @@ def confirm_collation(page_id: str, payload: Dict[str, Any] = Body(default={})):
     annotation_records = _collation_annotation_records(page_id, base_version, changes)
     ocr = OCRResult.from_dict(page)
     ocr.blocks, applied = collate_mod.apply_changes(blocks, changes)
+    column_collation.record_columns(ocr, changes, applied)
     for change in applied:
         if change["block_ref"] in annotation_records:
             change["annotation"] = annotation_records[change["block_ref"]]
@@ -4184,6 +4295,8 @@ def ask(payload: Dict[str, Any] = Body(default={})):
     允许按配置补充通识。单页查询、指定出处查询和诊疗类请求遵守各自的回答边界。
     """
     payload = payload or {}
+    if semantic_routes.approved_only(payload):
+        return semantic_routes.approved_qa(payload)
     original_question = str(payload.get("question") or payload.get("q") or "").strip()
     question = original_question
     requested_language = str(payload.get("answer_language") or "").strip().lower()
@@ -4393,6 +4506,8 @@ def ask(payload: Dict[str, Any] = Body(default={})):
 def qa_web_supplement(payload: Dict[str, Any] = Body(default={})):
     """异步外部权威古籍检索补充（Web RAG），与本库已识别知识库严格物理隔离。"""
     payload = payload or {}
+    if semantic_routes.approved_only(payload):
+        raise HTTPException(400, "已审核知识模式不允许联网补充。")
     question = str(payload.get("question") or payload.get("q") or "").strip()
     search_query = str(payload.get("search_query") or "").strip()
     local_status = str(payload.get("local_status") or "").strip().lower()
@@ -4931,7 +5046,12 @@ def _cli() -> None:
     ap.add_argument("--host", default=CONFIG.server.host)
     ap.add_argument("--port", type=int, default=CONFIG.server.port)
     ap.add_argument("--reload", action="store_true", default=CONFIG.server.reload)
+    ap.add_argument("--workstation", action="store_true", help="本机单用户工作台")
     args = ap.parse_args()
+
+    if args.workstation:
+        from app import workstation
+        workstation.configure()
 
     store.init_db()
     warn_if_degraded()
@@ -4939,10 +5059,13 @@ def _cli() -> None:
     import uvicorn
     print(f"服务启动： http://{args.host}:{args.port}/")
     print(f"免责声明： {DISCLAIMER}")
-    print(f"本地 OCR 识别模型：{rec_model_name()}；抽取模式：{CONFIG.llm.extract_backend}")
+    print(f"本地 OCR 识别模型：{_ocr_model()}；单页抽取模式：{CONFIG.llm.extract_backend}")
     print("五项实测指标见 data/reports/正式评测报告.md（合成集，非官方评测结果）")
     print("数据声明：合成示意数据用于工程自测；命题单位样本未到位，不得外传")
-    uvicorn.run(app, host=args.host, port=args.port, reload=args.reload)
+    if args.workstation:
+        workstation.serve(app, args.port)
+    else:
+        uvicorn.run(app, host=args.host, port=args.port, reload=args.reload)
 
 
 if __name__ == "__main__":

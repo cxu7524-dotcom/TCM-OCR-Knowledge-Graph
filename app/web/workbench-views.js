@@ -94,7 +94,7 @@ function fbInit() {
   };
   const closeFb = () => {
     $("fbMask").hidden = true;
-    $("btnFeedback").focus();
+    $("openTools").focus();
   };
   $("btnFeedback").onclick = openFb;
   $("btnFbClose").onclick = closeFb;
@@ -205,9 +205,11 @@ function requestSearchMapping() {
   return graphSearchMapping;
 }
 
-const graphScopeButtons = {cur: "btnKgScopeCur", book: "btnKgScopeBook", all: "btnKgScopeAll"};
+const graphScopeButtons = {cur: "btnKgScopeCur", book: "btnKgScopeBook", all: "btnKgScopeAll", semantic: "btnKgSemantic", approved: "btnKgApproved"};
 function graphSelection(scope = S.kgScope) {
   if (scope === "cur") return S.kgPageId ?? S.pageId;
+  if (scope === "semantic") return S.semanticBookId || S.bookId;
+  if (scope === "approved") return S.approvedBookId || S.bookId;
   if (scope === "book") return S.kgBookId ?? S.bookId;
   return "";
 }
@@ -216,6 +218,9 @@ function showGraphScope(scope, id) {
   S.kgScope = scope;
   if (scope === "cur") S.kgPageId = id;
   if (scope === "book") S.kgBookId = id;
+  if (scope === "approved") S.approvedBookId = id;
+  if (scope === "semantic") S.semanticBookId = id;
+  $("btnGraphReturnKnowledge").hidden = !["book","semantic","approved"].includes(scope) || !graphSelection(scope);
   if (S.view === "graph") {
     syncAddress();
     loadGraph();
@@ -247,6 +252,9 @@ async function loadGraph() {
   const key = JSON.stringify([scope, id, revision]);
   const host = $("graphExplorer");
   $("graphExtractionBanner").textContent = "";
+  $("semanticGraphTools").hidden = scope !== "semantic";
+  window.SemanticGraph?.reset();
+  $("btnGraphReturnKnowledge").hidden = !["book","semantic","approved"].includes(scope) || !id;
   if (scope === "cur" && id) {
     try { const page = await readPage(id); if (ticket === graphRun) $("graphExtractionBanner").textContent = (extractingPages.has(id) ? "正在生成… " : "") + extractionMessage(page) + (extractErrors.has(id) ? " 生成失败：" + extractErrors.get(id) : ""); } catch (_) {}
     if (ticket !== graphRun) return;
@@ -255,7 +263,7 @@ async function loadGraph() {
     $(buttonId).classList.toggle("active", value === scope);
     $(buttonId).setAttribute("aria-pressed", value === scope);
   }
-  if (graphExplorer && graphKey === key) return;
+  if (!["semantic","approved"].includes(scope) && graphExplorer && graphKey === key) return;
 
   graphExplorer?.destroy();
   graphExplorer = graphData = graphKey = graphCollection = null;
@@ -265,12 +273,14 @@ async function loadGraph() {
     host.setAttribute("aria-busy", "false");
     return;
   }
-  const context = scope === "cur" ? "单页" : scope === "book" ? "整书" : "全库";
+  const context = scope === "semantic" ? "当前抽取" : scope === "approved" ? "已审核" : scope === "cur" ? "单页" : scope === "book" ? "整书" : "全库";
   host.textContent = "正在读取" + context + "图谱…";
   host.setAttribute("aria-busy", "true");
   const current = () => ticket === graphRun && S.view === "graph" && scope === S.kgScope && id === graphSelection(scope);
   try {
-    const graphRequest = scope === "book" ? requestKnowledge(id, revision) : scope === "cur" ?
+    const graphRequest = scope === "semantic" ? window.SemanticGraph.request(id) :
+      scope === "approved" ? api("/api/books/" + encodeURIComponent(id) + "/approved") :
+      scope === "book" ? requestKnowledge(id, revision) : scope === "cur" ?
       api("/api/pages/" + encodeURIComponent(id) + "/graph") : api(query("/api/graph", {scope: "all"}));
     const [data, mapping, catalog] = await Promise.all([
       graphRequest, requestSearchMapping(), scope === "all" ? api("/api/pages").catch(() => null) : null
@@ -279,19 +289,37 @@ async function loadGraph() {
     if (catalog) S.graphPages = new Map((catalog.pages || []).map(page => [page.page_id, page]));
 
     const graph = data.graph || data;
+    if (scope === "semantic") {
+      window.SemanticGraph.describe(data);
+      if (!graph.nodes.length) {
+        host.textContent = data.stale ? "正文、原图或页序已变化。请在全书知识库重新生成，旧图谱已停用。" :
+          !graph.job_id ? "本书还没有抽取结果。请返回全书知识库生成。" :
+          graph.visibility !== "all" ? "没有符合当前筛选的实体，请切换到全部候选与已核实。" :
+          "本次没有可定位的实体，请在全书知识库核对原文。";
+        return;
+      }
+    }
+    if (scope === "approved") {
+      window.ApprovedKnowledge?.watchGraph(data);
+      $("graphExtractionBanner").textContent = graph.badge + " · 仅显示有效审批 · " +
+        (graph.nodes.length ? graph.nodes.length + " 个节点，" + graph.links.length + " 条关系" : "本书暂未发布任何知识");
+    }
     const books = new Map(S.books.map(book => [book.book_id, book]));
     const pages = new Map();
     for (const pageId of graph.page_ids || []) {
+      if (graph.page_numbers?.[pageId]) pages.set(pageId, "第 " + graph.page_numbers[pageId] + " 页");
       const page = scope === "cur" ? data : S.graphPages.get(pageId);
       if (page) pages.set(pageId, graphPageTitle(page, scope === "all" ? graphBookTitle(page.book_id, books) : ""));
     }
-    const title = scope === "cur" ? graphPageTitle(data, graphBookTitle(data.book_id, books)) :
-      scope === "book" ? (data.book?.title || id) : "古籍全库";
+    const currentPage = {page_id: id, ...S.graphPages.get(id), ...data};
+    const title = scope === "cur" ? graphPageTitle(currentPage, graphBookTitle(currentPage.book_id, books)) :
+      (["book","approved","semantic"].includes(scope)) ? (data.book?.title || id) : "古籍全库";
     host.replaceChildren();
     graphExplorer = KnowledgeExplorer.mount(host, data, {
+      semantic: scope === "semantic", approved: scope === "approved", testOnly: Boolean(data.test_only),
       mapping: mapping || {},
       title,
-      scopeLabel: context + (graph.is_demo && graph.page_ids?.length ? " · 示例" : ""),
+      scopeLabel: ["semantic","approved"].includes(scope) ? graph.badge : context + (graph.is_demo && graph.page_ids?.length ? " · 示例" : ""),
       pageLabels: pages,
       showPageFilter: scope !== "cur",
       readScan: async pageId => {
@@ -299,14 +327,30 @@ async function loadGraph() {
         const raw = page.result?.page || {};
         return {image: page.imageUrl, width: raw.width, height: raw.height};
       },
-      openFull: openGraphCitation
+      openFull: scope === "semantic" ?
+        source => {
+          window.SemanticGraph.remember(graphExplorer);
+          window.SemanticWorkbench.traceCurrent(id, source.subject, data.version);
+        } : scope === "approved" ?
+        source => window.SemanticWorkbench.trace(id, source.subject, "图谱", source.approval_id) : openGraphCitation
     });
     graphData = graph;
     graphCollection = { title, context, scope, id };
     graphKey = key;
-    $("btnKgCollect").disabled = $("btnKgJson").disabled = false;
+    if (scope === "semantic") window.SemanticGraph.focus(graphExplorer);
+    $("btnKgCollect").disabled = scope === "approved" || scope === "semantic";
+    $("btnKgJson").disabled = false;
   } catch (error) {
-    if (current()) host.textContent = context + "图谱读取失败：" + error.message;
+    if (current() && scope === "semantic" && error.code === "semantic_version_changed") {
+      // A write landed during graph compilation. The old graph and its
+      // export are already unmounted. Never retry integrity errors.
+      host.textContent = "抽取或复核记录有更新，正在重新构建…";
+      setTimeout(() => { if (current()) loadGraph(); }, 450);
+      return;
+    }
+    if (current()) host.textContent = scope === "semantic" && error.status === 404 && error.data?.detail === "Not Found"
+      ? "当前服务没有新版图谱接口。请先保存工作，重启操作台并刷新页面。"
+      : context + "图谱读取失败：" + error.message;
   } finally {
     if (current()) host.setAttribute("aria-busy", "false");
   }
@@ -316,7 +360,7 @@ function invalidateGraph(bookId, pageId) {
   graphRevision++;
   if (S.view !== "graph") return;
   const id = graphSelection();
-  if (S.kgScope === "all" || S.kgScope === "book" && bookId === id ||
+  if (S.kgScope === "all" || ["book", "semantic", "approved"].includes(S.kgScope) && bookId === id ||
       S.kgScope === "cur" && (pageId ? pageId === id : S.graphPages.get(id)?.book_id === bookId)) {
     loadGraph();
   }
@@ -391,6 +435,10 @@ async function openGraphPicker(scope) {
 $("btnKgScopeCur").onclick = () => openGraphPicker("cur");
 $("btnKgScopeBook").onclick = () => openGraphPicker("book");
 $("btnKgScopeAll").onclick = () => showGraphScope("all");
+$("btnKgApproved").onclick = () => {
+  const id = ["book","semantic","approved"].includes(S.kgScope) ? graphSelection() : S.bookId || S.kgBookId;
+  if (id) showGraphScope("approved", id); else openGraphPicker("approved");
+};
 $("graphPickerSearch").oninput = renderGraphChoices;
 $("graphPickerSearch").onkeydown = event => {
   if (event.isComposing) return;
@@ -418,6 +466,8 @@ $("btnKgCollect").onclick = () => {
     graphScope: scope, graphItem: id || "", graph: JSON.stringify(graphData) });
 };
 $("btnKgJson").onclick = () => {
+  if (S.kgScope === "semantic") return window.SemanticGraph.download(graphSelection());
+  if (S.kgScope === "approved") return window.ApprovedKnowledge.download(graphSelection(), true);
   if (graphData) downloadJSON("古籍知识图谱.json", graphData);
 };
 
@@ -490,17 +540,17 @@ function renderSmartSources(sources, citationNumbers) {
     const line = source.line_span || source.line_id || source.line;
     const quote = String(source.quote || "");
     const kTag = kindLabel[source.source_kind];
-    const collateHref = source.page_id ? "/collate?page=" + encodeURIComponent(source.page_id) : "";
+    const collateHref = source.page_id ? "/collate?page_id=" + encodeURIComponent(source.page_id) : "";
     const card = '<article class="sq-source' + (used ? " sq-source-cited" : "") + '"><div class="sq-source-content">' +
       '<span class="sq-source-index">[L' + number + ']</span>' +
       '<div class="sq-source-title">' + esc(place) +
-      (line ? ' <span class="sq-source-line">' + esc(line) + "</span>" : "") +
+      (line && !/h1_\w+/i.test(line) ? ' <span class="sq-source-line">' + esc(line) + "</span>" : "") +
       (kTag ? ' <span class="sq-kind-badge">' + esc(kTag) + "</span>" : "") +
       (used ? ' <span class="sq-citation-badge">正文已引用</span>' : "") + "</div>" +
       (quote.trim() ? '<div class="sq-source-quote">' + esc(quote) + "</div>" : "") + "</div>" +
       (source.page_id ? '<div class="sq-source-actions">' +
         '<button type="button" class="btn xs sq-source-jump" data-source="' + i + '">核对原图</button>' +
-        '<a class="btn xs" href="' + collateHref + '" target="_blank" rel="noopener">去人工校勘</a>' +
+        '<a class="btn xs" href="' + collateHref + '">去人工校勘</a>' +
         (quote.trim() ? '<button type="button" class="btn xs" data-capture-source="' + i + '">加入收藏</button>' : "") +
         "</div>" : "") + "</article>";
     (used ? cited : related).push(card);
@@ -827,11 +877,13 @@ $("sqHistList").onclick = e => {
   if (!button) return;
   session = sessions[+button.dataset.session];
   renderSmartQA();
+  window.WorkbenchHistory?.changed();
 };
 $("btnSqNew").onclick = () => {
   session = newSession();
   $("sqInput").value = "";
   renderSmartQA();
+  window.WorkbenchHistory?.changed();
   $("sqInput").focus();
 };
 
@@ -1458,6 +1510,7 @@ $("demoBar").onclick = e => {
   const question = "桂枝汤由哪些药材组成？";
   if (demo === "table" || demo === "audit") {
     switchView("recognize");
+    window.recognitionLayout?.reveal("results");
     switchStructTab(demo);
     $("viewRecognize").querySelector(".col-struct").scrollIntoView({ block: "nearest" });
   } else if (demo === "citation" || demo === "refusal") {
@@ -1522,7 +1575,7 @@ function renderCurationRecords(data) {
 }
 function refreshCurationViews(id, data) {
   if (S.bookId !== id) return;
-  if (!$('bookKnowledge').hidden) renderKnowledge(data);
+  if (!$('bookKnowledge').hidden && $('knowledgeArchive').open) renderKnowledge(data);
   if ($('curationDialog').open) renderCurationRecords(data);
 }
 function writeBookCuration(id, request, success, failure) {
@@ -1734,53 +1787,41 @@ function updateBookExtractControls(data) {
   const state = bookExtractStates.get(S.bookId) || {};
   const count = data?.stats?.page_count ?? S.pages.length;
   const busy = !!state.running;
-  $('btnBookExtractAll').disabled = busy || count < 2;
   $('btnBookReview').disabled = busy || count < 2;
   $('btnBookText').disabled = busy || !count;
-  $('btnBookExtractAll').textContent = state.running === 'generate' ? '正在生成整书总表…' :
-    data?.book_generation?.generated_at ? '重新生成整书总表' : '生成整书方剂表与实体表';
   $('btnBookReview').textContent = state.running === 'review' ? '正在逐页核对原图…' : '整书 OCR 二审（可选）';
   $('btnBookRetryFailed').hidden = !(state.failedIds || []).length;
   $('btnBookRetryFailed').disabled = busy;
-  $('bookWorkflowNote').textContent = count < 2 ? '整书至少需要两页。单页可在散页模式单独生成。' :
-    '共 ' + count + ' 页。可先用视觉模型逐页核对疑字，或在当前页人工校勘。生成时只读取已保存的最新正文。' +
-    (data?.book_generation?.state === 'content_stale' ? ' 正文或页序已修改，请重新生成。' :
-     !data?.book_generation && data?.stats?.up_to_date_count ? ' 当前显示历史结果，生成成功后切换为整书总表。' : '');
+  $('bookWorkflowNote').textContent = count < 2 ? '整书 OCR 二审至少需要两页，也可在当前页人工校勘。' :
+    '可用视觉模型逐页核对疑字，也可在当前页进行人工校勘。语义分析只读取已保存的最新正文。';
   $('bookExtractSummary').hidden = !state.message;
   $('bookExtractSummary').textContent = state.message || '';
 }
-async function runBookExtract(action, retry = false) {
+async function reviewBookOcr(retry = false) {
   const id = S.bookId;
   if (!id) return;
   const state = bookExtractStates.get(id) || {};
   if (state.running || (retry && !state.failedIds?.length)) return;
-  state.running = action; state.message = ''; bookExtractStates.set(id, state);
+  state.running = 'review'; state.message = ''; bookExtractStates.set(id, state);
   updateBookExtractControls(knowledgeCache.get(id));
   try {
     const url = '/api/books/' + encodeURIComponent(id);
-    if (action === 'review') {
-      const result = await post(url + '/ocr-review', retry ? {page_ids: state.failedIds} : {});
-      state.failedIds = result.failed_page_ids;
-      state.message = '已复核 ' + result.reviewed.length + ' 页，待人工确认 ' + result.pending_manual_review + ' 处。' +
-        result.failed.map(x => '第 ' + x.page_no + ' 页未完成，' + x.reason).join(' ');
-    } else {
-      const result = await post(url + '/extract', {whole_book: true});
-      state.message = '已读取 ' + result.page_count + ' 页最新正文，生成 ' + result.formula_count +
-        ' 条方剂记录，定位 ' + result.entity_occurrences + ' 处实体。';
-    }
+    const result = await post(url + '/ocr-review', retry ? {page_ids: state.failedIds} : {});
+    state.failedIds = result.failed_page_ids;
+    state.message = '已复核 ' + result.reviewed.length + ' 页，待人工确认 ' + result.pending_manual_review + ' 处。' +
+      result.failed.map(x => '第 ' + x.page_no + ' 页未完成，' + x.reason).join(' ');
     if (S.bookId === id) for (const page of S.pages) S.cachedPages.delete(page.page_id);
     window.dispatchEvent(new CustomEvent('workbench:book-changed', {detail: {bookId: id}}));
     if (S.bookId === id) await refreshCurrentBook();
     if (S.pageId && curPage().book_id === id) await selectPage(S.pageId);
   } catch (error) {
-    state.message = (action === 'review' ? '整书二审未完成。' : '整书生成未完成。') + error.message;
+    state.message = '整书二审未完成。' + error.message;
   } finally {
     state.running = ''; if (S.bookId === id) updateBookExtractControls(knowledgeCache.get(id));
   }
 }
-$('btnBookExtractAll').onclick = () => runBookExtract('generate');
-$('btnBookReview').onclick = () => runBookExtract('review');
-$('btnBookRetryFailed').onclick = () => runBookExtract('review', true);
+$('btnBookReview').onclick = () => reviewBookOcr();
+$('btnBookRetryFailed').onclick = () => reviewBookOcr(true);
 $('btnBookText').onclick = async () => {
   const id = S.bookId, panel = $('bookTextPreview');
   if (!panel.hidden) { panel.hidden = true; return; }
@@ -1795,29 +1836,6 @@ $('btnBookText').onclick = async () => {
   } catch (error) { toast(error.message); }
 };
 
-function renderBookTables(data, formulas, entities) {
-  const root = $('bookTotalTables');
-  root.hidden = data.book_generation?.state !== 'up_to_date';
-  if (root.hidden) { root.replaceChildren(); return; }
-  const refs = list => (list || []).map(e => '<button class="loc-link" type="button" data-citation="' +
-    esc(JSON.stringify(e)) + '" title="' + esc(e.quote || '') + '">' + esc('第 ' + e.page_no + ' 页 · ' + (e.line_id || '原文')) + '</button>').join(' ');
-  const field = f => {
-    const value = f?.value || '';
-    const pending = f?.status === '待核' && !value.includes('待核');
-    const shown = value || (f?.status === '原文未载' ? f.status : pending ? '' : '—');
-    return '<td>' + esc(shown) + (pending ? ' <strong>待核</strong>' : '') +
-      '<br>' + refs(f?.evidences?.filter(e => e.scope === 'field')) + '</td>';
-  };
-  const rows = formulas.flatMap(({group}) => group.entries.flatMap(entry => entry.composition.map(row =>
-    '<tr>' + field(entry.name) + field(row.herb) + field(row.dose) + field(row.processing) +
-    '<td>' + esc(row.qualifier || (row.role === 'addition' ? '加味' : '基本组成')) + '<br>' + refs(row.qualifier_evidences) + '</td></tr>')));
-  root.innerHTML = '<details open><summary>方剂总表 · ' + rows.length + ' 行</summary>' +
-    '<div style="max-height:45vh;overflow:auto"><table class="data-tbl"><thead><tr><th>方名</th><th>药味</th><th>剂量</th><th>炮制</th><th>条件</th></tr></thead><tbody>' +
-    rows.join('') + '</tbody></table></div></details>' +
-    '<details><summary>实体总表 · ' + entities.length + ' 项</summary><div style="max-height:45vh;overflow:auto"><table class="data-tbl"><thead><tr><th>实体</th><th>类型</th><th>出现次数</th><th>页码与行号</th></tr></thead><tbody>' +
-    entities.map(e => '<tr><td>' + esc(e.name) + '</td><td>' + esc(e.type) + '</td><td>' + esc(e.weight) +
-      '</td><td>' + refs(e.evidences) + '</td></tr>').join('') + '</tbody></table></div></details>';
-}
 function renderKnowledge(data) {
   if ($('bookTextPreview').dataset.bookId !== S.bookId) {
     $('bookTextPreview').hidden = true;
@@ -1851,7 +1869,6 @@ function renderKnowledge(data) {
   (data.entities || []).filter(e => ['方剂', '药材'].includes(e.type)).forEach(e => [e.name, ...(e.aliases || [])].filter(Boolean).forEach(name => subjects.push({name, type: e.type})));
   (data.formulas || []).filter(g => g.name).forEach(g => subjects.push({name: g.name, type: '方剂'}));
   const unresolved = data.unresolved || {};
-  renderBookTables(data, formulas, entities);
   $('knowledgeStatus').textContent = (data.book?.title || '当前书籍') + ' · 方剂 ' + (data.formulas || []).length + ' 组 · 实体 ' + (data.entities || []).length + ' 项 · 待生成 ' + (data.stats?.pending_generate_count || 0) + ' 页 · 待更新 ' + (data.stats?.pending_update_count || 0) + ' 页';
   container.innerHTML = '<h3>方剂</h3>' + (formulas.map(({group, openKey}) => '<details data-formula-group data-open-key="' + esc('group:' + openKey) + '"><summary>' + esc(group.name || '未命名方剂') + ' · 别名：' + esc((group.aliases || []).join('、') || '—') + ' · ' + (group.entries || []).length + ' 条' + (group.has_conflict ? ' · 存在差异' : '') + '</summary>' +
     (group.entries || []).map(entry => '<details data-formula-entry data-open-key="' + esc('entry:' + entry.entry_id) + '"><summary>' + esc((entry.name?.value || group.name || '未命名') + ' · 第 ' + (entry.page_no ?? '?') + ' 页 · ' + (entry.status || '')) + (entry.is_stale ? ' <span class="knowledge-badge">' + esc(entry.extraction_state === 'content_stale' ? `过期（基于 v${entry.extracted_content_version}，最新 v${entry.content_version}）` : entry.extraction_state === 'dependency_stale' ? '前页依赖已变化' : '过期') + '</span>' : '') + '</summary>' + fieldHTML('方名', entry.name, entry, 'name', entry.page_id) + evidenceHTML(entry.evidences) + compositionHTML(entry.composition, entry) +
@@ -1867,7 +1884,7 @@ function renderKnowledge(data) {
     '<h3>疑似续方</h3>' + ((data.cross_page_hints || []).map(hint => {
       const targets = (hint.target_entries || []).filter(e => e.entry_id), sources = (hint.source_candidates || []).filter(e => e.entry_id);
       const action = knowledgeAction({type: 'continuation', hint});
-      const options = entries => entries.map(e => '<option value="' + esc(e.entry_id) + '">' + esc((e.name?.value || '无名方') + ' · ' + (e.composition || []).map(r => r.herb?.value).filter(Boolean).join('、') + ' · ' + e.entry_id) + '</option>').join('');
+      const options = entries => entries.map(e => '<option value="' + esc(e.entry_id) + '">' + esc((e.name?.value || '无名方') + ' · ' + (e.composition || []).map(r => r.herb?.value).filter(Boolean).join('、')) + '</option>').join('');
       return '<div class="audit-card" data-cross-page-hint><b>疑似续方</b> ' + esc((hint.reasons || []).join('；')) + '<div>前页：' + evidenceHTML(hint.previous_evidences) + '</div><div>后页：' + evidenceHTML(hint.next_evidences) + '</div>' +
         (hint.curation_id ? '<div><span class="knowledge-badge">' + esc(hint.status || '已处理') + '</span> ' + revokeHTML(hint.curation_id) + '</div>' : '<div class="knowledge-controls">' +
           (targets.length && sources.length ? '<label>上页方剂 <select data-target-entry>' + options(targets) + '</select></label><label>下页来源项 <select data-source-entry>' + options(sources) + '</select></label><button type="button" class="btn xs" data-knowledge-action="' + action + '" data-choice="confirm">确认续接至上页方剂</button>' : '<span class="local-note">' + (!targets.length ? '上页没有可核准的方剂目标' : '下页没有可核准的来源项') + '</span>') +
@@ -1942,7 +1959,6 @@ $('knowledgeEditForm').onsubmit = async e => {
 };
 async function loadKnowledge(id = S.bookId) {
   if (id === S.bookId && $('knowledgeContent').dataset.bookId !== id) {
-    $('bookTotalTables').hidden = true;
     $('bookTextPreview').hidden = true;
     updateBookExtractControls(null);
   }
@@ -1972,11 +1988,21 @@ async function loadKnowledge(id = S.bookId) {
 function setKnowledgeMode(book) {
   $('currentPageResults').style.display = book ? 'none' : 'contents';
   $('bookKnowledge').hidden = !book;
+  $('scopeLabel').textContent = book ? "全书 ▾" : "本页 ▾";
+  $("knowledgeModeTabs").querySelector(".struct-tabs").hidden = book;
+  $("pageTools").hidden = book;
+  if (book) window.recognitionLayout?.reveal("results");
   $('modePage').classList.toggle('active', !book); $('modeBook').classList.toggle('active', book);
-  if (book) loadKnowledge();
+  if (book && $('knowledgeArchive').open) loadKnowledge();
+  if (!book) $('knowledgeArchive').open = false;
+  syncAddress();
+  return window.SemanticWorkbench?.enter();
 }
 $('modePage').onclick = () => setKnowledgeMode(false);
-$('modeBook').onclick = () => setKnowledgeMode(true);
+$('openBookKnowledge').onclick = $('modeBook').onclick = () => setKnowledgeMode(true);
+$('knowledgeArchive').ontoggle = () => {
+  if ($('knowledgeArchive').open && !$('bookKnowledge').hidden) loadKnowledge();
+};
 $('knowledgeFilter').oninput = () => { usageSelection = null; const data = knowledgeCache.get(S.bookId); if (data) renderKnowledge(data); };
 async function exportKnowledge(format) {
   const id = S.bookId;
@@ -2001,20 +2027,25 @@ async function exportKnowledge(format) {
 $('knowledgeExportJson').onclick = () => exportKnowledge('json');
 $('knowledgeExportCsv').onclick = () => exportKnowledge('csv');
 $('knowledgeGraph').onclick = () => {
-  $('btnGraphReturnKnowledge').hidden = false;
   showGraphScope('book', S.bookId);
 };
-$('btnGraphReturnKnowledge').onclick = () => { switchView('recognize'); setKnowledgeMode(true); };
-window.addEventListener('workbench:book-selected', () => { updateBookExtractControls(knowledgeCache.get(S.bookId)); usageSelection = null; $('knowledgeFilter').value = ''; $('knowledgeRankingFilter').hidden = true; $('knowledgeHerbRanking').innerHTML = '<span class="usage-empty">暂无统计</span>'; $('knowledgePairRanking').innerHTML = '<span class="usage-empty">暂无统计</span>'; if ($('knowledgeEditDialog').open) $('knowledgeEditDialog').close(); if ($('curationDialog').open) $('curationDialog').close(); updateCurationHeader(null); if (!$('bookKnowledge').hidden) loadKnowledge(); });
+$('btnGraphReturnKnowledge').onclick = async () => {
+  const id = graphSelection();
+  if (id && S.bookId !== id && !await switchBook(id)) return;
+  switchView('recognize');
+  await setKnowledgeMode(true);
+};
+window.addEventListener('workbench:book-selected', () => { updateBookExtractControls(knowledgeCache.get(S.bookId)); usageSelection = null; $('knowledgeFilter').value = ''; $('knowledgeRankingFilter').hidden = true; $('knowledgeHerbRanking').innerHTML = '<span class="usage-empty">暂无统计</span>'; $('knowledgePairRanking').innerHTML = '<span class="usage-empty">暂无统计</span>'; if ($('knowledgeEditDialog').open) $('knowledgeEditDialog').close(); if ($('curationDialog').open) $('curationDialog').close(); updateCurationHeader(null); $('knowledgeArchive').open = false; $('bookSources').open = false; $('bookTextPreview').hidden = true; });
 window.addEventListener('workbench:book-changed', e => {
   const id = e.detail?.bookId || '';
   if (S.bookId === id) {
     $('bookTextPreview').hidden = true;
-    $('bookTotalTables').hidden = true;
     if (id) for (const page of S.pages) S.cachedPages.delete(page.page_id);
   }
   knowledgeGeneration.set(id, (knowledgeGeneration.get(id) || 0) + 1); knowledgeCache.delete(id);
-  if (id && !e.detail?.deleted) loadKnowledge(id);
+  if (id && !e.detail?.deleted) {
+    if (S.bookId === id && $('knowledgeArchive').open) loadKnowledge(id);
+  }
   else if (S.bookId === id && !$('bookKnowledge').hidden) { updateCurationHeader(null); $('knowledgeStatus').textContent = '该书籍已删除。'; $('knowledgeContent').replaceChildren(); }
   invalidateGraph(id, e.detail?.pageId);
 });
@@ -2097,6 +2128,13 @@ async function updateImportHealth() {
 function openImportWizard() {
   if (importUpload) { importUpload.abort(); importUpload = null; }
   importStageData = null; setImportStep(1);
+  // 打开时确定目标，文件预检和重新上传都不重置用户的选择。
+  const books = libraryBooks(), target = $("importTargetBookSelect");
+  target.replaceChildren(...books.map(book => new Option(book.title, book.book_id)));
+  if (S.bookId) target.value = S.bookId;
+  $("importModeExisting").disabled = !books.length;
+  $(S.bookId ? "importModeExisting" : "importModeNew").checked = true;
+  updateImportMode();
   $("importStep1Error").textContent = ""; $("importStep2Error").textContent = "";
   $("importFileInput").value = ""; $("importUploadProg").hidden = true;
   if (!$("importBookDialog").open) $("importBookDialog").showModal();
@@ -2109,6 +2147,7 @@ function closeImportWizard() {
 function updateImportMode() {
   const existing = $("importModeExisting").checked;
   $("importNewBookFields").hidden = existing; $("importExistingBookFields").hidden = !existing;
+  $("importStartSubmit").textContent = existing ? "追加到书末" : "新建并导入";
 }
 function showImportStage(data) {
   importStageData = data;
@@ -2120,12 +2159,6 @@ function showImportStage(data) {
   $("importPreviewSummary").textContent = data.total_source_pages > 60 ? "展示前 60 页 / 共 " + data.total_source_pages + " 页" : "页序预览（自然排序）";
   $("importTitle").value = data.suggested_title || "";
   for (const id of ["importAuthor", "importDynasty", "importDescription"]) $(id).value = "";
-  $("importModeNew").checked = true; $("importModeExisting").disabled = !S.books.length;
-  $("importTargetBookSelect").replaceChildren(...S.books.map(book => {
-    const option = document.createElement("option"); option.value = book.book_id; option.textContent = book.title; return option;
-  }));
-  if (S.books.some(book => book.book_id === S.bookId)) $("importTargetBookSelect").value = S.bookId;
-  updateImportMode();
   const max = data.max_import_pages || S.healthData?.modules?.book_import?.max_import_pages;
   $("importPageRange").value = max && data.total_source_pages > max ? "1-" + max : "";
   $("importPageRangeHint").textContent = max && data.total_source_pages > max ? "总页数超过单次上限 " + max + " 页，请填写范围分段导入，例如 1-" + max : "";
@@ -2172,7 +2205,10 @@ $("importFileInput").onchange = e => { const file = e.target.files[0]; e.target.
 $("importModeNew").onchange = updateImportMode; $("importModeExisting").onchange = updateImportMode;
 $("importBackStep1").onclick = () => setImportStep(1);
 $("importDialogClose").onclick = closeImportWizard; $("importDialogCancel").onclick = closeImportWizard;
-$("importBookDialog").addEventListener("close", () => { if (importUpload) { importUpload.abort(); importUpload = null; } });
+$("importBookDialog").addEventListener("close", e => {
+  // close 事件异步触发，窗口重新打开后不能中断下一批上传。
+  if (!e.currentTarget.open && importUpload) { importUpload.abort(); importUpload = null; }
+});
 
 function importHasProcessing() { return importItems.some(item => item.status === "processing"); }
 function renderImportPanel() {
@@ -2330,11 +2366,13 @@ $("btnImportToggleDetails").onclick = () => {
 $("importStartSubmit").onclick = async () => {
   if (!importStageData || $("importStartSubmit").disabled) return;
   if (importRunning || importBusy) { $("importStep2Error").textContent = "当前已有导入任务，请先暂停或等待完成"; return; }
+  const existing = $("importModeExisting").checked;
+  const bookId = existing ? $("importTargetBookSelect").value : "";
+  if (existing && !bookId) { $("importStep2Error").textContent = "请选择要追加的书籍"; return; }
   $("importStartSubmit").disabled = true; $("importStep2Error").textContent = "";
   try {
-    const existing = $("importModeExisting").checked;
     const res = await post("/api/books/import/start", {
-      stage_id: importStageData.stage_id, book_id: existing ? $("importTargetBookSelect").value : "",
+      stage_id: importStageData.stage_id, book_id: bookId,
       title: existing ? "" : $("importTitle").value.trim(), author: $("importAuthor").value.trim(),
       dynasty: $("importDynasty").value.trim(), description: $("importDescription").value.trim(),
       page_range: $("importPageRange").value.trim(), dpi: Number($("importDpi").value),
@@ -2365,4 +2403,7 @@ window.addEventListener("workbench:book-selected", async e => {
   } catch (error) { if (ticket === importSelectionTicket) toast("恢复导入进度失败：" + error.message); }
 });
 
-boot();
+window.addEventListener("DOMContentLoaded", async () => {
+  await boot();
+  await window.WorkbenchHistory?.ready();
+}, {once:true});

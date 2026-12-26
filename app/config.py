@@ -8,11 +8,10 @@ app/config.py —— 全项目唯一配置入口
   3. LLM 默认关闭。cloud 模式使用服务端环境变量中的 API Key 和 HTTPS 地址。
   4. 环境变量覆盖：统一前缀 TCM_，便于不改动源码即可切换后端 / 端口。
      例如：TCM_LLM_BACKEND=ollama、TCM_OCR_BACKEND=rapidocr、TCM_PORT=8100。
-  5. 兜底原则：声明的重型依赖缺失时自动降级为可运行的规则 + 桩，
-     并在输出中显式标记 model_loaded=False / is_demo=True，绝不静默假装识别成功。
+  5. 整页 OCR 默认使用 h1_v2，失败时明确报错。TCM_OCR_LAYOUT_ENGINE 支持 legacy 和 v2。
+     显式设置 TCM_OCR_BACKEND=rapidocr 且未选整页路径时沿用旧版。
 
 TODO（下一阶段）：
-  - 接入真实 OCR 后把 OCRConfig.backend 固定为 rapidocr，并补齐版面后处理阈值。
   - 接入本地 LLM 后补充模型健康检查与超时重试策略。
 """
 
@@ -181,7 +180,7 @@ class OcrConfig:
     """OCR 配置。
 
     backend 可选：
-      rapidocr  —— 默认。rapidocr-onnxruntime，纯 CPU 可跑，需可选依赖（见 requirements.txt）。
+      rapidocr  —— 旧流程与局部识别适配器。整页默认路径由 ocr.routing 决定。
       paddleocr —— 可选替代实现，需自行安装对应包。
       stub      —— 不加载任何模型，返回带完整结构的示例结果（演示 / 无依赖环境）。
     auto_fallback=True 时，声明的后端依赖不可用会自动降级到 stub 并显式标注。
@@ -521,20 +520,24 @@ class Config:
     def summary(self) -> dict:
         """给 /api/health 与界面用的配置快照（不含任何密钥）。"""
         from pathlib import Path as _Path
+        from ocr.routing import configured_engine, H1_ENGINE, H1_MODEL, H1_DETECTOR
+        route = configured_engine()
+        h1 = route == H1_ENGINE
         rec = (self.ocr.rec_model or "").strip()
         det = (self.ocr.det_model or "").strip()
         deim = (self.ocr.deim_det_model or "").strip()
         rec_name = _Path(rec).name if rec else BUNDLED_REC_MODEL
         return {
-            "ocr_backend": self.ocr.backend,
-            "ocr_det_backend": self.ocr.det_backend,
-            "ocr_deim_det_model": _Path(deim).name if deim else "",
-            "ocr_deim_det_model_source": self.ocr.deim_det_model_source,
-            "ocr_auto_fallback": self.ocr.auto_fallback,
-            "ocr_rec_model": rec_name,
-            "ocr_rec_model_source": self.ocr.rec_model_source,
-            "ocr_det_model": _Path(det).name if det else BUNDLED_DET_MODEL,
-            "ocr_det_model_source": self.ocr.det_model_source,
+            "ocr_layout_engine": route,
+            "ocr_backend": H1_ENGINE if h1 else self.ocr.backend,
+            "ocr_det_backend": "deim_v2" if h1 else self.ocr.det_backend,
+            "ocr_deim_det_model": H1_DETECTOR if h1 else (_Path(deim).name if deim else ""),
+            "ocr_deim_det_model_source": "local" if h1 else self.ocr.deim_det_model_source,
+            "ocr_auto_fallback": False if h1 else self.ocr.auto_fallback,
+            "ocr_rec_model": H1_MODEL if h1 else rec_name,
+            "ocr_rec_model_source": "local" if h1 else self.ocr.rec_model_source,
+            "ocr_det_model": H1_DETECTOR if h1 else (_Path(det).name if det else BUNDLED_DET_MODEL),
+            "ocr_det_model_source": "local" if h1 else self.ocr.det_model_source,
             "ocr_rotate_det": self.ocr.rotate_det,
             "ocr_col_seg_jiazhu": self.ocr.col_seg_jiazhu,
             "ocr_mixed_columns": self.ocr.mixed_columns,
@@ -585,3 +588,15 @@ class Config:
 
 # 全局单例：其他模块只读它，不各自解析环境变量
 CONFIG = Config()
+
+# Keep PathConfig() as the canonical production path for the reviewer guard.
+if _env("WORKBENCH_DATA", ""):
+    from dataclasses import fields, replace
+    _data = Path(os.environ["TCM_WORKBENCH_DATA"]).resolve()
+    _paths = CONFIG.paths
+    _overrides = {f.name: _data / path.relative_to(_paths.data_dir)
+                  for f in fields(_paths) if (path := getattr(_paths, f.name)).is_relative_to(_paths.data_dir)}
+    if (_data.is_relative_to(_paths.data_dir.resolve()) or
+            any(not path.resolve().is_relative_to(_data) for path in _overrides.values())):
+        raise ValueError("独立工作台数据目录不能指向正式库或外部链接。")
+    CONFIG = replace(CONFIG, paths=replace(_paths, **_overrides))

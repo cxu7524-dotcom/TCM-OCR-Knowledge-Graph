@@ -6,7 +6,7 @@
 <title>古籍人工校勘工作台 · 中医古籍 OCR 与知识图谱</title>
 <script>try { if (localStorage.getItem("tcm.theme") === "dark") document.documentElement.dataset.theme = "dark"; } catch (e) {}</script>
 <link rel="stylesheet" href="/static/workbench-theme.css?v=panel-disclosure-1">
-<link rel="stylesheet" href="/static/page-layout.css?v=shared-masthead-1">
+<script defer src="/static/responsive.js?v=1"></script>
 <style>
 :root {
   --muted: var(--muted-solid);
@@ -40,6 +40,7 @@ html[data-theme="dark"] {
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
+body { height: 100dvh; }
 [hidden] { display: none !important; }
 ::-webkit-scrollbar { width: 7px; height: 7px; }
 ::-webkit-scrollbar-track { background: rgba(210,191,151,.22); }
@@ -141,60 +142,87 @@ kbd {
 .um-item.on .um-item-go { color: var(--muted); }
 .um-act { padding: 9px 12px 12px; }
 .um-act .btn { width: 100%; justify-content: center; }
+.um-display {
+  display: flex; flex-wrap: wrap; gap: 8px 14px;
+  padding: 10px 12px; border-top: 1px solid var(--line-soft); font-size: 12px;
+}
+.um-display select {
+  margin-left: 4px; color: var(--ink); background: var(--control);
+  border: 1px solid var(--line); border-radius: 4px; padding: 4px;
+}
+.um-panel { max-height: calc(100dvh - 76px); overflow-y: auto; }
 
-/* 工作台页眉、编辑动作与同书翻页 */
-.signbar { flex: 0 0 auto; padding: 12px 18px 0; }
-.signbar-in {
-  background: var(--paper-2); border: 1px solid var(--line); border-radius: 12px;
-  box-shadow: var(--shadow-sm); overflow: hidden;
+/* 紧凑页眉。未保存状态和翻页常驻，识别详情在「本页统计」中查看。 */
+:root { --row-pad: 6px; --desk-gap: 9px; --gutter: 12px; }
+:root[data-density="compact"] { --row-pad: 4px; --desk-gap: 6px; --gutter: 9px; }
+:root[data-density="spacious"] { --row-pad: 8px; --desk-gap: 12px; --gutter: 18px; }
+header.topbar { height: 52px; }
+html[data-density="compact"] header.topbar { height: 44px; }
+.topbar .brand-txt b { line-height: 1.35; }
+.topbar .brand-txt .brand-short { display: none; }
+.topbar .main-nav { padding: 2px; }
+.topbar .nav-btn { padding-block: 4px; }
+.topbar .seal { width: 34px; height: 34px; }
+@media (max-width: 1150px) {
+  .topbar .brand-txt .brand-short { display: inline; }
+  .topbar .brand-txt .brand-long { display: none; }
+  .topbar .main-nav { width: auto; flex: 0 1 auto; order: 0; gap: 2px; }
+  .topbar .nav-btn { padding-inline: 6px; letter-spacing: 0; }
+  header.topbar { min-height: 0; flex-wrap: nowrap; padding-block: 0; }
 }
-.signbar-in .layout-masthead a:focus-visible {
-  outline: 2px solid #edd29c;
-  outline-offset: 2px;
+@media (max-width: 860px) {
+  .topbar .um-btn .um-name, .topbar .um-caret { display: none; }
+  .topbar .um-btn { padding: 3px; }
 }
+@media (max-width: 760px) {
+  header.topbar, html[data-density="compact"] header.topbar {
+    height: auto; flex-wrap: wrap; gap: 4px; padding: 4px 8px;
+  }
+  .topbar .brand, .topbar .hdr-actions { width: auto; }
+  .topbar .main-nav { width: 100%; order: 3; flex: auto; justify-content: space-evenly; }
+  .topbar .nav-btn { padding: 3px; }
+}
+@media (max-width: 410px) {
+  .topbar .nav-symbol { display: none; }
+}
+.signbar { flex: none; padding: var(--desk-gap) var(--gutter) 0; }
 .hall-sign {
-  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
-  gap: 8px 20px; padding: 8px 18px; background: var(--card-head);
+  display: flex; align-items: center; gap: 8px;
+  padding: var(--row-pad) 10px; background: var(--card-head);
+  border: 1px solid var(--line); border-radius: 9px; box-shadow: var(--shadow-sm);
 }
-.page-heading { flex: 1 1 320px; min-width: 0; }
-.page-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px; }
-.page-book { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px; min-width: 0; max-width: 100%; }
-.sig { font: 700 17px/1.4 var(--serif); color: var(--cinnabar-dark); overflow-wrap: anywhere; }
-.book-picker-hint { display: none; color: var(--muted); font-size: 11.5px; }
-.masthead-meta {
-  flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap;
-  gap: 4px 7px; margin-inline-start: 8px; color: #e4d5ba; font-size: 11.5px;
+.hall-sign h1 {
+  margin: 0; color: var(--cinnabar-dark); white-space: nowrap;
+  font: 700 17px/1.4 var(--serif);
 }
-.masthead-meta .vbadge {
-  border: 1px solid #7b6950; border-radius: 4px; padding: 2px 7px;
-  background: rgba(232, 203, 151, .10); color: #f4e4c6; font-weight: 600;
+.page-heading {
+  min-width: 0; flex: 1; display: flex; align-items: center; gap: 8px;
 }
-.masthead-meta .vbadge.edited { border-color: #965643; background: rgba(210, 96, 67, .17); color: #f8c6b4; }
-.masthead-meta #extractBadge { border-color: #5a8178; background: rgba(115, 181, 165, .14); color: #c5e5dc; }
-.masthead-meta .sig-sub { overflow-wrap: anywhere; }
-.masthead-meta .sig-sub:empty { display: none; }
-@media (max-width: 720px) {
-  .masthead-meta { flex-basis: 100%; order: 1; margin-inline-start: 0; }
+.page-heading #backLink { padding-inline: 6px; color: var(--ink-soft); border-color: transparent; }
+.page-heading #backLink:hover { color: var(--qing); border-color: var(--line); }
+.page-heading .book-switch {
+  min-width: 0; min-height: 32px; padding: 3px 9px;
+  background: var(--qing-soft); color: var(--qing-dark); font-weight: 600; font-size: 13px;
 }
-.hall-sign .actions, .page-action-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
-.hall-sign .actions { column-gap: 10px; }
-.page-action-buttons .btn { min-height: 37px; }
-.page-identity .book-switch {
-  min-height: 29px; padding: 3px 9px; border-color: var(--line);
-  background: var(--qing-soft); color: var(--qing-dark); font-weight: 600;
-}
-.page-identity .book-switch:hover { border-color: var(--qing); }
+.page-heading .book-switch:hover { border-color: var(--qing); }
+#pTitle, #pLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pLabel { flex: none; max-width: 45%; }
+#pLabel:empty { display: none; }
+.book-picker-hint { display: none; color: var(--muted); font-size: 12px; }
+.hall-sign .actions, .page-action-buttons { display: flex; align-items: center; gap: 6px; }
+.page-action-buttons .btn { min-height: 32px; padding-inline: 9px; }
+.page-action-buttons:has(#btnExportStaleDraft:not([hidden])) #btnDraft:disabled { display: none; }
 .book-switch::after, .page-step::before, .page-step.next::after {
   content: ""; width: 5px; height: 5px; flex: none;
   border: solid currentColor; border-width: 0 1.5px 1.5px 0;
 }
 .book-switch::after { margin: -3px 1px 0 3px; transform: rotate(45deg); }
 .book-page-nav {
-  display: inline-flex; align-items: stretch; border: 1px solid var(--line-soft);
+  display: flex; align-items: stretch; border: 1px solid var(--line-soft);
   border-radius: 7px; background: var(--control);
 }
 .book-page-nav .page-step {
-  min-height: 35px; padding: 4px 10px; border: 0;
+  min-height: 30px; padding: 4px 8px; border: 0;
   border-radius: 6px 0 0 6px; background: transparent; color: var(--ink-soft);
 }
 .book-page-nav .page-step.next { border-radius: 0 6px 6px 0; }
@@ -204,45 +232,84 @@ kbd {
 .book-page-nav .page-step:focus-visible { outline-offset: -2px; }
 .book-page-nav .page-step:disabled { opacity: .5; }
 .book-page-position {
-  display: grid; align-content: center; justify-items: center; min-width: 84px;
-  padding: 3px 9px; border-inline: 1px solid var(--line-soft); background: var(--desk);
-  color: var(--muted); font-size: 10.5px; line-height: 1.2; text-align: center;
+  display: flex; align-items: center; justify-content: center;
+  padding: 3px 8px; border-inline: 1px solid var(--line-soft); background: var(--desk);
+  color: var(--ink-soft); font-size: 12px; line-height: 1.2; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
-.book-page-position strong { color: var(--ink); font-size: 13px; font-variant-numeric: tabular-nums; }
-
-.page-meta, .page-state { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.page-meta { min-width: 0; justify-content: flex-end; gap: 5px 8px; }
+.page-meta { display: flex; align-items: center; gap: 8px; }
+.page-stats { position: relative; }
+.page-stats summary {
+  display: flex; align-items: center; gap: 5px; list-style: none; cursor: pointer;
+  min-height: 32px; padding: 3px 8px; font-size: 12px; white-space: nowrap;
+  color: var(--ink-soft); border: 1px solid var(--line); border-radius: 5px;
+}
+.page-stats summary::-webkit-details-marker { display: none; }
+.page-stats[open] summary, .page-stats summary:hover { background: var(--paper-3); border-color: var(--gold); }
+.page-stats summary::after { content: "▾"; }
+.page-stats[open] summary::after { transform: rotate(180deg); }
+#statsPending { color: var(--cinnabar-dark); font-weight: 600; }
+.stats-panel {
+  position: absolute; z-index: 20; top: calc(100% + 8px); right: 0;
+  width: min(350px, calc(100vw - 24px)); max-height: 65dvh; overflow: auto; overflow-wrap: anywhere;
+  padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper-2);
+  box-shadow: var(--shadow-md); color: var(--ink-soft); font-size: 12px;
+}
+#statsTitle { display: block; margin-bottom: 6px; color: var(--ink); font: 700 15px/1.5 var(--serif); }
+.masthead-meta, .page-state { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+.masthead-meta .vbadge { border-radius: 4px; padding: 2px 7px; background: var(--paper-3); }
+.masthead-meta .vbadge.edited { color: var(--cinnabar-dark); background: var(--cinnabar-soft); }
+.masthead-meta #extractBadge { color: var(--qing-dark); background: var(--qing-soft); }
+.masthead-meta .sig-sub { flex: 1 0 100%; }
 .page-metrics {
-  display: flex; flex-wrap: wrap; margin: 0; padding: 3px;
-  border: 1px solid #706049; border-radius: 6px; background: rgba(232, 203, 151, .07);
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px;
+  margin: 10px 0 0;
 }
-.page-metrics div {
-  display: flex; align-items: baseline; gap: 4px; padding: 3px 7px; white-space: nowrap;
+.page-metrics div { background: var(--desk); padding: 6px; border-radius: 5px; }
+.page-metrics dd { margin: 0; color: var(--ink); font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.page-metrics .has-unresolved dd { color: var(--cinnabar-dark); }
+.page-state > :not(:empty) { margin-top: 7px; }
+.sync {
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  color: var(--qing-dark); font-size: 12px; font-variant-numeric: tabular-nums;
 }
-.page-metrics div + div { border-inline-start: 1px solid #62533e; }
-.page-metrics dt { color: #dfcdae; font-size: 11px; }
-.page-metrics dd { margin: 0; color: #fff0d5; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.page-metrics .has-unresolved dd { color: #f8bca6; }
-.page-state > span {
-  padding: 4px 8px; border: 1px solid #706049; border-radius: 5px; color: #f4e4c6;
-  background: rgba(232, 203, 151, .10); font-size: 11.5px; font-variant-numeric: tabular-nums;
+.sync::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.sync.dirty, .page-state .pending { color: var(--warn-ink); font-weight: 600; }
+@media (max-width: 1250px) {
+  .page-step span { display: none; }
+  .book-page-nav .page-step { min-width: 30px; justify-content: center; }
+  .hall-sign h1 .title-detail { display: none; }
 }
-.page-state .sync {
-  display: inline-flex; align-items: center; gap: 5px;
-  border-color: #5a8178; color: #c5e5dc; background: rgba(115, 181, 165, .14);
+@media (max-width: 1080px) {
+  .hall-sign { position: relative; flex-wrap: wrap; gap: 5px 8px; }
+  .page-heading { flex: 1 1 40%; }
+  .hall-sign .actions { flex: 1 1 auto; flex-wrap: wrap; justify-content: flex-end; }
+  .page-stats { position: static; }
+  .stats-panel { right: 0; max-width: 100%; }
 }
-.page-state .sync::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.page-state .sync.dirty, .page-state .pending {
-  border-color: #8e6940; color: #f6d6a5; background: rgba(187, 133, 60, .17);
+@media (max-width: 900px) {
+  .hall-sign .actions { flex-basis: 100%; }
+  .book-page-nav { margin-right: auto; }
+  .page-heading .book-switch { margin-right: auto; }
 }
-.page-state > :empty { display: none; }
-
-@media (max-width: 1280px) {
-  .page-meta { flex: 0 0 100%; order: 2; }
+@media (max-width: 640px) {
+  .hall-sign { padding: 5px 6px; }
+  .page-heading { flex-basis: 100%; gap: 4px; }
+  .page-heading #backLink { padding-inline: 2px; }
+  .page-heading h1 { font-size: 15px; }
+  .hall-sign .actions { gap: 5px; }
+  .page-action-buttons { flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+  .page-action-buttons .btn { padding-inline: 6px; }
 }
-@media (max-width: 720px) {
-  .page-meta { justify-content: flex-start; }
-  .page-metrics div { padding: 2px 5px; }
+@media (max-width: 470px) {
+  .page-action-buttons { flex: 1 1 100%; }
+  .page-action-buttons .btn { flex: 1; justify-content: center; }
+  .page-meta { margin-left: auto; }
+  .page-stats summary { padding-inline: 4px; }
+  .book-page-position { padding-inline: 4px; }
+  .hall-sign .actions { justify-content: flex-start; }
+  #statsPending { display: none; }
+  .page-stats:has(#statsPending:not(:empty)) summary { color: var(--cinnabar-dark); }
 }
 
 /* 共用操作按钮 */
@@ -261,13 +328,13 @@ button:disabled { opacity: .58; cursor: not-allowed; }
 .btn.sm { padding: 3px 8px; font-size: 11.5px; }
 
 /* ================= 三栏工作台 ================= */
-.shell { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px 18px; }
+.shell { flex: 1; display: flex; flex-direction: column; padding: var(--desk-gap) var(--gutter); min-height: 310px; }
 .cols {
-  flex: 1; min-height: 0; display: grid; gap: 12px;
+  flex: 1; min-height: 0; display: grid; gap: var(--desk-gap); grid-template-rows: minmax(0, 1fr);
   grid-template-columns: minmax(0, 1.08fr) minmax(0, 1.22fr) minmax(0, .86fr);
 }
 .col {
-  --panel-accent: var(--gold);
+  --panel-accent: var(--gold); container-type: inline-size;
   min-width: 0; min-height: 0; display: flex; flex-direction: column;
   border: 1px solid var(--line); border-radius: 10px; background: var(--paper-2);
   box-shadow: var(--panel-shadow); overflow: hidden;
@@ -283,22 +350,22 @@ button:disabled { opacity: .58; cursor: not-allowed; }
   .structure-collapsed .right .col-head > :not(.panel-disclosure) { display: none; }
 }
 .col-head {
-  flex: 0 0 auto; display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap;
-  min-height: 48px; padding: 8px 14px; border-bottom: 1px solid var(--line-soft);
+  flex: 0 0 auto; display: flex; align-items: center; gap: 4px 7px; flex-wrap: wrap;
+  min-height: 38px; padding: var(--row-pad) 10px; border-bottom: 1px solid var(--line-soft);
   background: var(--card-head);
 }
 .col-head h2 {
-  margin: 0; display: flex; align-items: center; gap: 9px;
-  font: 700 17px/1.4 var(--serif);
+  margin: 0; display: flex; align-items: center; gap: 6px;
+  font: 700 16px/1.4 var(--serif);
 }
 .col-head h2::before {
   content: ""; width: 3px; height: 16px; background: var(--panel-accent);
   border-radius: 2px; flex: none;
 }
-.col-head .dim { font-size: 11.5px; }
+.col-head .dim { font-size: 12px; }
 .col-tool {
   display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
-  padding: 7px 12px; border-bottom: 1px solid var(--line-soft); background: var(--paper-2);
+  padding: var(--row-pad) 10px; border-bottom: 1px solid var(--line-soft); background: var(--paper-2);
 }
 .col-body { flex: 1; overflow: auto; min-height: 0; scrollbar-gutter: stable; }
 
@@ -338,16 +405,16 @@ button:disabled { opacity: .58; cursor: not-allowed; }
 }
 .img-empty { padding: 40px 20px; color: var(--muted); font-size: 13px; line-height: 1.9; }
 .img-note {
-  padding: 8px 16px; border-top: 1px solid var(--line-soft);
+  padding: 3px 10px; border-top: 1px solid var(--line-soft);
   color: var(--muted); font-family: var(--sans); font-size: 12px; line-height: 1.7;
 }
 .img-note.warn { color: var(--warn); }
 
 /* ---- 中：文本校勘 ---- */
-.filters { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.filters { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
 .review-bar, .structure-tools {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
-  padding: 7px 12px; border-bottom: 1px solid var(--line-soft);
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px;
+  padding: var(--row-pad) 10px; border-bottom: 1px solid var(--line-soft);
 }
 .review-bar { background: var(--desk); }
 .review-bar progress { width: clamp(52px, 15%, 96px); height: 7px; accent-color: var(--qing); }
@@ -375,7 +442,7 @@ button:disabled { opacity: .58; cursor: not-allowed; }
   cursor: pointer; color: var(--ink-soft);
 }
 .jump button:hover { border-color: var(--cinnabar); color: var(--cinnabar-dark); }
-#blockList { padding: 10px; background: var(--desk); }
+#blockList { padding: var(--desk-gap); background: var(--desk); }
 .blk {
   margin-bottom: 6px; border: 1px solid var(--line-soft);
   border-radius: 7px; background: var(--control);
@@ -394,7 +461,7 @@ button:disabled { opacity: .58; cursor: not-allowed; }
 .blk-summary[aria-expanded="true"]::after { transform: rotate(225deg); margin-top: 3px; }
 .blk-summary-text {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; font: 15px/1.45 var(--kai);
+  white-space: nowrap; font: var(--ocr-size, 16px)/1.45 var(--kai);
 }
 .blk-summary .flag { display: flex; justify-content: flex-end; gap: 3px; flex-wrap: wrap; max-width: 46%; }
 .blk-summary .flag:empty { display: none; }
@@ -430,7 +497,7 @@ button:disabled { opacity: .58; cursor: not-allowed; }
 .blk textarea {
   display: block; width: 100%; resize: vertical; min-height: 46px; padding: 8px 10px;
   border: 1px solid var(--line-soft); border-radius: 5px; background: var(--paper-2);
-  font-family: var(--kai); font-size: 17px; line-height: 1.55; color: var(--ink);
+  font-family: var(--kai); font-size: var(--ocr-size, 17px); line-height: 1.6; color: var(--ink);
   letter-spacing: .5px;
 }
 .blk textarea:focus { outline: 2px solid rgba(162, 52, 31, .16); border-color: var(--cinnabar); }
@@ -633,44 +700,69 @@ html[data-theme="dark"] .blk textarea.chg { background: rgba(196, 85, 60, .12); 
 .rev b { font-weight: 400; color: var(--cinnabar-dark); }
 .rev .m { color: var(--muted); }
 
-/* ================= 窄屏：单栏 + 面板切换 ================= */
-.tabs { display: none; }
-@media (max-width: 1480px) {
-  .signbar { padding: 9px 12px 0; }
-  .shell { padding: 9px 12px; }
-  .cols { gap: 9px; }
+/* 面板内部随栏宽调整，窄屏通过页签切换。 */
+.col-head .jump button, .fchip { font-size: 12px; min-height: 27px; }
+.discussion-review { max-height: 30%; overflow: auto; }
+:root[data-density="compact"] .blk-summary { min-height: 38px; padding-block: 5px; }
+:root[data-density="compact"] #imgNote:not(.warn) { display: none; }
+@container (max-width: 545px) {
+  .filters .fchip { padding-inline: 5px; }
+  .filters .fchip span { padding-inline: 2px; margin-left: 2px; }
+  .review-bar, .structure-tools, .col-head, .col-tool { padding-inline: 7px; }
 }
+@container (max-width: 400px) {
+  .col-head .dim { display: none; }
+  .tools button { width: 28px; }
+  .review-bar progress { display: none; }
+  .blk-summary .lid { max-width: 24%; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+}
+@container (max-width: 325px) {
+  .jump button { padding-inline: 5px; }
+  .col-head h2 { font-size: 15px; }
+}
+/* Compact editing keeps review progress and navigation on the same line. */
+.text-controls { display: contents; }
+#filterToggle { display: none; }
+:root[data-density="compact"] #filterToggle { display: inline-flex; min-height: 27px; }
+:root[data-density="compact"] .text-controls:has(#filterToggle[aria-expanded="false"]) .col-tool { display: none; }
+:root[data-density="compact"] .text-controls .col-head .dim { display: none; }
+@container (min-width: 590px) {
+  :root[data-density="compact"] .text-controls {
+    display: grid; grid-template-columns: 1fr auto; flex: none;
+  }
+  :root[data-density="compact"] .text-controls .col-tool { grid-area: 2 / 1 / 3 / -1; }
+  :root[data-density="compact"] .text-controls .review-bar {
+    grid-area: 1 / 2; background: var(--card-head); padding-inline: 3px 9px;
+  }
+  :root[data-density="compact"] .text-controls .review-bar progress { display: none; }
+}
+@container (max-width: 385px) {
+  :root[data-density="compact"] .text-controls h2 { display: none; }
+}
+.tabs { display: none; }
 @media (max-width: 1080px) {
   .cols { grid-template-columns: minmax(0, 1fr); }
-  .col { display: none; }
+  .col, .structure-toggle { display: none; }
   body[data-panel="img"] .col.left,
   body[data-panel="txt"] .col.mid,
   body[data-panel="str"] .col.right { display: flex; }
-  body[data-panel="str"] .structure-collapsed .col.right { align-self: start; }
-  .tabs { display: flex; gap: 6px; padding: 0 0 8px; }
+  .tabs { display: flex; gap: 6px; padding: 0 0 var(--desk-gap); }
   .tabs button {
-    flex: 1; border: 1px solid var(--line-soft); background: var(--control); border-radius: 6px;
-    padding: 8px 4px; font-size: 12px; cursor: pointer; color: var(--ink-soft);
+    flex: 1; border: 1px solid var(--line); background: var(--control); border-radius: 6px;
+    padding: 5px 4px; font-size: 13px; cursor: pointer; color: var(--ink-soft); min-height: 32px;
   }
   .tabs button.on { border-color: var(--cinnabar); color: var(--cinnabar-dark); background: var(--cinnabar-soft); }
 }
-@media (max-width: 640px) {
-  body { height: auto; min-height: 100%; }
-  .signbar { padding: 8px 8px 0; }
-  .shell, .books { padding-inline: 8px; }
-  .col-head { padding-inline: 10px; }
-  .page-heading { flex-basis: 100%; }
-  .col-tool, .review-bar, .structure-tools { padding-inline: 8px; }
-  .hall-sign { padding-inline: 10px; }
-  .hall-sign .actions { width: 100%; }
-  .page-action-buttons { flex: 1 1 100%; }
-  .page-action-buttons .btn { flex: 1; justify-content: center; }
-  .shell { flex: 1 0 auto; min-height: 440px; }
-  .cols { flex: none; grid-template-rows: minmax(0, 1fr); height: 62dvh; min-height: 350px; }
+@media (max-width: 760px) {
+  :root[data-density] { --gutter: 6px; --desk-gap: 5px; --row-pad: 4px; }
   .um-panel {
     position: fixed; left: 12px; right: 12px; top: auto; bottom: 12px;
-    width: auto; max-width: none; max-height: calc(100vh - 24px); overflow: auto;
+    width: auto; max-width: none; max-height: calc(100dvh - 24px); overflow: auto;
   }
+}
+@media (pointer: coarse) {
+  .tools button, .jump button, .filters .fchip, .tabs button, .book-page-nav .page-step { min-height: 34px; }
+  .tools button { width: 32px; }
 }
 
 /* ================= 提示 / 弹层 ================= */
@@ -711,7 +803,7 @@ html[data-theme="dark"] .blk textarea.chg { background: rgba(196, 85, 60, .12); 
 /* ================= 页脚：朱批免责（与主站同款） ================= */
 footer.foot {
   display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap;
-  padding: 9px 24px; background: var(--cinnabar-soft); border-top: 1px solid #e3b9a6;
+  padding: 3px var(--gutter); background: var(--cinnabar-soft); border-top: 1px solid #e3b9a6;
   color: var(--cinnabar-dark); font-family: var(--sans); font-size: 12.5px; letter-spacing: .5px;
 }
 footer.foot .mini-seal {
@@ -720,7 +812,14 @@ footer.foot .mini-seal {
   flex: 0 0 auto;
 }
 footer.foot b { font-family: var(--serif); font-weight: 700; letter-spacing: 1px; }
-footer.foot .tx { flex: 1; min-width: 240px; line-height: 1.8; }
+footer.foot .tx { flex: 1; min-width: 0; line-height: 1.6; }
+@media (max-width: 1100px) {
+  footer.foot { font-size: 12px; gap: 6px; letter-spacing: 0; }
+  footer.foot .more { display: none; }
+}
+@media (max-width: 600px) {
+  footer.foot .tx { display: none; }
+}
 html[data-theme="dark"] footer.foot { border-top-color: var(--line); }
 
 .book-picker {
@@ -742,10 +841,11 @@ html[data-theme="dark"] footer.foot { border-top-color: var(--line); }
 /* ================= 选库视图（/collate 不带 page_id） ================= */
 body[data-mode="books"] .shell { display: none; }
 body[data-mode="books"] .hall-sign .actions,
-body[data-mode="books"] .page-book .book-switch { display: none; }
+body[data-mode="books"] .book-switch { display: none; }
 body[data-mode="books"] .book-picker-hint { display: inline; }
 .books { flex: 1; min-height: 0; overflow: auto; padding: 12px 18px; }
-.book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 12px; padding-bottom: 4px; }
+.book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 248px), 1fr)); gap: 12px; padding-bottom: 4px; }
+.book-card, .bp-head { overflow-wrap: anywhere; min-width: 0; }
 .book-card {
   position: relative; text-align: left; border: 1px solid var(--line); background: var(--paper-2);
   border-radius: 9px; box-shadow: var(--panel-shadow); padding: 14px 15px 13px; cursor: pointer; color: var(--ink);
@@ -794,36 +894,40 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
 </style>
 <link rel="stylesheet" href="/static/collation-discussion.css">
 <script src="/static/collation-discussion.js"></script>
+<link rel="stylesheet" href="/static/return-path.css?v=1">
+<script defer src="/static/return-path.js?v=1"></script>
 </head>
 <body data-panel="txt">
 
 <header class="topbar">
   <div class="brand">
+    <button type="button" id="btnBackStep" class="hdr-btn" aria-label="返回上一步" title="返回上一步" hidden>←<span> 返回上一步</span></button>
     <div class="seal" aria-hidden="true"><span>本</span><span>草</span><span>識</span><span>微</span></div>
     <div class="brand-txt">
-      <b>中医药古籍智能识别与知识溯源系统</b>
-      <div class="sub">竖排古籍版面切列 · 方剂表结构化还原 · 跨页可溯源 RAG 问答</div>
+      <b title="中医药古籍智能识别与知识溯源系统">
+        <span class="brand-long">中医药古籍智能识别与知识溯源系统</span><span class="brand-short">本草识微</span>
+      </b>
     </div>
   </div>
 
   <nav class="main-nav" aria-label="主视图导航">
-    <a class="nav-btn" data-home-view="recognize" href="/?view=recognize">📜 古籍识别</a>
-    <a class="nav-btn" data-home-view="smartqa" href="/?view=smartqa">🤖 智能问答</a>
-    <a class="nav-btn" data-home-view="graph" href="/?view=graph">🕸 知识图谱</a>
-    <a class="nav-btn" data-home-view="chat" href="/?view=chat">💬 聊天室</a>
+    <a class="nav-btn" data-home-view="recognize" href="/?view=recognize"><span class="nav-symbol" aria-hidden="true">📜</span>古籍识别</a>
+    <a class="nav-btn" data-home-view="smartqa" href="/?view=smartqa"><span class="nav-symbol" aria-hidden="true">🤖</span>智能问答</a>
+    <a class="nav-btn" data-home-view="graph" href="/?view=graph"><span class="nav-symbol" aria-hidden="true">🕸</span>知识图谱</a>
+    <a class="nav-btn" data-home-view="chat" href="/?view=chat"><span class="nav-symbol" aria-hidden="true">💬</span>聊天室</a>
   </nav>
 
   <div class="hdr-actions">
     <button class="hdr-btn" id="themeBtn" type="button" title="切换深色 / 浅色（记忆在本机）">◑ 深色模式</button>
     <div class="um-wrap" id="umWrap">
-      <button class="um-btn" id="umBtn" type="button" aria-haspopup="dialog" aria-expanded="false" title="当前身份">
+      <button class="um-btn" id="umBtn" type="button" aria-haspopup="dialog" aria-expanded="false" title="身份与界面设置" aria-label="身份与界面设置">
         <span class="um-avatar" aria-hidden="true"></span>
         <span class="um-name" data-um-name>游客</span>
         <span class="um-caret" aria-hidden="true">▼</span>
       </button>
-      <div class="um-panel" id="umPanel" role="dialog" aria-label="身份面板" hidden>
+      <div class="um-panel" id="umPanel" role="dialog" aria-label="身份与界面设置" hidden>
         <div class="um-hd">
-          <b>身份</b>
+          <b>身份与界面设置</b>
           <button class="um-x" id="umClose" type="button" title="关闭身份面板" aria-label="关闭身份面板">✕</button>
         </div>
         <div class="um-cur">
@@ -832,6 +936,15 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
             <b data-um-name>游客</b>
             <span class="um-tag">当前游客 · 未登录</span>
           </div>
+        </div>
+        <div class="um-display">
+          <label>界面密度<select id="uiDensity">
+            <option value="auto">自动</option><option value="compact">紧凑</option>
+            <option value="standard">标准</option><option value="spacious">舒适</option>
+          </select></label>
+          <label>正文字号<select id="readingSize">
+            <option>16</option><option>18</option><option>20</option><option>22</option><option>24</option>
+          </select></label>
         </div>
         <div class="um-sec">
           <span class="um-sec-t">本机使用过的游客</span>
@@ -846,73 +959,69 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
 </header>
 
 <div class="signbar">
-  <div class="signbar-in">
-    <header class="layout-masthead">
-      <div class="layout-masthead-title">
-        <span class="layout-bookmark" aria-hidden="true"></span>
-        <h1>人工校勘工作台</h1>
-      </div>
-      <div class="masthead-meta" id="mastheadMeta" hidden>
-        <span class="vbadge" id="verBadge"></span>
-        <span class="vbadge" id="extractBadge" hidden></span>
-        <span class="sig-sub" id="pMeta"></span>
-      </div>
+  <header class="hall-sign">
+    <div class="page-heading">
+      <a class="btn ghost" id="backLink" href="/">← 返回古籍识别</a>
+      <h1>人工校勘<span class="title-detail">工作台</span></h1>
+      <button class="btn book-switch" type="button" id="btnSwitchBook" title="切换古籍库"
+              aria-haspopup="dialog" aria-controls="bookPicker">
+        <span id="pTitle">载入中…</span><span id="pLabel"></span>
+      </button>
+      <span class="book-picker-hint">先选库，再选要校勘的页</span>
+    </div>
+    <div class="actions">
+      <nav class="book-page-nav" id="bookPageNav" aria-label="同书翻页" hidden>
+        <button class="btn page-step prev" type="button" id="bookPrev" aria-label="同书上一页" disabled><span>上一页</span></button>
+        <span class="book-page-position" id="bookPagePosition" role="status" aria-label="同书页序"></span>
+        <button class="btn page-step next" type="button" id="bookNext" aria-label="同书下一页" disabled><span>下一页</span></button>
+      </nav>
       <div class="page-meta" id="mastheadStats" hidden>
-        <dl class="page-metrics" aria-label="本页识别与抽取统计">
-          <div><dt>可定位</dt><dd id="crumbPage">—</dd></div>
-          <div><dt>实体</dt><dd id="crumbEntities">—</dd></div>
-          <div><dt>关系</dt><dd id="crumbRelations">—</dd></div>
-          <div><dt>未确认</dt><dd id="crumbUnresolved">—</dd></div>
-          <div><dt>方剂表</dt><dd id="crumbTables">—</dd></div>
-          <div title="节点数 / 边数"><dt>图谱</dt><dd id="crumbGraph">—</dd></div>
-        </dl>
-        <div class="page-state" role="status">
-          <span id="crumbChange"></span>
-          <span class="pending" id="crumbPending"></span>
-          <span id="crumbDraft"></span>
-          <span class="sync" id="crumbState"></span>
-        </div>
-      </div>
-      <a class="btn" id="backLink" href="/">返回古籍识别</a>
-    </header>
-    <div class="hall-sign">
-      <div class="page-heading">
-        <div class="page-identity">
-          <div class="page-book">
-            <span class="sig" id="pTitle">载入中…</span>
-            <button class="btn book-switch" type="button" id="btnSwitchBook"
-                    aria-haspopup="dialog" aria-controls="bookPicker">切换古籍库</button>
+        <details class="page-stats" id="pageStats">
+          <summary>本页统计<span id="statsPending"></span></summary>
+          <div class="stats-panel">
+            <strong id="statsTitle"></strong>
+            <div class="masthead-meta" id="mastheadMeta" hidden>
+              <span class="vbadge" id="verBadge"></span>
+              <span class="vbadge" id="extractBadge" hidden></span>
+              <span class="sig-sub" id="pMeta"></span>
+            </div>
+            <dl class="page-metrics" aria-label="本页识别与抽取统计">
+              <div><dt>可定位</dt><dd id="crumbPage">—</dd></div>
+              <div><dt>实体</dt><dd id="crumbEntities">—</dd></div>
+              <div><dt>关系</dt><dd id="crumbRelations">—</dd></div>
+              <div><dt>未确认</dt><dd id="crumbUnresolved">—</dd></div>
+              <div><dt>方剂表</dt><dd id="crumbTables">—</dd></div>
+              <div title="节点数 / 边数"><dt>图谱</dt><dd id="crumbGraph">—</dd></div>
+            </dl>
+            <div class="page-state">
+              <span id="crumbChange"></span>
+              <span class="pending" id="crumbPending"></span>
+              <span id="crumbDraft"></span>
+            </div>
           </div>
-          <span class="book-picker-hint">先选库，再选要校勘的页</span>
-        </div>
+        </details>
+        <span class="sync" id="crumbState" role="status"></span>
       </div>
-      <div class="actions">
-        <nav class="book-page-nav" id="bookPageNav" aria-label="同书翻页" hidden>
-          <button class="btn page-step prev" type="button" id="bookPrev" aria-label="同书上一页" disabled>上一页</button>
-          <span class="book-page-position" id="bookPagePosition" role="status"></span>
-          <button class="btn page-step next" type="button" id="bookNext" aria-label="同书下一页" disabled>下一页</button>
-        </nav>
-        <div class="page-action-buttons">
-          <button class="btn ghost" id="btnReload" type="button" title="丢弃本地未保存改动并重新读取">重新载入</button>
-          <button class="btn" id="btnDraft" type="button" title="保存草稿（Ctrl+S）：草稿不进检索，也不会改图谱">保存草稿</button>
-          <button class="btn" id="btnExportStaleDraft" type="button" hidden>导出旧草稿</button>
-          <button class="btn primary" id="btnConfirm" type="button" title="保存校勘正文和修订记录，方剂表与图谱可稍后更新">确认保存校勘</button>
-        </div>
+      <div class="page-action-buttons">
+        <button class="btn ghost" id="btnReload" type="button" title="丢弃本地未保存改动并重新读取">重新载入</button>
+        <button class="btn" id="btnDraft" type="button" title="保存草稿（Ctrl+S）：草稿不进检索，也不会改图谱">保存草稿</button>
+        <button class="btn" id="btnExportStaleDraft" type="button" hidden>导出旧草稿</button>
+        <button class="btn primary" id="btnConfirm" type="button" title="保存校勘正文和修订记录，方剂表与图谱可稍后更新">确认保存校勘</button>
       </div>
     </div>
-  </div>
+  </header>
 </div>
 
 <div class="shell">
   <div class="tabs" role="tablist" aria-label="切换面板">
-    <button type="button" data-tab="img" role="tab">原图</button>
-    <button type="button" data-tab="txt" role="tab">文本校勘</button>
-    <button type="button" data-tab="str" role="tab">结构化核对</button>
+    <button type="button" data-tab="img" role="tab" aria-controls="scanColumn">原图</button>
+    <button type="button" data-tab="txt" role="tab" aria-controls="textColumn">文本校勘</button>
+    <button type="button" data-tab="str" role="tab" aria-controls="structureColumn">结构化核对</button>
   </div>
 
   <div class="cols">
     <!-- ================= 左：原图 ================= -->
-    <section class="col left" aria-label="原图对照">
+    <section class="col left" id="scanColumn" aria-label="原图对照">
       <div class="col-head">
         <h2>原图对照</h2>
         <span class="dim" id="imgDim"></span>
@@ -924,7 +1033,7 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
           <button type="button" id="btnActual" title="原始尺寸">1:1</button>
         </div>
       </div>
-      <div class="viewport" id="viewport">
+      <div class="viewport" id="viewport" title="滚轮缩放、拖动平移，点框可打开对应的校勘项">
         <div class="stage" id="stage">
           <img id="pageImg" alt="古籍页原图" hidden>
           <svg id="overlay" xmlns="http://www.w3.org/2000/svg" hidden></svg>
@@ -935,29 +1044,32 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
     </section>
 
     <!-- ================= 中：文本校勘 ================= -->
-    <section class="col mid" aria-label="文本校勘">
-      <div class="col-head">
-        <h2>文本校勘</h2>
-        <span class="dim">原文只读 · 修订另存</span>
-      </div>
-      <div class="col-tool">
-        <div class="filters" id="filters" role="group" aria-label="筛选正文校勘项">
-          <button class="fchip on" type="button" data-f="all" aria-pressed="true">全部<span id="cAll">0</span></button>
-          <button class="fchip" type="button" data-f="low" aria-pressed="false" title="按原始 OCR 分数从低到高">低置信<span id="cLow">0</span></button>
-          <button class="fchip" type="button" data-f="edited" aria-pressed="false">待提交<span id="cEdit">0</span></button>
-          <button class="fchip" type="button" data-f="pending" aria-pressed="false">待核<span id="cPend">0</span></button>
-          <button class="fchip" type="button" data-f="suggestions" aria-pressed="false">疑错建议 (<span id="cSuggestions">0</span>)</button>
-          <button class="fchip" type="button" data-f="filtered" aria-pressed="false">入库前过滤<span id="cFiltered">0</span></button>
+    <section class="col mid" id="textColumn" aria-label="文本校勘">
+      <div class="text-controls">
+        <div class="col-head">
+          <h2 id="editorHeading">文本校勘</h2>
+          <span class="dim">原文只读 · 修订另存</span>
+          <button type="button" id="filterToggle" class="btn sm" aria-expanded="false" aria-controls="filters">筛选 · 全部 ▾</button>
+          <div class="jump">
+            <button type="button" id="btnPrev" title="上一处（Alt+↑）">↑ 上一处</button>
+            <button type="button" id="btnNext" title="下一处（Alt+↓）">下一处 ↓</button>
+          </div>
         </div>
-        <div class="jump">
-          <button type="button" id="btnPrev" title="上一处（Alt+↑）">↑ 上一处</button>
-          <button type="button" id="btnNext" title="下一处（Alt+↓）">下一处 ↓</button>
+        <div class="col-tool">
+          <div class="filters" id="filters" role="group" aria-label="筛选正文校勘项">
+            <button class="fchip on" type="button" data-f="all" aria-pressed="true">全部<span id="cAll">0</span></button>
+            <button class="fchip" type="button" data-f="low" aria-pressed="false" title="按原始 OCR 分数从低到高">低置信<span id="cLow">0</span></button>
+            <button class="fchip" type="button" data-f="edited" aria-pressed="false">待提交<span id="cEdit">0</span></button>
+            <button class="fchip" type="button" data-f="pending" aria-pressed="false">待核<span id="cPend">0</span></button>
+            <button class="fchip" type="button" data-f="suggestions" aria-pressed="false">疑错建议 (<span id="cSuggestions">0</span>)</button>
+            <button class="fchip" type="button" data-f="filtered" aria-pressed="false">入库前过滤<span id="cFiltered">0</span></button>
+          </div>
         </div>
-      </div>
-      <div class="review-bar">
-        <progress id="reviewProgress" max="1" value="0" aria-label="正文人工核对进度"></progress>
-        <span class="dim" id="reviewProgressText" aria-live="polite">正文已核对 0 / 0</span>
-        <button class="btn ghost sm" id="btnNextReview" type="button">下一处未核对</button>
+        <div class="review-bar">
+          <progress id="reviewProgress" max="1" value="0" aria-label="正文人工核对进度"></progress>
+          <span class="dim" id="reviewProgressText" aria-live="polite">正文已核对 0 / 0</span>
+          <button class="btn ghost sm" id="btnNextReview" type="button">下一处未核对</button>
+        </div>
       </div>
       <section class="discussion-review" id="discussionReview" aria-labelledby="discussionReviewTitle" hidden>
         <h3 id="discussionReviewTitle">讨论结论复核</h3>
@@ -973,7 +1085,7 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
     </section>
 
     <!-- ================= 右：结构化核对 ================= -->
-    <section class="col right" aria-label="结构化核对">
+    <section class="col right" id="structureColumn" aria-label="结构化核对">
       <div class="col-head">
         <h2>结构化核对</h2>
         <span class="dim">当前知识库结果</span>
@@ -1109,7 +1221,7 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
 <footer class="foot">
   <span class="mini-seal" aria-hidden="true">仅</span>
   <b>仅供参考、非诊疗建议</b>
-  <span class="tx">古籍剂量一律保留原文，不换算、不给出用药指导。校勘保存正文和修订记录，方剂表与图谱可在工作台更新。原图坐标与 OCR 原文始终保留。</span>
+  <span class="tx">古籍剂量一律保留原文，不换算、不给出用药指导。<span class="more">校勘保存正文和修订记录，方剂表与图谱可在工作台更新。原图坐标与 OCR 原文始终保留。</span></span>
 </footer>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -1167,7 +1279,7 @@ html[data-theme="dark"] .bp-item:hover { background: #2b251d; }
 </dialog>
 
 <script src="/static/workbench-image.js"></script>
-<script src="/static/collation-review.js?v=3"></script>
+<script src="/static/collation-review.js?v=columns-1"></script>
 <script>
 "use strict";
 /* ============================================================
@@ -1221,7 +1333,7 @@ if (currentPage) {
     : entryParams.has("review") ? { ...page, tab: "audit" } : page;
   const backLink = $("backLink");
   backLink.href = "/?" + new URLSearchParams(back);
-  if (fromLayout) backLink.textContent = "返回断句排版";
+  if (fromLayout) backLink.textContent = "← 返回断句排版";
   document.querySelectorAll("[data-home-view]").forEach(link => {
     link.href = "/?" + new URLSearchParams({ ...page, view: link.dataset.homeView });
   });
@@ -1280,7 +1392,7 @@ function groupBooks(pages) {
       : p.review_pending ? "正文有待核项"
       : checked > 0 ? "正文核对中" : "正文未核对";
     g.pages.push({ page_id: p.page_id, pageNo: pageNoOf(p.page_id), version: v,
-      reviewLabel: status + (total ? " " + checked + "/" + total : "") });
+      reviewLabel: status + (total && (p.engine !== "h1_v2" || checked || p.review_pending) ? " " + checked + "/" + total : "") });
     if (total > 0 && checked === total) g.done += 1;
   });
   const list = Array.from(map.values());
@@ -1356,7 +1468,7 @@ async function loadBookNeighbors() {
     if (i < 0) { status.textContent = "当前页不在同书列表中"; return; }
     const position = document.createElement("strong");
     position.textContent = (i + 1) + " / " + ordered.length;
-    status.replaceChildren("同书页序", position);
+    status.replaceChildren(position);
     for (const [id, target, boundary] of [
       ["bookPrev", ordered[i - 1], "已到本书首个入库页"],
       ["bookNext", ordered[i + 1], "已到本书最后一个入库页"],
@@ -1461,8 +1573,10 @@ async function boot() {
     const isAuditReview = reviewType === "audit";
     const linkedBlock = entryParams.get("block_ref");
     const linkedLine = entryParams.get("line_id");
-    const linked = S.blocks.find(block => linkedBlock && block.block_ref === linkedBlock) ||
-      S.blocks.find(block => linkedLine && block.line_id === linkedLine);
+    const column = entryParams.get("column");
+    const linked = S.blocks.find(b => column && b.column_id === column) ||
+      S.blocks.find(b => linkedBlock && (b.block_ref === linkedBlock || b.parent_block_ref === linkedBlock)) ||
+      S.blocks.find(b => linkedLine && (b.line_id === linkedLine || b.parent_line_id === linkedLine));
     const openedAudit = isAuditReview && openLinkedAudit(entryParams);
     const openedMark = reviewType === "mark" && openLinkedReview(entryParams);
     if (!reviewType && linked) selectBlock(linked.block_ref, true);
@@ -1477,12 +1591,12 @@ async function boot() {
       toast("这条待核记录已变化或未能读取，请查看本页未确认归属。", true);
     } else if (reviewType === "mark" && !openedMark) {
       toast("对应的核对项已不可用，请查看本页。", true);
-    } else if (!reviewType && (linkedBlock || linkedLine) && !linked) {
+    } else if (!reviewType && (column || linkedBlock || linkedLine) && !linked) {
       toast("该原文块已不可用，请按书页核对。", true);
     } else if (sourceVersion && sourceVersion !== state.content_version) {
       toast((fromLayout ? "断句稿" : "批注") + "引用的是正文 v" + sourceVersion + "，当前显示 v" + state.content_version + "。");
     } else {
-      toast("已载入：" + state.labels.title + "，共 " + state.blocks.length + " 个文本块");
+      toast("已载入：" + state.labels.title + "，共 " + S.blocks.length + " 处可校勘");
     }
   } catch (e) {
     $("pTitle").textContent = "载入失败";
@@ -1494,10 +1608,13 @@ async function boot() {
 function applyState(state) {
   const draft = state.draft || null;
   S.staleDraft = draft && draft.base_version !== state.content_version ? draft : null;
+  const { rows, changes } = CollationReview.editorState(state);
+  // A changed scan or missing column evidence must never silently drop a draft on save.
+  if (changes.some(c => !rows.some(row => row.block_ref === c.block_ref))) S.staleDraft = draft;
   const draftMap = {};
   const draftReason = {};
   const draftAnnotations = new Map();
-  S.suggestions = state.suggestions || [];
+  S.suggestions = CollationReview.editorSuggestions(state, rows);
   S.suggestionsByRef = new Map();
   S.suggestions.forEach(item => {
     if (!S.suggestionsByRef.has(item.block_ref)) S.suggestionsByRef.set(item.block_ref, []);
@@ -1507,7 +1624,7 @@ function applyState(state) {
   S.reviews = state.reviews || {};
   S.legacyMarks = {};
   if (draft && draft.payload) {
-    (S.staleDraft ? [] : draft.payload.changes || []).forEach(c => {
+    (S.staleDraft ? [] : changes).forEach(c => {
       draftMap[c.block_ref] = c.text != null ? c.text : (c.after || "");
       draftReason[c.block_ref] = c.reason || "";
       if (c.annotation_id) draftAnnotations.set(c.block_ref, { id: c.annotation_id, revision: c.annotation_revision });
@@ -1516,7 +1633,7 @@ function applyState(state) {
     S.draftVersion = draft.draft_version || 0;
     $("cfNote").value = draft.payload.note || "";
   }
-  S.blocks = (state.blocks || []).map(b => {
+  S.blocks = rows.map(b => {
     const confirmedText = b.text;        // 知识库里已确认的文本
     const hasDraft = Object.prototype.hasOwnProperty.call(draftMap, b.block_ref);
     const text = hasDraft ? draftMap[b.block_ref] : confirmedText;
@@ -1530,12 +1647,24 @@ function applyState(state) {
     });
   });
   S.dirty = false;
+  const byColumn = S.blocks.some(b => b.column_id);
+  $("editorHeading").textContent = byColumn ? "逐列校勘" : "文本校勘";
+  $("btnNextReview").textContent = byColumn ? "下一列未核对" : "下一处未核对";
+  document.querySelector('button[data-structure="block"]').textContent = byColumn ? "当前列" : "当前文本块";
   renderHeader();
 }
 
 function renderHeader() {
   const d = S.data;
-  $("pTitle").textContent = d.labels.title || d.page_id;
+  const title = d.labels.title || d.page_id;
+  // 窄屏截短书名时仍然保留独立页号，避免连续翻页时校错页。
+  const suffix = d.labels.book && d.labels.page_label ? "· " + d.labels.page_label : "";
+  const hasSuffix = suffix && title.endsWith(suffix);
+  $("pTitle").textContent = hasSuffix ? title.slice(0, -suffix.length) : title;
+  $("pLabel").textContent = hasSuffix ? suffix : "";
+  $("statsTitle").textContent = title;
+  $("btnSwitchBook").title = title + " · 切换古籍库";
+  $("btnSwitchBook").setAttribute("aria-label", title + "，切换古籍库");
   const meta = [];
   if (d.page && d.page.engine) meta.push("识别：" + d.page.engine);
   if (d.page && d.page.is_demo) meta.push("示例数据");
@@ -1556,10 +1685,11 @@ function renderHeader() {
   $("mastheadMeta").hidden = false;
 
   const st = d.structure || {};
-  $("crumbPage").textContent = d.counts.locatable + "/" + d.counts.blocks;
+  $("crumbPage").textContent = S.blocks.filter(b => b.locatable).length + "/" + S.blocks.length;
   $("crumbEntities").textContent = st.entities || 0;
   $("crumbRelations").textContent = st.triples || 0;
   $("crumbUnresolved").textContent = st.unresolved || 0;
+  $("statsPending").textContent = st.unresolved ? "未确认 " + st.unresolved : "";
   $("crumbUnresolved").parentElement.classList.toggle("has-unresolved", st.unresolved > 0);
   $("crumbTables").textContent = st.tables || 0;
   $("crumbGraph").textContent = (st.graph?.nodes || 0) + "/" + (st.graph?.edges || 0);
@@ -1620,8 +1750,9 @@ function loadImage(img) {
     svg.setAttribute("width", el.naturalWidth);
     svg.setAttribute("height", el.naturalHeight);
     drawBoxes();
-    fitView();
-    if (S.sel) centerBlock(S.sel);
+    scanView.fit = true;
+    scanView.pending = S.sel;
+    refreshScanView();
     $("imgDim").textContent = el.naturalWidth + "×" + el.naturalHeight + " px";
   };
   el.onerror = () => {
@@ -1630,8 +1761,8 @@ function loadImage(img) {
   el.src = img.url;
   const notes = [];
   notes.push("滚轮缩放、拖动平移；点框可联动中栏。");
-  const notLoc = (S.data.counts.blocks - S.data.counts.locatable);
-  if (notLoc > 0) notes.push(notLoc + " 个块没有有效 bbox，图上无框，只能按文本核对。");
+  const notLoc = S.blocks.filter(b => !b.locatable).length;
+  if (notLoc > 0) notes.push(notLoc + " 处缺少定位框，请对照原图核对。");
   $("imgNote").textContent = notes.join(" ");
   $("imgNote").classList.toggle("warn", notLoc > 0);
 }
@@ -1689,20 +1820,48 @@ function applyTransform() {
   $("zoomLabel").textContent = Math.round(S.zoom * 100) + "%";
 }
 
-function fitView() {
+// 隐藏中的面板没有有效尺寸。再次显示时，按原倍率恢复阅读中心，
+// 或者定位到用户在另一栏新选中的文本块。
+const scanView = { width: 0, height: 0, fit: true, pending: null };
+
+function refreshScanView() {
   const img = $("pageImg");
   const vp = $("viewport");
-  if (!img.naturalWidth) return;
-  const pad = 12;
-  const z = Math.min((vp.clientWidth - pad * 2) / img.naturalWidth,
-                     (vp.clientHeight - pad * 2) / img.naturalHeight);
-  S.zoom = Math.max(0.05, Math.min(z, 4));
-  S.tx = Math.max(pad, (vp.clientWidth - img.naturalWidth * S.zoom) / 2);
-  S.ty = Math.max(pad, (vp.clientHeight - img.naturalHeight * S.zoom) / 2);
+  const w = vp.clientWidth, h = vp.clientHeight;
+  if (img.hidden || !img.naturalWidth || !w || !h) return;
+  if (scanView.fit) {
+    const pad = 12;
+    const z = Math.min((w - pad * 2) / img.naturalWidth, (h - pad * 2) / img.naturalHeight);
+    S.zoom = Math.max(0.05, Math.min(z, 4));
+    S.tx = Math.max(pad, (w - img.naturalWidth * S.zoom) / 2);
+    S.ty = Math.max(pad, (h - img.naturalHeight * S.zoom) / 2);
+  } else {
+    S.tx += (w - scanView.width) / 2;
+    S.ty += (h - scanView.height) / 2;
+  }
+  scanView.width = w;
+  scanView.height = h;
+  if (scanView.pending) {
+    const block = findBlock(scanView.pending);
+    scanView.pending = null;
+    if (block?.locatable && !scanView.fit) {
+      const [x1, y1, x2, y2] = block.bbox;
+      const { width, height } = $("overlay").viewBox.baseVal;
+      S.tx = w / 2 - (x1 + x2) / 2 * img.naturalWidth / width * S.zoom;
+      S.ty = h / 2 - (y1 + y2) / 2 * img.naturalHeight / height * S.zoom;
+    }
+  }
   applyTransform();
 }
 
+function fitView() {
+  scanView.fit = true;
+  scanView.pending = null;
+  refreshScanView();
+}
+
 function zoomAt(factor, cx, cy) {
+  scanView.fit = false;
   const vp = $("viewport");
   const rect = vp.getBoundingClientRect();
   const px = (cx == null ? rect.width / 2 : cx - rect.left);
@@ -1715,30 +1874,28 @@ function zoomAt(factor, cx, cy) {
 }
 
 function centerBlock(ref) {
-  const b = findBlock(ref);
-  if (!b || !b.locatable) return;
-  const vp = $("viewport");
-  const [x1, y1, x2, y2] = b.bbox;
-  const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
-  S.tx = vp.clientWidth / 2 - cx * S.zoom;
-  S.ty = vp.clientHeight / 2 - cy * S.zoom;
-  applyTransform();
+  scanView.pending = ref;
+  if (ref) refreshScanView();
 }
 
 /* ---------------- 中栏：文本块 ---------------- */
 const isLow = b => b.conf > 0 && b.conf < 0.85;
-function markOf(ref, scope = "block", legacyKey = ref) {
+function reviewScope(block) {
+  return block?.filtered ? "filtered" : block?.column_id ? "column" : "block";
+}
+
+function markOf(ref, scope = reviewScope(findBlock(ref)), legacyKey = ref) {
   return CollationReview.mark(S.reviews, S.legacyMarks, scope, ref, legacyKey);
 }
 
 function isReviewed(block) {
-  return markOf(block.block_ref, block.filtered ? "filtered" : "block").status === "confirmed"
+  return markOf(block.block_ref).status === "confirmed"
     && (block.filtered || block.text === block.confirmedText);
 }
 
 function reviewQueue() {
   return [...S.filtered, ...S.blocks].filter(b => !isReviewed(b)).sort((a, b) => {
-    const priority = b => markOf(b.block_ref, b.filtered ? "filtered" : "block").status === "pending" ? 0 : 1;
+    const priority = b => markOf(b.block_ref).status === "pending" ? 0 : 1;
     const score = b => b.filtered || b.conf > 0 ? b.conf : 2;
     return priority(a) - priority(b) || score(a) - score(b);
   });
@@ -1756,6 +1913,7 @@ function setFilter(value) {
   S.filter = value;
   document.querySelectorAll(".fchip[data-f]").forEach(c => {
     const active = c.dataset.f === value;
+    if (active) $("filterToggle").textContent = "筛选 · " + c.firstChild.textContent.split(" ")[0] + " ▾";
     c.classList.toggle("on", active);
     c.setAttribute("aria-pressed", String(active));
   });
@@ -1776,13 +1934,14 @@ function visibleBlocks() {
 
 
 function blockFlags(block) {
-  const mark = markOf(block.block_ref, block.filtered ? "filtered" : "block");
+  const mark = markOf(block.block_ref);
   const flags = [];
   if (!block.filtered) {
     if (isLocalChange(block)) flags.push('<i class="chg">未保存</i>');
     else if (block.text !== block.confirmedText) flags.push('<i class="chg">待确认</i>');
     else if (block.text !== block.text_original) flags.push('<i class="chg">已校勘</i>');
   }
+  if (block.column_id && block.review_required) flags.push('<i class="pd">定位存疑</i>');
   if (isLow(block)) flags.push("<i>低置信</i>");
   if (mark.status === "pending") flags.push('<i class="pd">待核</i>');
   if (isReviewed(block)) flags.push('<i class="ok">已核对</i>');
@@ -1795,7 +1954,8 @@ function blockSummaryText(block) {
 
 function blockDetails(block) {
   const confidence = block.conf > 0 ? "原始 OCR " + block.conf.toFixed(2) : "无 OCR 分数";
-  const head = '<div class="blk-head"><span class="kind">' + esc(block.kind || "OCR") +
+  const kind = block.column_id ? (block.locatable ? "原图列 " : "未定位段 ") + block.line_id : block.kind;
+  const head = '<div class="blk-head"><span class="kind">' + esc(kind || "OCR") +
     '</span><span class="conf' + (isLow(block) ? " low" : "") +
     '" title="机器识别时的文本块得分，人工修改后保留">' + confidence + "</span></div>";
   if (block.filtered) {
@@ -1904,11 +2064,11 @@ function bindBlockEditor(el, block) {
   };
   el.querySelector(".mark").onclick = () => {
     const current = markOf(ref);
-    saveReview("block", ref, current.status === "pending" ? "" : "pending", current.note || "", current);
+    saveReview(reviewScope(block), ref, current.status === "pending" ? "" : "pending", current.note || "", current);
   };
   checked.onclick = () => {
     const current = markOf(ref);
-    saveReview("block", ref, isReviewed(block) ? "" : "confirmed", current.note || "", current);
+    saveReview(reviewScope(block), ref, isReviewed(block) ? "" : "confirmed", current.note || "", current);
   };
 }
 
@@ -1969,9 +2129,9 @@ async function saveReview(scope, key, status, note, current, onSaved) {
     });
     (S.reviews[scope] ||= Object.create(null))[key] = mark;
     if (mark.status === "pending" && !fromLayout) {
-      $("backLink").href = "/?" + new URLSearchParams({ page: S.pageId, tab: "audit" });
+      window.WorkbenchHistory?.offerAudit(S.pageId);
     }
-    if (scope === "block" || scope === "filtered") renderBlocks();
+    if (scope === "block" || scope === "column" || scope === "filtered") renderBlocks();
     if (onSaved) onSaved(mark);
     toast("核对记录已保存");
   } catch (e) {
@@ -1984,12 +2144,20 @@ async function saveReview(scope, key, status, note, current, onSaved) {
 
 /* ---------------- 选中联动 ---------------- */
 function selectBlock(ref, scrollMid, fromImage = false) {
-  const block = ref ? findBlock(ref) : null;
+  const block = ref ? findBlock(ref) || S.blocks.find(b => b.parent_block_ref === ref) : null;
   if (ref && !block) return;
+  if (block) ref = block.block_ref;
   if (block && scrollMid && !visibleBlocks().some(b => b.block_ref === ref)) {
     setFilter(block.filtered ? "filtered" : "all");
   }
   S.sel = ref;
+  if (block?.column_id && !fromLayout && !entryParams.has("review")) {
+    const params = { page: S.pageId, column: block.column_id };
+    if (!window.WorkbenchHistory?.hasPrevious()) $("backLink").href = "/?" + new URLSearchParams(params);
+    const url = new URL(location.href);
+    url.searchParams.set("column", block.column_id);
+    history.replaceState(history.state, "", url);
+  }
   $("blockList").querySelectorAll(".blk").forEach(el => {
     const active = el.dataset.ref === ref;
     el.classList.toggle("sel", active);
@@ -2000,10 +2168,7 @@ function selectBlock(ref, scrollMid, fromImage = false) {
   drawBoxes();
   renderRight();
   centerBlock(ref);
-  if (fromImage && window.matchMedia("(max-width: 1080px)").matches) {
-    document.body.dataset.panel = "txt";
-    document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === "txt"));
-  }
+  if (fromImage && narrowCollation.matches) showPanel("txt");
   if (scrollMid && ref) {
     const el = document.querySelector('.blk[data-ref="' + (window.CSS && CSS.escape ? CSS.escape(ref) : ref) + '"]');
     if (el) el.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -2012,7 +2177,7 @@ function selectBlock(ref, scrollMid, fromImage = false) {
 
 function pageStructure() {
   const ocr = S.ocr || {};
-  const resolve = CollationReview.sourceResolver(S.blocks);
+  const resolve = CollationReview.sourceResolver(S.data.blocks || S.blocks);
   const cells = [];
   (ocr.tables || []).forEach((tab, ti) => {
     (tab.rows || []).forEach((row, ri) => {
@@ -2030,9 +2195,9 @@ function pageStructure() {
 
 function openLinkedReview(params) {
   const scope = params.get("scope"), key = params.get("key");
-  if (scope === "block" || scope === "filtered") {
-    const blocks = scope === "block" ? S.blocks : S.filtered;
-    if (!blocks.some(block => block.block_ref === key)) return false;
+  if (scope === "block" || scope === "column" || scope === "filtered") {
+    const blocks = scope === "filtered" ? S.filtered : S.blocks;
+    if (!blocks.some(block => block.block_ref === key || block.parent_block_ref === key)) return false;
     selectBlock(key, true);
     return true;
   }
@@ -2042,7 +2207,7 @@ function openLinkedReview(params) {
   if (!item) return false;
   if (item.refs.length) selectBlock(item.refs[0], true);
   else document.querySelector('button[data-structure="page"]').click();
-  document.querySelector('.tabs button[data-tab="str"]').click();
+  showPanel("str");
   const mark = Array.from(document.querySelectorAll('.marks[data-scope="structure"]'))
     .find(row => row.dataset.key === key);
   const target = mark?.closest(".s-item");
@@ -2054,23 +2219,47 @@ function openLinkedReview(params) {
   return true;
 }
 
+const narrowCollation = matchMedia("(max-width: 1080px)");
+const compactCollation = matchMedia("(max-width: 1480px)");
+const structureKey = "tcm.collate.structure.v1";
+const structureBand = () => compactCollation.matches ? "compact" : "wide";
+const structurePrefs = {};
+try {
+  const saved = JSON.parse(localStorage.getItem(structureKey));
+  for (const key of ["compact", "wide"]) {
+    if (typeof saved?.[key] === "boolean") structurePrefs[key] = saved[key];
+  }
+} catch {}
+
 function setStructureCollapsed(collapsed) {
   const toggle = $("btnToggleStructure");
-  const viewport = $("viewport");
-  const width = viewport.clientWidth;
   toggle.closest(".cols").classList.toggle("structure-collapsed", collapsed);
   toggle.setAttribute("aria-expanded", String(!collapsed));
   toggle.setAttribute("aria-label", collapsed ? "展开结构化核对" : "收起结构化核对");
   $("structureTools").hidden = collapsed;
   $("structureBody").hidden = collapsed;
-  if (width && !$("pageImg").hidden && viewport.clientWidth !== width) {
-    S.tx += (viewport.clientWidth - width) / 2;
-    applyTransform();
-  }
+}
+
+function syncStructure() {
+  // 单栏时由页签控制可见性，不能把桌面端的收起状态带进来。
+  const collapsed = structurePrefs[structureBand()] ?? compactCollation.matches;
+  const editing = $("structureBody").contains(document.activeElement);
+  setStructureCollapsed(!narrowCollation.matches && !editing && collapsed);
+}
+
+function showPanel(panel) {
+  document.body.dataset.panel = panel;
+  document.querySelectorAll(".tabs button").forEach(btn => {
+    const active = panel === btn.dataset.tab;
+    btn.classList.toggle("on", active);
+    btn.setAttribute("aria-selected", String(active));
+    btn.tabIndex = active ? 0 : -1;
+  });
+  // 从待核记录直达时，只展开本次需要的结构栏，不覆盖用户偏好。
+  if (panel === "str") setStructureCollapsed(false);
 }
 
 function openLinkedAudit(params) {
-  setStructureCollapsed(false);
   const key = CollationReview.auditLinkKey(Object.fromEntries(params));
   const item = pageStructure().uns.find(record => CollationReview.auditLinkKey(record) === key);
   const fallback = S.blocks.find(block => block.block_ref === params.get("block_ref")) ||
@@ -2082,7 +2271,7 @@ function openLinkedAudit(params) {
   }
   if (ref) selectBlock(ref, true);
   else renderRight();
-  document.querySelector('.tabs button[data-tab="str"]').click();
+  showPanel("str");
   const target = $("unsBox").querySelector(".audit-target");
   if (target) {
     target.focus({ preventScroll: true });
@@ -2164,13 +2353,13 @@ function renderRight() {
   const block = findBlock(S.sel);
   const pageView = S.structureView === "page";
   $("structureResults").hidden = !pageView && !block;
-  const matching = items => pageView ? items : items.filter(item => item.refs.includes(S.sel));
+  const matching = items => pageView ? items : items.filter(item => item.refs.includes(block?.parent_block_ref || S.sel));
   const ents = matching(all.ents), tris = matching(all.tris);
   const uns = matching(all.uns), cells = matching(all.cells);
   $("selInfo").textContent = pageView ? "本页已入库的结构，点击行号回查原文。"
     : !block ? "点选文本块或原图框查看关联结构，也可切换到「本页全部」。"
     : block.filtered ? "该块在入库前被过滤，暂无正式结构。"
-    : "文本块 " + (block.line_id || block.block_ref) + " · " +
+    : (block.column_id ? "第 " + block.line_id + " 列 · 显示所在正文块的结构" : "文本块 " + (block.line_id || block.block_ref)) + " · " +
       (block.conf > 0 ? "原始 OCR 置信度 " + block.conf.toFixed(2) : "无置信度记录");
   const diffHtml = [];
   if (!pageView && block && !block.filtered && block.text !== block.text_original) {
@@ -2505,9 +2694,10 @@ function renderRevisions() {
   if (!revs.length) return '<div class="empty-line">还没有确认过校勘，当前为原始识别结果。</div>';
   return revs.map(r => {
     const kind = r.kind === "confirm" ? "确认 v" + r.content_version : "草稿快照";
-    const changes = (r.changes || []).slice(0, 3).map(c =>
+    const edits = (r.changes || []).flatMap(c => c.column_changes || [c]);
+    const changes = edits.slice(0, 3).map(c =>
       esc((c.line_id || c.block_ref) + "：" + (c.before || "").slice(0, 12) + " → " + (c.after || "").slice(0, 12))).join("<br>");
-    const more = (r.changes || []).length > 3 ? "<br>…共 " + r.changes.length + " 处" : "";
+    const more = edits.length > 3 ? "<br>…共 " + edits.length + " 处" : "";
     const discussions = (r.changes || []).filter(c => c.annotation).map(c => {
       const note = c.annotation;
       return '<div class="discussion-evidence compact"><strong>' + esc(c.line_id || c.block_ref) +
@@ -2587,9 +2777,9 @@ function openConfirm() {
       '</td><td class="a">' + esc(c.text) + "</td><td>" + esc(c.reason || "—") +
       (c.annotation_id ? '<div class="dim">附讨论结论</div>' : "") + "</td></tr>";
   }).join("");
-  $("cfList").innerHTML = '<table class="chg-list"><thead><tr><th>块</th><th>OCR 原文</th><th>修订后</th><th>理由</th></tr></thead><tbody>' +
+  $("cfList").innerHTML = '<table class="chg-list"><thead><tr><th>位置</th><th>OCR 原文</th><th>修订后</th><th>理由</th></tr></thead><tbody>' +
     rows + "</tbody></table>";
-  $("cfExtractionNote").textContent = "旧方剂表与图谱将保留，可在工作台按需重新生成。";
+  $("cfExtractionNote").textContent = "原规则表保留历史结果。正文变化后，整书语义审批将失效，须重新生成并核实。";
   $("confirmModal").classList.add("show");
   $("btnDoConfirm").focus();
 }
@@ -2628,9 +2818,15 @@ async function reloadAfterConfirm(res) {
       api("/api/pages/" + encodeURIComponent(S.pageId) + "/ocr").catch(() => null),
     ]);
     S.data = state; S.ocr = ocr; S.draftVersion = 0;
-    applyState(state); renderAll(); drawBoxes();
+    const selected = S.sel;
+    applyState(state);
+    if (findBlock(selected)?.column_id && !visibleBlocks().some(b => b.block_ref === selected)) setFilter("all");
+    S.sel = selected;
+    renderAll(); drawBoxes();
+    if (findBlock(selected)?.column_id) selectBlock(selected, true);
     $("diffBox").innerHTML = res.diff ? renderDiff(res.diff) : "";
-    toast("正文已保存至 v" + res.content_version + "，旧方剂表与图谱已保留，可返回主工作台按需重新生成。");
+    const retained = S.data.extracted_content_version != null ? "旧方剂表与图谱已保留，需重新生成。" : "";
+    toast("正文已保存至 v" + res.content_version + "。" + retained + "旧语义审批已失效。");
   } catch (e) {
     toast("已确认，但重新读取失败：" + e.message + "；请手动刷新", true);
   }
@@ -2776,8 +2972,9 @@ async function sendDiscussion(event) {
   try {
     const item = await CollationDiscussion.create({
       room: $("newDiscussionRoom").value, id: CollationDiscussion.guestId(),
-      page_id: S.pageId, block_ref: discussionTarget.block.block_ref,
-      content_version: S.data.content_version, selected_text: discussionTarget.selected,
+      page_id: S.pageId, block_ref: discussionTarget.block.parent_block_ref || discussionTarget.block.block_ref,
+      content_version: S.data.content_version, selected_text: discussionTarget.selected ||
+        (discussionTarget.block.column_id ? Array.from(discussionTarget.block.confirmedText).slice(0, 120).join("") : ""),
       type: $("newDiscussionType").value, question: $("newDiscussionQuestion").value.trim(),
     });
     const link = $("openDiscussionRoom");
@@ -2813,19 +3010,28 @@ async function loadDiscussionSuggestion(id) {
   }
 }
 
+function discussionEdit(item) {
+  const parent = S.data.blocks.find(b => b.block_ref === item.source.block_ref);
+  if (!parent || item.source.text !== parent.text || S.data.content_version !== item.source.content_version) return null;
+  const block = findBlock(parent.block_ref);
+  if (block) return { row: block, text: item.suggested_text };
+  const columns = S.blocks.filter(b => b.parent_block_ref === parent.block_ref);
+  return CollationReview.columnReplacement(parent, columns, item.suggested_text);
+}
+
 function updateDiscussionReview() {
   const item = discussionSuggestion;
   if (!item) return;
-  const block = S.blocks.find(b => b.block_ref === item.source.block_ref);
+  const edit = item.suggested_text && discussionEdit(item);
+  const block = edit?.row;
   let note = "";
   if (!["review", "resolved"].includes(item.status) || !item.suggested_text) {
     note = "讨论中没有可带入的修订建议。";
-  } else if (!block || S.data.content_version !== item.source.content_version ||
-             block.confirmedText !== item.source.text) {
-    note = "正文已更新，请对照当前原文手动复核这条建议。";
-  } else if (block.confirmedText === item.suggested_text) {
+  } else if (!block) {
+    note = "正文已更新或建议无法对应到单列，请对照当前原文手动复核。";
+  } else if (block.confirmedText === edit.text) {
     note = "建议文本与已入库正文一致。";
-  } else if (block.text !== block.confirmedText && block.text !== item.suggested_text) {
+  } else if (block.text !== block.confirmedText && block.text !== edit.text) {
     note = "这一处已有不同的修订，请先核对当前修改。";
   } else if (block.annotation?.id === item.id && block.annotation?.revision === item.revision) {
     note = "已带入待提交修订，请对照原图后确认。";
@@ -2839,8 +3045,8 @@ function applyDiscussionSuggestion() {
   if ($("applyDiscussion").disabled) return;
   const item = discussionSuggestion;
   if (!item) return;
-  const block = S.blocks.find(b => b.block_ref === item.source.block_ref);
-  block.text = item.suggested_text;
+  const { row: block, text } = discussionEdit(item);
+  block.text = text;
   if (!block.reason) block.reason = item.conclusion.slice(0, 200);
   block.annotation = { id: item.id, revision: item.revision };
   renderBlocks();
@@ -2872,7 +3078,7 @@ function bind() {
   $("btnReload").onclick = reloadPage;
   $("btnPreview").onclick = previewImpact;
   $("btnFit").onclick = fitView;
-  $("btnActual").onclick = () => { S.zoom = 1; S.tx = 8; S.ty = 8; applyTransform(); };
+  $("btnActual").onclick = () => { scanView.fit = false; S.zoom = 1; S.tx = 8; S.ty = 8; applyTransform(); };
   $("btnZoomIn").onclick = () => zoomAt(1.2);
   $("btnZoomOut").onclick = () => zoomAt(1 / 1.2);
   $("btnPrev").onclick = () => jump(-1);
@@ -2887,12 +3093,25 @@ function bind() {
   $("confirmModal").onclick = ev => { if (ev.target === $("confirmModal")) $("confirmModal").classList.remove("show"); };
   $("conflictModal").onclick = ev => { if (ev.target === $("conflictModal")) $("conflictModal").classList.remove("show"); };
 
+  $("filterToggle").onclick = event => {
+    const button = event.currentTarget;
+    button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+  };
   document.querySelectorAll(".fchip[data-f]").forEach(chip => {
     chip.onclick = () => setFilter(chip.dataset.f);
   });
   $("btnToggleStructure").onclick = event => {
-    setStructureCollapsed(event.currentTarget.getAttribute("aria-expanded") === "true");
+    structurePrefs[structureBand()] = event.currentTarget.getAttribute("aria-expanded") === "true";
+    try { localStorage.setItem(structureKey, JSON.stringify(structurePrefs)); } catch {}
+    syncStructure();
   };
+  compactCollation.addEventListener("change", syncStructure);
+  narrowCollation.addEventListener("change", syncStructure);
+  syncStructure();
+  const stats = $("pageStats");
+  document.addEventListener("click", event => {
+    if (stats.open && !stats.contains(event.target)) stats.open = false;
+  });
   document.querySelectorAll(".fchip[data-structure]").forEach(chip => {
     chip.onclick = () => {
       S.structureView = chip.dataset.structure;
@@ -2917,15 +3136,24 @@ function bind() {
     const at = list.findIndex(b => b.block_ref === S.sel);
     selectBlock(list[(at + 1) % list.length].block_ref, true);
   };
-  document.querySelectorAll(".tabs button").forEach(btn => {
-    btn.onclick = () => {
-      document.body.dataset.panel = btn.dataset.tab;
-      document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("on", b === btn));
-      if (btn.dataset.tab === "img") setTimeout(fitView, 60);
+  const tabs = Array.from(document.querySelectorAll(".tabs button"));
+  tabs.forEach((btn, i) => {
+    const column = $(btn.getAttribute("aria-controls"));
+    // 缩窄窗口时保留正在编辑的栏，避免输入框失焦、看不到修订。
+    column.addEventListener("focusin", event => {
+      if (!narrowCollation.matches && event.target !== $("btnToggleStructure")) showPanel(btn.dataset.tab);
+    });
+    btn.onclick = () => showPanel(btn.dataset.tab);
+    btn.onkeydown = event => {
+      const next = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      const tab = tabs[(next + tabs.length) % tabs.length];
+      showPanel(tab.dataset.tab);
+      tab.focus();
     };
   });
-  document.body.dataset.panel = "txt";
-  document.querySelector('.tabs button[data-tab="txt"]').classList.add("on");
+  showPanel("txt");
 
   /* 滚轮缩放 + 拖动平移 */
   const vp = $("viewport");
@@ -2947,6 +3175,7 @@ function bind() {
   vp.addEventListener("pointermove", ev => {
     if (!drag) return;
     if (Math.hypot(ev.clientX - drag.x, ev.clientY - drag.y) > 5) dragged = true;
+    scanView.fit = false;
     S.tx = drag.tx + (ev.clientX - drag.x);
     S.ty = drag.ty + (ev.clientY - drag.y);
     applyTransform();
@@ -2958,7 +3187,7 @@ function bind() {
     const block = blockAtImagePoint(ev.clientX, ev.clientY);
     if (block) selectBlock(block.block_ref, true, true);
   });
-  window.addEventListener("resize", () => { if (!$("pageImg").hidden && S.zoom) applyTransform(); });
+  new ResizeObserver(refreshScanView).observe(vp);
 
   /* 键盘：Ctrl+S 存草稿；Alt+↑/↓ 跳块；Esc 关弹层 */
   document.addEventListener("keydown", ev => {
@@ -2971,6 +3200,10 @@ function bind() {
       ev.preventDefault(); jump(ev.key === "ArrowUp" ? -1 : 1); return;
     }
     if (ev.key === "Escape") {
+      if (stats.open) {
+        stats.open = false;
+        stats.querySelector("summary").focus();
+      }
       $("confirmModal").classList.remove("show");
       $("conflictModal").classList.remove("show");
     }

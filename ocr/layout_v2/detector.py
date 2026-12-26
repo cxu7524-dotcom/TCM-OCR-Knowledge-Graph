@@ -129,15 +129,29 @@ def parse_outputs(outputs, page_id, image_shape, input_shape, *, confidence=0.25
     return records
 
 
+class _ThreadedDetector(DeimV2Detector):
+    """Use the existing DEIM preprocessor with an explicitly bounded CPU session."""
+    def __init__(self, path, threads):
+        import onnxruntime as ort
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = threads
+        options.inter_op_num_threads = 1
+        self.session = ort.InferenceSession(str(path), options, providers=['CPUExecutionProvider'])
+        self.input_height, self.input_width = self.session.get_inputs()[0].shape[2:]
+        self._mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+        self._inv_std = np.reciprocal(np.array([0.229, 0.224, 0.225], dtype=np.float32))
+
+
 class Detector:
-    def __init__(self, model_path, confidence=0.25, iou=0.50, overlap=0.85):
+    def __init__(self, model_path, confidence=0.25, iou=0.50, overlap=0.85, *, threads=None):
         self.confidence, self.iou, self.overlap = _thresholds(confidence, iou, overlap)
         path = Path(model_path).resolve()
         digest = hashlib.sha256()
         with path.open("rb") as model:
             for chunk in iter(lambda: model.read(1024 * 1024), b""):
                 digest.update(chunk)
-        self._legacy = DeimV2Detector(str(path), self.confidence, self.iou, self.overlap)
+        self._legacy = (DeimV2Detector(str(path), self.confidence, self.iou, self.overlap)
+                        if threads is None else _ThreadedDetector(path, threads))
         self.session = self._legacy.session
         inputs, outputs = self.session.get_inputs(), self.session.get_outputs()
         if tuple(x.name for x in inputs) != _INPUTS or tuple(x.name for x in outputs) != _OUTPUTS:

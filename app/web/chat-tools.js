@@ -256,15 +256,120 @@ async function jumpToChatMessage(tool, seq) {
   hit?.querySelector("[data-reply]")?.focus({ preventScroll: true });
 }
 
-$("btnCrToggleMembers").onclick = event => {
-  const button = event.currentTarget;
-  const panel = $("crMemberPanel");
-  const collapsed = !panel.hidden;
-  panel.hidden = collapsed;
-  button.closest(".cr-members").classList.toggle("is-collapsed", collapsed);
-  button.setAttribute("aria-expanded", String(!collapsed));
-  button.setAttribute("aria-label", collapsed ? "展开房内成员" : "收起房内成员");
-};
+// Move the existing controls once. Room changes continue to update the real
+// buttons, including permission checks, without rebuilding the input or draft.
+function setupChatLayout() {
+  const view = $("viewChat");
+  const head = view.querySelector(".cr-main-head");
+  const compose = view.querySelector(".cr-compose");
+  const rooms = view.querySelector(".cr-rooms");
+  const members = $("crMemberPanel");
+  const memberToggle = $("btnCrToggleMembers");
+  const bar = view.querySelector(".cr-tool-bar");
+  const messageBar = view.querySelector(".cr-tool-bar-compose");
+  const menu = document.createElement("details");
+  const trigger = document.createElement("summary");
+  menu.className = "cr-room-tools";
+  trigger.className = "btn xs";
+  trigger.textContent = "房间工具";
+  menu.append(trigger, bar);
+  head.append(menu);
+  compose.prepend(messageBar.querySelector('[data-chat-tool="upload"]'), $("btnCrAskBot"));
+  bar.append(messageBar.querySelector(".cr-tool-group"));
+  messageBar.remove();
+  menu.addEventListener("click", event => {
+    if (event.target.closest("button")) {
+      menu.open = false;
+      trigger.focus({preventScroll: true});
+    }
+  }, true);
+
+  const roomToggle = document.createElement("button");
+  roomToggle.type = "button";
+  roomToggle.className = "btn xs cr-rooms-toggle";
+  roomToggle.textContent = "切换房间";
+  rooms.id = "crRooms";
+  roomToggle.setAttribute("aria-controls", rooms.id);
+  head.prepend(roomToggle);
+  const small = matchMedia("(max-width: 760px)");
+  function showRooms(open) {
+    roomToggle.setAttribute("aria-expanded", String(open));
+    view.classList.toggle("cr-rooms-open", open);
+    if (open) (rooms.querySelector(".cr-room-item.cur") || $("btnCrNewRoom")).focus();
+  }
+  roomToggle.onclick = () => showRooms(!view.classList.contains("cr-rooms-open"));
+  rooms.addEventListener("click", event => {
+    if (small.matches && event.target.closest("[data-room]")) {
+      showRooms(false);
+      roomToggle.focus();
+    }
+  });
+  function dismiss(event) {
+    if (!menu.contains(event.target)) menu.open = false;
+    if (view.classList.contains("cr-rooms-open") && !rooms.contains(event.target) && event.target !== roomToggle) {
+      showRooms(false);
+    }
+  }
+  document.addEventListener("pointerdown", dismiss);
+  document.addEventListener("focusin", dismiss);
+  view.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    if (menu.open) { menu.open = false; trigger.focus(); }
+    if (view.classList.contains("cr-rooms-open")) { showRooms(false); roomToggle.focus(); }
+  });
+
+  const laptop = matchMedia("(max-width: 1480px)");
+  const memberKey = () => "tcm.chat.members.v1." + (laptop.matches ? "compact" : "wide");
+  function setMembersCollapsed(collapsed) {
+    members.hidden = collapsed;
+    memberToggle.closest(".cr-members").classList.toggle("is-collapsed", collapsed);
+    memberToggle.setAttribute("aria-expanded", String(!collapsed));
+    memberToggle.setAttribute("aria-label", collapsed ? "展开房内成员" : "收起房内成员");
+  }
+  function restoreMembers() {
+    let saved;
+    try { saved = localStorage.getItem(memberKey()); } catch {}
+    setMembersCollapsed(saved ? saved === "closed" : laptop.matches);
+  }
+  memberToggle.onclick = () => {
+    setMembersCollapsed(!members.hidden);
+    try { localStorage.setItem(memberKey(), members.hidden ? "closed" : "open"); } catch {}
+  };
+  small.addEventListener("change", () => showRooms(false));
+  laptop.addEventListener("change", restoreMembers);
+  showRooms(false);
+  restoreMembers();
+
+  // Reflowing long messages or opening the notice changes the scroll range.
+  // Follow the latest message only when we were already reading at the end.
+  const stream = $("crStream");
+  let pinned = true, anchor;
+  let width = 0, height = 0;
+  stream.addEventListener("scroll", () => {
+    if (!stream.clientHeight || stream.clientWidth !== width || stream.clientHeight !== height) return;
+    pinned = stream.scrollHeight - stream.scrollTop - height < 48;
+    anchor = null;
+    if (pinned) return;
+    const top = stream.getBoundingClientRect().top;
+    for (const message of stream.children) {
+      const rect = message.getBoundingClientRect();
+      if (rect.bottom <= top || !rect.height) continue;
+      anchor = {message, fraction: (top - rect.top) / rect.height};
+      break;
+    }
+  }, {passive: true});
+  new ResizeObserver(() => {
+    if (!stream.clientHeight) return;
+    width = stream.clientWidth;
+    height = stream.clientHeight;
+    if (pinned) stream.scrollTop = stream.scrollHeight;
+    else if (anchor?.message.isConnected) {
+      const rect = anchor.message.getBoundingClientRect();
+      stream.scrollTop += rect.top + rect.height * anchor.fraction - stream.getBoundingClientRect().top;
+    }
+  }).observe(stream);
+}
+setupChatLayout();
 
 chatToolList.onclick = async event => {
   const tool = chatTool;

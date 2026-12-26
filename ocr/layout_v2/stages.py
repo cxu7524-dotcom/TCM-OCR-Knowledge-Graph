@@ -59,7 +59,10 @@ def segment_regions(*args, **kwargs):
 
 
 def build_structure(*args, **kwargs):
-    """Placeholder for structure construction; no reading order is produced."""
+    """Promote M1 candidates only. Other modes keep their historical contract."""
+    if args and getattr(args[0], 'config', {}).get('segmentation_mode') == 'm1_onnx':
+        from .structure import build_structure as promote
+        return promote(args[0])
     return {"regions": [], "reading_order": [], "status": "not_implemented",
             "reason": "structure construction is not implemented"}
 

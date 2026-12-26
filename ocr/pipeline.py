@@ -2,13 +2,13 @@
 """
 ocr/pipeline.py —— ① 图像 → 带 bbox 的 OCRResult（真实链路）
 
-链路：图像 → 本地 ONNX OCR 推理 → 低置信过滤 + 人工复核队列 → 版面列聚类 / 阅读顺序
+默认真实页采用 H1-v2。原有 legacy 链路为本地 ONNX OCR 推理 → 低置信过滤 + 人工复核队列 → 版面列聚类 / 阅读顺序
       → 繁简异体归一化 → 方剂表 bbox 行列还原 → OCRResult
 
 与阶段一的区别：
   - 宽高取自真实图像，不再硬编码 720×1000；
   - model_loaded / is_demo 由识别适配层如实给出，不静默伪造；
-  - 真实推理失败时降级为示例数据，并在 notes / 界面标注。
+  - H1-v2 失败明确报错，示例入口与旧路径保持独立。
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from app.schemas import Block, OCRResult, source_hash_of
 from . import correct, layout, normalize, score, table
 from .dual_track import run_dual_track
 from .recognize import RecognizeResult, _image_size, recognize
+from .routing import H1_ENGINE, H1_MODEL, configured_engine
 
 
 def _text_score(blocks) -> float:
@@ -736,17 +737,34 @@ def review_ocr_with_vlm(ocr_result: OCRResult, image_path: str, *, transport=Non
     return candidate
 
 def run_ocr(image_path: str = "", page_id: Optional[str] = None,
-            backend: Optional[str] = None) -> OCRResult:
+            backend: Optional[str] = None, *, layout_config=None) -> OCRResult:
     """OCR 流水线入口。
 
     输入：本地图像路径、可选 page_id、可选后端覆盖
-    输出：OCRResult（真实识别时 engine=rapidocr / model_loaded=True / is_demo=False）
-    异常：显式降级为示例数据并标注，绝不静默伪造识别结果。
-
-    阶段七起，本入口同时挂双轨小字证据（`dual_track_status` / `dual_track_evidence`）：
-    证据只做并列展示与核对，整页 blocks / tables / layout / 阅读顺序一律不动。
+    真实图像默认走 H1-v2，blocks 只含可靠正文半叶，分区证据见 layout.detail。
+    可用 TCM_OCR_LAYOUT_ENGINE 显式选 legacy 或 v2。示例页沿用原流程。
     """
     pid = page_id or new_page_id()
+    mode = configured_engine(backend)
+    if mode == H1_ENGINE and image_path and CONFIG.ocr.backend != "stub":
+        from .h1_v2.page import consume_page
+        return consume_page(image_path, pid)
+    if mode == "v2" and image_path:
+        from pathlib import Path
+        from .recognize import get_adapter
+        if Path(image_path).is_file() and (backend or CONFIG.ocr.backend or "rapidocr").lower() != "stub":
+            adapter, reasons = get_adapter(backend)
+            if adapter.name == "rapidocr" and adapter.available():
+                from .layout_v2_ocr import consume_page
+                return consume_page(image_path, pid, layout_config, _write_review_queue, reasons)
+            # Preserve the original backend fallback, with explicit engine provenance.
+            result = _legacy_ocr(image_path, pid, backend)
+            result.notes.append("Layout V2 未执行，后端不可用或解析为 stub，沿用 legacy")
+            return result
+    return _legacy_ocr(image_path, pid, backend)
+
+
+def _legacy_ocr(image_path, pid, backend):
     from copy import deepcopy
     notes: List[str] = []
     try:
@@ -1062,6 +1080,15 @@ def run_demo(page_id: str = "DEMO-001") -> OCRResult:
 
 
 def describe() -> dict:
+    if configured_engine() == H1_ENGINE:
+        from .h1_v2.runtime import check_files, H1Error
+        try:
+            check_files()
+            notes = ["本地文件可用，首张真实页面按需加载模型。"]
+        except H1Error as exc:
+            notes = [str(exc)]
+        return dict(stage="① 图像 → 文本", backend=H1_ENGINE, model_loaded=False,
+                    is_demo=False, badge=H1_MODEL, notes=notes, todo=[])
     from .recognize import get_adapter
     adapter, notes = get_adapter()
     real = adapter.name == "rapidocr"

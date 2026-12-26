@@ -3,11 +3,13 @@
   --sq-rule: #e4d7bb;
   --sq-tint: #f6efdf;
   --sq-padding: clamp(13px, 2vw, 25px);
-  gap: 14px;
+  gap: clamp(8px, .9vw, 14px);
+  flex-wrap: nowrap;
+  overflow: auto;
 }
-.sq-side { flex: 0 0 clamp(222px, 22%, 282px); }
-.sq-main { flex: 1; }
-.sq-side, .sq-main { display: flex; min-width: 0; min-height: 0; }
+.sq-side { flex: 0 0 clamp(238px, 22%, 282px); }
+.sq-main { flex: 1; container: qa-panel / inline-size; }
+.sq-side, .sq-main { display: flex; min-width: 0; min-height: 310px; }
 #viewSmartQA .frame-card {
   width: 100%;
   border-radius: 10px;
@@ -21,10 +23,11 @@
   max-height: 100%;
 }
 #viewSmartQA .sq-side .card-hd {
-  min-height: 55px;
-  padding: 10px 14px;
-  background: linear-gradient(135deg, #f8f1e2, #efe4cc);
+  min-height: calc(var(--desk-control) + 2 * var(--desk-inset));
+  padding: var(--desk-inset) 12px;
+  background: linear-gradient(110deg, #fcf8ed, #f7efdc);
 }
+.sq-side .sq-console-close { min-height: var(--desk-control); }
 .sq-side .card-title { margin: 0; }
 #btnSqNew {
   min-height: 32px;
@@ -127,21 +130,69 @@
 }
 #sqHistList .local-note { margin: 0; }
 
-#viewSmartQA .layout-masthead { padding: 11px var(--sq-padding); border-radius: 0; }
-#viewSmartQA .layout-masthead h1 { font-size: clamp(18px, 2vw, 24px); }
-.sq-current-mode {
-  padding: 3px 8px;
-  color: #f6e0b9;
-  border: 1px solid #8f7554;
-  border-radius: 4px;
-  line-height: 1.5;
-  font-size: 11px;
+#viewSmartQA .layout-masthead { border-radius: 0; gap: 6px; justify-content: flex-start; flex-wrap: nowrap; }
+#viewSmartQA .layout-masthead-title { order: -1; margin-inline-end: 6px; flex: none; }
+#viewSmartQA .sq-shortcuts { display: flex; flex: none; gap: 4px; }
+#viewSmartQA .hd-tools { margin-inline-start: auto; flex: none; }
+#viewSmartQA .layout-masthead .sq-console-toggle[aria-expanded="true"] {
+  color: var(--qing-dark);
+  border-color: #a2beaf;
+  background: var(--qing-soft);
+}
+#viewSmartQA .sq-console-scope { max-width: 38%; min-width: 0; }
+#viewSmartQA .sq-console-scope span { min-width: 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+#viewSmartQA .sq-console-scope b { color: var(--qing-dark); font-weight: 600; }
+.sq-console-scope b:empty { display: none; }
+.sq-console-mode::after, .sq-console-scope::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+#viewSmartQA .qa-foot { order: 4; }
+#viewSmartQA .voice-bar { order: 3; }
+#viewSmartQA:has(#sqPageControls[hidden]) #sqPageError { display: none; }
+#viewSmartQA #sqPageError {
+  order: 2;
+  flex: none;
+  margin: 0;
+  padding: 5px var(--sq-padding);
+  background: var(--cinnabar-soft);
+  font-size: 12px;
+  max-height: 12dvh;
+  overflow: auto;
+}
+.sq-reference-note {
+  order: 5;
+  background: #fcf8ee;
+  font-size: 12px;
+  color: var(--muted-solid);
+  text-align: center;
+  padding-block-end: 4px;
 }
 #viewSmartQA .qa-presets {
   padding: 0 var(--sq-padding);
   border-color: var(--sq-rule);
   background: #faf4e7;
+  max-height: 38%;
+  overflow: auto;
 }
+#viewSmartQA .sq-compact-presets:not([open]) { display: none; }
+/* Empty-state examples sit with the prompt. Conversation history can use
+   the full reading area once an answer arrives. */
+#viewSmartQA .frame-card:has(.sq-empty) .qa-presets {
+  order: 1;
+  margin-block-end: auto;
+  border: 0;
+  background: #f4eddf;
+  max-height: min(50%, max(56px, 100% - 300px));
+}
+#sqStream:has(.sq-empty) { flex: 0 1 auto; margin-block-start: auto; }
+#viewSmartQA .sq-main .frame-card { background: #f4eddf; }
+#viewSmartQA .sq-empty { max-width: 42em; line-height: 1.7; padding: 8px 0; }
 .sq-preset-summary {
   display: flex;
   align-items: center;
@@ -212,7 +263,8 @@
   padding: 11px 14px;
   border-color: var(--sq-rule);
   border-radius: 8px;
-  font-size: 14px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
   box-shadow: var(--shadow-sm);
 }
 #sqStream .bubble > .local-note {
@@ -348,22 +400,67 @@
   outline: 2px solid var(--qing);
   outline-offset: 2px;
 }
-#viewSmartQA .layout-masthead button:focus-visible { outline-color: #edd29c; }
-
-@media (max-width: 980px) {
+html[data-density="compact"] #viewSmartQA {
+  --sq-padding: var(--desk-pad);
+}
+html[data-density="compact"] #viewSmartQA .qa-foot { padding-block: 5px; }
+html[data-density="compact"] #viewSmartQA .sq-side .pane-body { padding: 7px; gap: 6px; }
+html[data-density="compact"] #viewSmartQA .sq-section { padding: 7px; }
+html[data-density="compact"] #sqStream { gap: 9px; padding-block: 9px; }
+html[data-density="compact"] .sq-preset-summary { min-height: 32px; }
+@container qa-panel (max-width: 1080px) {
+  #viewSmartQA .layout-masthead-title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@container qa-panel (max-width: 860px) {
   #sqPresetList { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sq-source-grid { grid-template-columns: minmax(0, 1fr); }
 }
-@media (max-width: 680px) {
-  #viewSmartQA { gap: 9px; }
-  .sq-main, .sq-side { flex: 0 0 100%; }
-  .sq-main { min-height: 415px; height: 100%; }
-  .sq-side { max-height: 48dvh; }
+@media (max-width: 760px) {
+  #viewSmartQA .sq-side[popover]:not(:popover-open) { display: none; }
+  #viewSmartQA .sq-side[popover] {
+    width: min(340px, calc(100vw - 20px));
+    height: fit-content;
+    min-height: 0;
+    margin: auto;
+    padding: 0;
+    background: none;
+    border: 0;
+    color: var(--ink);
+  }
+  #viewSmartQA .sq-side[popover] .frame-card { max-height: calc(100dvh - 32px); }
+  #viewSmartQA .sq-side[popover]::backdrop { background: #2f261a55; }
+  #viewSmartQA .sq-main { min-height: 360px; }
+}
+@container qa-panel (max-width: 680px) {
+  #viewSmartQA .layout-masthead { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px; }
+  #viewSmartQA .layout-masthead .btn { padding-inline: 6px; min-height: 32px; font-size: 12px; }
+  #viewSmartQA .layout-masthead .hd-tools { grid-column: 2; grid-row: 1; gap: 4px; }
+  #viewSmartQA .layout-masthead .sq-shortcuts { justify-self: start; }
+  #viewSmartQA .layout-masthead .sq-console-mode { grid-row: 2; grid-column: 1; }
+  #viewSmartQA .layout-masthead .sq-console-scope {
+    grid-row: 2; grid-column: 2; justify-self: end; max-width: 100%;
+  }
+  #viewSmartQA .layout-masthead .sq-console-mode[hidden] + .sq-console-scope {
+    grid-column: 1 / -1; justify-self: start; max-width: 100%;
+  }
   #sqStream .msg { gap: 5px; }
   #sqStream .bubble { padding: 8px; }
   #viewSmartQA .qa-foot { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
   #viewSmartQA .qa-foot .qa-inp { grid-column: 1 / -1; grid-row: 1; }
   #btnSqSend { grid-column: 3; }
+}
+@container qa-panel (max-width: 450px) {
+  #sqPresetList { grid-template-columns: minmax(0, 1fr); }
+  #sqStream .msg .avatar { display: none; }
+  #sqStream .sq-empty .layout-bookmark { display: none; }
+  #sqStream .sq-empty { font-size: 13px; }
+  #viewSmartQA .voice-language :is(select, .vlang-sel) { width: 110px; max-width: 30vw; }
 }
 
 .sq-search-tools { margin-top: 11px; font-size: 12px; }

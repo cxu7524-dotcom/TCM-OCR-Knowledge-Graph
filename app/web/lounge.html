@@ -994,8 +994,11 @@ html[data-theme="dark"] .notice-card { background: #241f18; }
 </head>
 <body>
 
+<link rel="stylesheet" href="/static/return-path.css?v=1">
+<script defer src="/static/return-path.js?v=1"></script>
 <header>
   <div class="brand">
+      <button type="button" id="btnBackStep" class="hdr-btn" aria-label="返回上一步" title="返回上一步" hidden>←<span> 返回上一步</span></button>
     <span class="seal seal-logo" aria-hidden="true">
       <svg viewBox="0 0 40 40" width="26" height="26" focusable="false">
         <path d="M20 7.4c-5.4 0-9.8 3.7-9.8 8.3 0 2.6 1.4 4.9 3.7 6.5l-1.1 4.3 4.5-2.1c.9.2 1.8.3 2.7.3 5.4 0 9.8-3.7 9.8-8.3S25.4 7.4 20 7.4z"
@@ -1934,7 +1937,7 @@ html[data-theme="dark"] .notice-card { background: #241f18; }
     try {
       var u = new URL(location.href);
       u.searchParams.delete("from");
-      history.replaceState(null, "", u.pathname + u.search);
+      history.replaceState(history.state, "", u.pathname + u.search);
     } catch (e) {}
   }
 

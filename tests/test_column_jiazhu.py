@@ -532,7 +532,9 @@ class TestPipeline(unittest.TestCase):
                                           correct_enabled=True, normalize_enabled=True))
         blocks = [Block(line_id='a', text='原文'), Block(line_id='b', text='正文')]
         rec = RecognizeResult(blocks=blocks, width=50, height=100, is_demo=False)
-        with patch.object(pipeline, 'CONFIG', cfg), patch.object(pipeline, '_recognize_page', return_value=rec), \
+        # The mocked recognizer and column processor here belong to the legacy path.
+        with patch.object(pipeline, 'configured_engine', return_value='legacy'), \
+             patch.object(pipeline, 'CONFIG', cfg), patch.object(pipeline, '_recognize_page', return_value=rec), \
              patch.object(pipeline, '_postprocess', return_value=(blocks, LayoutResult(), [])), \
              patch.object(pipeline, '_attach_dual_track', return_value={}), \
              patch('ocr.vertical.imread_unicode', return_value=np.ones((100, 50, 3), np.uint8)), \
